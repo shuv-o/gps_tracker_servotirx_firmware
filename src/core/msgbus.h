@@ -6,6 +6,11 @@
 //
 // Topic = <topic_root>/<device id>/<suffix>. Persistent messages survive
 // network loss (stored in flash, replayed oldest-first on reconnect).
+//
+// E2EE: publish()/event() check core/dataclass.h. E2EE-class messages (loc, obd, dtc,
+// driving events) never go out as plaintext: they are passed to the private sink
+// (services/e2ee), which seals them into an envelope on e2e/<type> - or withholds
+// them while the tracker is not paired. Without a sink they are dropped.
 #include <Arduino.h>
 
 struct OutMsg {
@@ -24,6 +29,13 @@ bool publish(const char* suffix, const char* payload, uint8_t qos = 1, bool reta
              bool persist = true);
 // Event helper: {"ts":..,"ev":"<name>","d":<detailJson>}
 bool event(const char* name, const char* detailJson = nullptr);
+// E2EE-class payload of the given type ("loc", "info", "cmdresp", ...): sealed by
+// the private sink or withheld. Never published in plaintext.
+bool publishPrivate(const char* type, const char* payload, uint8_t qos = 1, bool retain = false,
+                    bool persist = true);
+typedef bool (*PrivateSink)(const char* type, const char* payload, size_t len, uint8_t qos, bool retain,
+                            bool persist);
+void setPrivateSink(PrivateSink sink);
 // Consumer side (cellular task)
 OutMsg* take(uint32_t waitMs);
 void release(OutMsg* m);

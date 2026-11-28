@@ -3,12 +3,22 @@
 #include <freertos/queue.h>
 #include "core/clock.h"
 #include "core/counters.h"
+#include "core/dataclass.h"
 #include "core/log.h"
 #include "services/offline_store.h"
 
 namespace bus {
 
 static QueueHandle_t s_q;
+static PrivateSink s_sink = nullptr;
+
+void setPrivateSink(PrivateSink sink) { s_sink = sink; }
+
+bool publishPrivate(const char* type, const char* payload, uint8_t qos, bool retain, bool persist) {
+  if (s_sink) return s_sink(type, payload, strlen(payload), qos, retain, persist);
+  CNT_INC(e2ee_withheld);
+  return false;
+}
 
 void begin(size_t depth) { s_q = xQueueCreate(depth, sizeof(OutMsg*)); }
 
@@ -34,6 +44,7 @@ void release(OutMsg* m) {
 }
 
 bool publish(const char* suffix, const char* payload, uint8_t qos, bool retain, bool persist) {
+  if (dataclass::isPrivateSuffix(suffix)) return publishPrivate(suffix, payload, qos, retain, persist);
   size_t len = strlen(payload);
   if (len > 8000) { LOGE("BUS", "payload too large (%u) for %s", (unsigned)len, suffix); return false; }
   OutMsg* m = make(suffix, payload, len, qos, retain, persist);
@@ -50,6 +61,10 @@ bool event(const char* name, const char* detailJson) {
   char buf[512];
   snprintf(buf, sizeof buf, "{\"ts\":%lu,\"up\":%lu,\"ev\":\"%s\",\"d\":%s}", (unsigned long)clockx::now(),
            (unsigned long)(millis() / 1000), name, detailJson && *detailJson ? detailJson : "{}");
+  if (dataclass::isPrivateEvent(name)) {
+    LOGI("EVT", "%s (private details not logged)", name);  // may contain speed/VIN/position
+    return publishPrivate("event", buf, 1, false, true);
+  }
   LOGI("EVT", "%s %s", name, detailJson ? detailJson : "");
   return publish("event", buf, 1, false, true);
 }
