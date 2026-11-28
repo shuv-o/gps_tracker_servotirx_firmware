@@ -87,6 +87,15 @@ static void onConnectFail(const char* why) {
   if (s_fails >= 3) cell::dataFailure("mqtt connect");
 }
 
+// "Not provisioned" is not a connection failure: no failure counter, no broker failover
+// and above all no cell::dataFailure() - that would escalate modem recovery (up to
+// power-cycling the modem) for a tracker that is simply waiting for credentials.
+static void notConfigured(const char* why) {
+  if (strcmp(s_lastError, why)) LOGW(TAG, "not connecting: %s", why);
+  strlcpy(s_lastError, why, sizeof s_lastError);
+  s_nextAttemptMs = after(60000);  // re-check the config once a minute
+}
+
 static bool sendWithPrompt(AtChannel& at, const char* data, size_t len, const char* fmtCmd, int a, int b) {
   char c[48];
   snprintf(c, sizeof c, fmtCmd, a, b);
@@ -97,7 +106,14 @@ static bool connectNow(AtChannel& at) {
   const Config& c = cfg();
   const char* host = s_broker ? c.mqtt_host2 : c.mqtt_host;
   int port = s_broker ? c.mqtt_port2 : c.mqtt_port;
-  if (!host[0]) { onConnectFail("no broker host configured"); return false; }
+  if (!host[0]) { notConfigured("no broker host configured"); return false; }
+  // Never connect anonymously: a tracker without credentials would publish to whatever
+  // accepts it. Provision with `config set mqtt_user <IMEI>` / `config set mqtt_pass ...`.
+  if (!c.mqtt_user[0] || !c.mqtt_pass[0]) {
+    notConfigured("no MQTT credentials (mqtt_user/mqtt_pass)");
+    return false;
+  }
+  if (!c.mqtt_tls) LOGW(TAG, "MQTT without TLS: credentials and data are sent unencrypted");
 
   if (s_started) hardStop(at);
   char urc[64];

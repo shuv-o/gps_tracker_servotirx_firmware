@@ -3,6 +3,21 @@
 Transport: the A7672SA's **built-in MQTT client** (`AT+CMQTT*`). It works the same on
 LTE and on 2G (GPRS/EDGE). All payloads are compact JSON (UTF-8).
 
+## Provisioning (required before the tracker connects)
+
+Secure defaults: broker `mqtt.tracker.shuvoo.com`, port `1883`, **TLS on**. The tracker
+does **not** connect until it has credentials - it never connects anonymously and never
+to a public broker (that would leak location and VIN). Set over the USB console:
+
+```
+config set mqtt_user <IMEI>
+config set mqtt_pass <password from the Servotrix console>
+```
+
+Until then `status` / `health` show `err: "no MQTT credentials (mqtt_user/mqtt_pass)"`.
+A missing configuration is *not* treated as a network failure (no modem recovery).
+`mqtt_tls 0` is for lab brokers only and logs a warning.
+
 Topic layout: `<topic_root>/<device_id>/<suffix>`
 
 - `topic_root` – config `topic_root` (default `fleet`)

@@ -22,11 +22,15 @@ static const CfgItem ITEMS[] = {
   I (lte_retry_s,    900, 120, 86400, "on 2G fallback, retry LTE every N s"),
   I (modem_baud,     115200, 9600, 921600, "modem UART baud"),
   // ---- MQTT ----
-  S (mqtt_host,      "broker.hivemq.com", "primary broker host"),
+  // Secure defaults: the Servotrix broker over TLS. A tracker never publishes to a
+  // public/third-party broker by default (it would leak location and VIN), and it does
+  // not connect at all until mqtt_user/mqtt_pass are provisioned (see mqtt_client.cpp).
+  // The Servotrix deployment serves MQTT over TLS on port 1883 (Traefik entrypoint).
+  S (mqtt_host,      "mqtt.tracker.shuvoo.com", "primary broker host"),
   I (mqtt_port,      1883, 1, 65535, "primary broker port"),
-  S (mqtt_user,      "",            "broker user"),
-  SS(mqtt_pass,      "",            "broker password"),
-  I (mqtt_tls,       0, 0, 1,       "1 = TLS"),
+  S (mqtt_user,      "",            "broker user (= IMEI); required to connect"),
+  SS(mqtt_pass,      "",            "broker password; required to connect"),
+  I (mqtt_tls,       1, 0, 1,       "1 = TLS (default); 0 only for lab brokers"),
   S (mqtt_host2,     "",            "fallback broker host"),
   I (mqtt_port2,     1883, 1, 65535, "fallback broker port"),
   I (mqtt_keepalive, 60, 20, 1200,  "MQTT keepalive s"),
