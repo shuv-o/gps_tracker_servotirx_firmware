@@ -9,7 +9,10 @@
 #include "core/msgbus.h"
 #include "core/supervisor.h"
 #include "fw_version.h"
+#include "core/privacy.h"
 #include "services/cellular.h"
+#include "services/cmd_class.h"
+#include "services/e2ee/e2ee.h"
 #include "services/gnss.h"
 #include "services/mqtt_client.h"
 #include "services/obd/obd.h"
@@ -251,6 +254,7 @@ static const Command COMMANDS[] = {
   {"safemode", "on | off",                                        cSafe},
   {"reboot",   "restart the device",                              cReboot},
   {"ver",      "firmware version",                                cVer},
+  {"e2ee",     "info | pairing-code | factory-reset confirm (USB)", e2ee::console},
 };
 // clang-format on
 
@@ -276,6 +280,13 @@ bool runLine(const char* line, Print& out) {
   return false;
 }
 
+bool runCaptured(const char* line, String& out) {
+  BufPrint p;
+  bool ok = runLine(line, p);
+  out = p.s;
+  return ok;
+}
+
 void handleRemote(const char* payload) {
   JsonDocument in;
   String id, line;
@@ -285,12 +296,34 @@ void handleRemote(const char* payload) {
   } else {
     line = payload;
   }
-  LOGI("CMD", "remote: %s", line.c_str());
   BufPrint out;
-  bool ok = runLine(line.c_str(), out);
+  bool ok;
+  String echo = line;
+  if (line.startsWith("keyupdate ") || line.startsWith("osrotate ")) {
+    // E2EE key material (public, signed): verified by the E2EE service, not the table
+    bool ku = line.startsWith("keyupdate ");
+    echo = ku ? "keyupdate" : "osrotate";
+    LOGI("CMD", "remote: %s", echo.c_str());
+    CNT_INC(cmds);
+    String o;
+    ok = ku ? e2ee::keyUpdate(line.c_str() + 10, o) : e2ee::osRotate(line.c_str() + 9, o);
+    out.print(o);
+  } else {
+    LOGI("CMD", "remote: %s", line.c_str());
+    cmdclass::Cls cls = cmdclass::classify(line.c_str());
+    if (!cmdclass::allowedPlain(cls, e2ee::paired())) {
+      CNT_INC(cmd_refused);
+      ok = false;
+      out.printf("refused: %s command - %s", cmdclass::name(cls),
+                 cls == cmdclass::LOCAL ? "USB console only" : "send it end-to-end encrypted (e2e/cmd)");
+    } else {
+      privacy::PlainRemoteScope scope;  // redact positions / VIN / cell ids in the output
+      ok = runLine(line.c_str(), out);
+    }
+  }
   JsonDocument resp;
   if (id.length()) resp["id"] = id;
-  resp["cmd"] = line;
+  resp["cmd"] = echo;
   resp["ok"] = ok;
   resp["ts"] = clockx::now();
   resp["out"] = out.s;

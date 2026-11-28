@@ -26,7 +26,8 @@ float speedKmh(bool* valid = nullptr);
 // Report builders (thread safe)
 void toJson(JsonObject o);            // live data for the "obd" message
 void dtcJson(JsonObject o);           // stored / pending / permanent codes
-void infoJson(JsonObject o);          // VIN, protocol, supported PIDs
+void infoJson(JsonObject o);          // bus state, protocol, ECUs (plaintext info, ops)
+void vehicleJson(JsonObject o);       // VIN + supported PIDs (E2EE-class, sealed "info" envelope)
 void healthJson(JsonObject o);        // CAN/OBD diagnostics for telemetry
 bool dtcChanged();                    // new codes since last dtc report (clears flag)
 

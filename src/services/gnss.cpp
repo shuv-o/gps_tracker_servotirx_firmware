@@ -7,6 +7,7 @@
 #include "core/counters.h"
 #include "core/deadline.h"
 #include "core/log.h"
+#include "core/privacy.h"
 #include "core/msgbus.h"
 
 namespace gnss {
@@ -79,7 +80,8 @@ void begin() {
   s_loc.odometerKm = s_odoSaved = nv.getDouble("odo", 0);
   nv.end();
   s_locMs = millis();
-  if (s_loc.valid) LOGI(TAG, "last known position %.6f,%.6f", s_loc.lat, s_loc.lon);
+  if (s_loc.valid && privacy::active()) LOGI(TAG, "last known position restored %s", privacy::REDACTED);
+  else if (s_loc.valid) LOGI(TAG, "last known position %.6f,%.6f", s_loc.lat, s_loc.lon);
 }
 
 static double nmeaToDeg(double v, double limit) {
@@ -217,7 +219,8 @@ static bool tryLbs(AtChannel& at) {
       s_loc.fixEpoch = clockx::now();
       s_locMs = millis();
     }
-    LOGI(TAG, "cell location %.5f,%.5f +-%dm", lat, lon, acc);
+    if (privacy::active()) LOGI(TAG, "cell location %s +-%dm", privacy::REDACTED, acc);
+    else LOGI(TAG, "cell location %.5f,%.5f +-%dm", lat, lon, acc);
     return true;
   }
   CNT_INC(lbs_fail);
@@ -354,13 +357,17 @@ void print(Print& out) {
   snapshot(l);
   out.printf("GNSS engine=%s src=%s valid=%d fix=%dD sats=%u hdop=%.1f\n", l.engineOn ? "on" : "off", srcName(l.src),
              l.valid, l.fixMode, l.sats, l.hdop);
-  out.printf("  pos %.6f, %.6f alt %.1f m  speed %.1f km/h course %.0f  age %lu s\n", l.lat, l.lon, l.alt,
-             l.speedKmh, l.course, (unsigned long)(l.ageMs / 1000));
+  bool red = privacy::redactOutput();  // position is E2EE-class once paired
+  if (red)
+    out.printf("  pos %s  age %lu s\n", privacy::REDACTED, (unsigned long)(l.ageMs / 1000));
+  else
+    out.printf("  pos %.6f, %.6f alt %.1f m  speed %.1f km/h course %.0f  age %lu s\n", l.lat, l.lon, l.alt,
+               l.speedKmh, l.course, (unsigned long)(l.ageMs / 1000));
   out.printf("  no-fix %lu s  TTFF %lu s  odometer %.2f km  AGNSS %s  LBS %s\n", (unsigned long)l.noFixSec,
-             (unsigned long)(l.ttffMs / 1000), l.odometerKm, l.assisted ? "used" : "no",
+             (unsigned long)(l.ttffMs / 1000), red ? 0.0 : l.odometerKm, l.assisted ? "used" : "no",
              s_lbsUnsupported ? "unsupported" : "available");
   out.printf("  antenna %s (VAUX bias %s)\n", cfg().gnss_ant_active ? "active" : "passive", s_antBias ? "ON" : "off");
-  if (l.valid) out.printf("  https://maps.google.com/?q=%.6f,%.6f\n", l.lat, l.lon);
+  if (l.valid && !red) out.printf("  https://maps.google.com/?q=%.6f,%.6f\n", l.lat, l.lon);
 }
 
 }  // namespace gnss

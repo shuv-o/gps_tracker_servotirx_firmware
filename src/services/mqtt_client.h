@@ -4,6 +4,9 @@
 // Topics: <root>/<id>/<suffix>
 //   status (retained, LWT "offline")  info (retained)  loc  obd  dtc  health  event  log
 //   cmd  <- commands in        cmd/resp -> command results out
+//   E2EE (docs/MQTT_PROTOCOL.md "End-to-end encryption"):
+//   pair <- PairRequest        pair/resp -> PairResponse
+//   e2e/cmd <- CmdEnvelope     e2e/<type> -> envelopes   keyx -> key announcement (retained)
 //
 // Failover: exponential backoff with jitter (5 s .. 5 min); after 3 failed
 // connects switch to the fallback broker (mqtt_host2); repeated failures are
@@ -22,7 +25,15 @@ bool connected();
 bool publish(AtChannel& at, const char* suffix, const char* payload, size_t len, uint8_t qos, bool retain);
 void disconnect(AtChannel& at);
 void reconnectNow();
-bool popCommand(char* buf, size_t n);               // incoming command payloads
+// Incoming messages on the subscribed topics (exact match), heap copies.
+enum class InKind : uint8_t { Cmd, Pair, E2eCmd };
+struct Inbound {
+  InKind kind;
+  size_t len;
+  char* data;  // null terminated; free with release()
+};
+bool popInbound(Inbound& in);
+void release(Inbound& in);
 void topic(char* out, size_t n, const char* suffix);
 void toJson(JsonObject o);
 void print(Print& out);

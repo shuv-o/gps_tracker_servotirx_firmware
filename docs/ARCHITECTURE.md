@@ -12,6 +12,8 @@ src/
     log.*               logger + RAM ring buffer ("logs" command)
     counters.h          telemetry counters (X-macro, auto-serialised)
     clock.*             UTC clock, GNSS > network priority
+    dataclass.h         which messages are E2EE-class (never plaintext)
+    privacy.*           log / output sanitizer while paired (no position, VIN, cell ids)
     msgbus.*            outgoing message queue (any task → cellular task)
     supervisor.*        watchdogs, safe mode, crash info, OTA confirm/rollback
   drivers/              hardware only, no policy
@@ -27,8 +29,16 @@ src/
     offline_store.*     flash queue while offline
     reporter.*          what to send and when (+ JSON builders)
     commands.*          console + remote command table
+    cmd_class.h         command classes: ops / ops-admin / member / admin / local
+    e2ee/               end-to-end encryption (tracker role of the portal's E2EE_PROTOCOL.md)
+      e2ee_crypto.*     P-256, HKDF, AES-GCM, wrap, strict b64u (mbedTLS, host-testable)
+      e2ee_proto.*      wire messages: pairing, bundles, keyx, envelopes, commands
+      e2ee_engine.*     stateful rules: identity, pairing, keyupdate, DEKs, sealing,
+                        E2EE commands, replay ring (pure C++, Platform interface)
+      e2ee.*            device glue: NVS "e2ee", message bus sink, console, privacy
     obd/                isotp, pid_table, obd (protocol detect, polling, DTC, trips)
   test_fw/              separate bench test build (env:modem_test)
+test/e2ee_host/         host tests: vectors (test_e2ee) + engine handlers (test_engine), run.sh
 docs/                   this file, MQTT_PROTOCOL.md
 ```
 
@@ -47,6 +57,29 @@ Rules that keep it stable:
 - No AT or SPI I/O while holding a state mutex.
 - Long waits call `sup::feed()` (the AT driver does this automatically).
 
+## End-to-end encryption (data path)
+```
+reporter/obd/events ─ bus::publish("loc"…) ─┐ dataclass: E2EE-class?
+                                            ├─ no ─→ RAM queue → MQTT (or flash while offline)
+                                            └─ yes → PrivateSink = e2ee engine
+                                                     paired?  no → withheld (e2ee_withheld)
+                                                              yes → seal (DEK, kid, s) → bus "e2e/<type>"
+MQTT in (cell task): cmd ─→ commands (keyupdate/osrotate → e2ee; class gate)
+                     pair ─→ e2ee::onPair      e2e/cmd ─→ e2ee::onCmd → class check → runCaptured → e2e/cmdresp
+```
+- Keys live in NVS namespace `e2ee`; private scalars and the pairing code are loaded only
+  for the operation that needs them and wiped after; RAM keeps public keys + the current DEK.
+- The engine (`e2ee_engine.cpp`) is pure C++ behind a `Platform` interface (storage,
+  publish, clock, buffer state, counters) so pairing, keyupdate, DEK rotation, sealing and
+  commands are tested on the host (`bash test/e2ee_host/run.sh`).
+- One recursive mutex; command execution and `stateChanged` (info publish) run outside it,
+  so a long command (OTA) never blocks sealing on other tasks.
+- `e2ee::begin()` runs in `setup()` before GNSS/OBD (so their first log lines are already
+  sanitized) with the SAR-ADC entropy source enabled (`bootloader_random_enable`) while the
+  DRBG is seeded and a first-boot identity is generated.
+- DEK rotation (wrap + ECDSA, tens of ms) normally runs on the cell task (`e2ee::tick`);
+  the first envelope after boot / the 2^20 limit may trigger it on the sealing task.
+
 ## Failover chains
 | area | chain |
 |---|---|
@@ -63,8 +96,10 @@ Rules that keep it stable:
 - **Setting**: field in `Config` (config.h) + one line in `ITEMS` (config.cpp). Instantly editable via `config set`.
 - **OBD PID**: one line in `pid_table.cpp`.
 - **Counter**: one `X(name)` in `counters.h`; appears in `health.cnt`.
-- **Command**: handler + one line in `COMMANDS` (commands.cpp); works on console and MQTT.
-- **Message type**: builder in `reporter.cpp`, call `bus::publish("suffix", json)`.
+- **Command**: handler + one line in `COMMANDS` (commands.cpp) + its class in `cmd_class.h`; works on console and MQTT.
+- **Message type**: builder in `reporter.cpp`, call `bus::publish("suffix", json)`. If it
+  reveals position, vehicle identity or driving behaviour, classify it in `dataclass.h`
+  (and add the type to the portal's envelope types) – it is then sealed automatically.
 - **Manufacturer data** (door, fuel on some makes, …): no firmware change –
   `config set obd_custom 7E0:221234:30` sends UDS 22 1234 to ECU 0x7E0 every 30 s; the raw
   response appears in `obd.custom` for decoding on the server.

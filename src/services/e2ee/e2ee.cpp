@@ -1,0 +1,156 @@
+// E2EE service - see e2ee.h. NVS / bus / clock implementation of e2ee::Platform.
+#include "services/e2ee/e2ee.h"
+
+#include <Preferences.h>
+#include <bootloader_random.h>
+
+#include "core/clock.h"
+#include "core/counters.h"
+#include "core/log.h"
+#include "core/msgbus.h"
+#include "core/privacy.h"
+#include "services/cellular.h"
+#include "services/commands.h"
+#include "services/e2ee/e2ee_engine.h"
+#include "services/offline_store.h"
+#include "services/reporter.h"
+
+namespace e2ee {
+
+static const char* TAG = "E2EE";
+
+class DevicePlatform : public Platform {
+ public:
+  Preferences nv;
+  bool open = false;
+
+  bool load(const char* key, void* buf, size_t len) override {
+    if (!open || !nv.isKey(key) || nv.getBytesLength(key) != len) return false;
+    return nv.getBytes(key, buf, len) == len;
+  }
+  bool save(const char* key, const void* buf, size_t len) override {
+    return open && nv.putBytes(key, buf, len) == len;
+  }
+  void eraseAll() override {
+    if (open) nv.clear();
+  }
+  bool publish(const char* suffix, const std::string& payload, uint8_t qos, bool retain, bool persist) override {
+    return bus::publish(suffix, payload.c_str(), qos, retain, persist);
+  }
+  uint64_t now() override { return clockx::now(); }
+  uint32_t uptimeS() override { return millis() / 1000; }
+  bool bufferEmpty() override { return offline::count() == 0 && bus::pending() == 0; }
+  void count(Ctr c) override {
+    switch (c) {
+      case Ctr::Sealed: CNT_INC(e2ee_sealed); break;
+      case Ctr::Withheld: CNT_INC(e2ee_withheld); break;
+      case Ctr::Keyx: CNT_INC(e2ee_keyx); break;
+      case Ctr::PairOk: CNT_INC(e2ee_pair_ok); break;
+      case Ctr::PairFail: CNT_INC(e2ee_pair_fail); break;
+      case Ctr::BundleOk: CNT_INC(e2ee_bundle_ok); break;
+      case Ctr::BundleRej: CNT_INC(e2ee_bundle_rej); break;
+      case Ctr::CmdOk: CNT_INC(e2ee_cmd_ok); break;
+      case Ctr::CmdRej: CNT_INC(e2ee_cmd_rej); break;
+    }
+  }
+  void log(int lvl, const char* msg) override {
+    if (lvl <= 1) LOGE(TAG, "%s", msg);
+    else if (lvl == 2) LOGW(TAG, "%s", msg);
+    else LOGI(TAG, "%s", msg);
+  }
+  void stateChanged(bool paired) override {
+    privacy::setPaired(paired);
+    if (paired) logx::purge();  // drop lines logged before pairing (positions, cell ids)
+    report::send("info");       // plaintext info (new info.e2ee) + sealed vehicle info
+  }
+};
+
+static DevicePlatform s_plat;
+static Engine s_eng(s_plat);
+static bool s_ok = false;
+
+static bool sink(const char* type, const char* payload, size_t len, uint8_t qos, bool retain, bool persist) {
+  return s_eng.seal(type, payload, len, qos, retain, persist);
+}
+
+bool begin() {
+  s_plat.open = s_plat.nv.begin("e2ee", false);
+  // True RNG: RF is not up yet, so enable the SAR-ADC entropy source while the DRBG is
+  // seeded and a first-boot identity (DK, DS, pairing code) is generated.
+  bootloader_random_enable();
+  bool rng = crypto::rngInit();
+  s_ok = rng && s_plat.open && s_eng.begin();
+  bootloader_random_disable();
+  if (!s_ok) LOGE(TAG, "E2EE unavailable (rng %d, nvs %d) - car data stays withheld", rng, s_plat.open);
+  privacy::setPaired(s_ok && s_eng.paired());
+  bus::setPrivateSink(sink);  // withholds while unpaired / unavailable
+  return s_ok;
+}
+
+void tick() {
+  static uint32_t last = 0;
+  if (!s_ok || millis() - last < 1000) return;
+  last = millis();
+  const char* id = cell::deviceId();
+  if (id[0] && strncmp(id, "esp-", 4)) s_eng.setImei(id);
+  s_eng.tick();
+}
+
+bool paired() { return s_ok && s_eng.paired(); }
+
+void infoJson(JsonObject o) {
+  if (s_ok) s_eng.infoJson(o);
+}
+
+void onPair(const char* json, size_t len) {
+  if (!s_ok) return;
+  const char* err = s_eng.onPair(json, len);
+  if (err) LOGW(TAG, "PairRequest rejected: %s", err);
+}
+
+void onCmd(const char* json, size_t len) {
+  if (!s_ok) return;
+  s_eng.onCmdEnvelope(json, len, [](const std::string& line, std::string& out) {
+    String o;
+    bool ok = cmd::runCaptured(line.c_str(), o);
+    out.assign(o.c_str(), o.length());
+    return ok;
+  });
+}
+
+bool keyUpdate(const char* bundleJson, String& out) {
+  std::string o;
+  bool ok = s_ok && !s_eng.onKeyUpdate(bundleJson, o);
+  out = s_ok ? o.c_str() : "e2ee unavailable";
+  if (!ok) LOGW(TAG, "keyupdate rejected: %s", out.c_str());
+  return ok;
+}
+
+bool osRotate(const char* json, String& out) {
+  std::string o;
+  bool ok = s_ok && !s_eng.onOsRotate(json, o);
+  out = s_ok ? o.c_str() : "e2ee unavailable";
+  return ok;
+}
+
+void console(int argc, char** argv, Print& out) {
+  const char* sub = argc > 1 ? argv[1] : "info";
+  if (!s_ok) { out.println("E2EE unavailable (see log)"); return; }
+  if (!strcasecmp(sub, "info")) {
+    out.print(s_eng.describe().c_str());
+  } else if (!strcasecmp(sub, "pairing-code")) {
+    std::string code;
+    if (s_eng.pairingCode(code)) out.println(code.c_str());
+    else out.println("IMEI not known yet - wait for the modem, then retry");
+    crypto::wipe(code);
+  } else if (!strcasecmp(sub, "factory-reset") && argc > 2 && !strcasecmp(argv[2], "confirm")) {
+    bool ok = s_eng.factoryReset();
+    out.println(ok ? "E2EE keys, pins and DEKs erased; new identity generated - print a new label "
+                     "('e2ee pairing-code')"
+                   : "factory reset FAILED (see log)");
+  } else {
+    out.println("e2ee info | pairing-code | factory-reset confirm   (USB console only)");
+  }
+}
+
+}  // namespace e2ee

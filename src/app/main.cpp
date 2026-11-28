@@ -22,6 +22,7 @@
 #include "fw_version.h"
 #include "services/cellular.h"
 #include "services/commands.h"
+#include "services/e2ee/e2ee.h"
 #include "services/gnss.h"
 #include "services/obd/obd.h"
 #include "services/offline_store.h"
@@ -43,6 +44,7 @@ void setup() {
   led::begin();
   offline::begin();
   bus::begin(48);
+  e2ee::begin();  // keys / pins from NVS (first boot: generate), private sink, log privacy
   gnss::begin();
   obd::begin();
 

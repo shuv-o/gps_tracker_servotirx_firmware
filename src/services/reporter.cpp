@@ -10,6 +10,7 @@
 #include "drivers/status_led.h"
 #include "fw_version.h"
 #include "services/cellular.h"
+#include "services/e2ee/e2ee.h"
 #include "services/gnss.h"
 #include "services/mqtt_client.h"
 #include "services/obd/obd.h"
@@ -143,7 +144,19 @@ void buildInfo(String& out) {
   r["park_s"] = cfg().rpt_park_s;
   r["obd_s"] = cfg().rpt_obd_s;
   r["health_s"] = cfg().rpt_health_s;
+  e2ee::infoJson(d["e2ee"].to<JsonObject>());  // public device keys + pairing state
   serializeJson(d, out);
+}
+
+// Vehicle part of info (VIN, supported PIDs): E2EE-class -> sealed e2e/info envelope
+// when paired, withheld otherwise (the bus routes publishPrivate to the E2EE sink).
+bool sendVehicleInfo() {
+  JsonDocument d;
+  stamp(d);
+  obd::vehicleJson(d["obd"].to<JsonObject>());
+  String s;
+  serializeJson(d, s);
+  return bus::publishPrivate("info", s.c_str(), 1, false, false);
 }
 
 bool send(const char* what) {
@@ -154,7 +167,9 @@ bool send(const char* what) {
   if (!strcmp(what, "info")) {
     String s;
     buildInfo(s);
-    return bus::publish("info", s.c_str(), 1, true, false);
+    bool ok = bus::publish("info", s.c_str(), 1, true, false);
+    sendVehicleInfo();
+    return ok;
   }
   return false;
 }

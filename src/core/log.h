@@ -1,5 +1,7 @@
 #pragma once
 // Thread-safe logger: USB serial + RAM ring buffer (retrievable over MQTT with "logs").
+// E2EE: while the tracker is paired, log points must not print positions, VIN or cell
+// ids (core/privacy.h); the ring is purged at pairing, so "logs" returns sanitized logs.
 //
 //   LOGE("NET", "registration failed: %s", why);
 //   LOGI("OBD", "protocol %s", name);
@@ -17,6 +19,8 @@ void setSerialEcho(bool on);      // off while the console is in AT passthrough
 void write(uint8_t lvl, const char* tag, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
 // Copy the newest `maxBytes` of the ring into out (null terminated). Returns length.
 size_t tail(char* out, size_t maxBytes);
+// Forget the ring content (E2EE pairing: earlier lines may hold positions / cell ids).
+void purge();
 uint32_t errorCount();
 uint32_t warnCount();
 }  // namespace logx

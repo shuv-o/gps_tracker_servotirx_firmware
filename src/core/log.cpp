@@ -55,6 +55,15 @@ void write(uint8_t lvl, const char* tag, const char* fmt, ...) {
   if (s_mtx) xSemaphoreGive(s_mtx);
 }
 
+void purge() {
+  if (!s_size) return;
+  xSemaphoreTake(s_mtx, portMAX_DELAY);
+  memset(s_ring, 0, s_size);
+  s_head = 0;
+  s_wrapped = false;
+  xSemaphoreGive(s_mtx);
+}
+
 size_t tail(char* out, size_t maxBytes) {
   if (!s_size || maxBytes < 2) { if (maxBytes) out[0] = 0; return 0; }
   xSemaphoreTake(s_mtx, portMAX_DELAY);

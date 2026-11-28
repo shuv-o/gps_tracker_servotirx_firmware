@@ -8,10 +8,12 @@
 #include "core/counters.h"
 #include "core/deadline.h"
 #include "core/log.h"
+#include "core/privacy.h"
 #include "core/msgbus.h"
 #include "core/supervisor.h"
 #include "drivers/modem_hw.h"
 #include "services/commands.h"
+#include "services/e2ee/e2ee.h"
 #include "services/gnss.h"
 #include "services/mqtt_client.h"
 #include "services/offline_store.h"
@@ -115,7 +117,7 @@ static void onUrc(const char* line) {
   } else if (!strncmp(line, "+CMTI", 5)) {
     LOGI(TAG, "SMS received: %s", line);
   }
-  LOGD(TAG, "URC %s", line);
+  LOGD(TAG, "URC %s", privacy::active() && privacy::sensitiveAtLine(line) ? privacy::REDACTED : line);
 }
 
 static void onMqttRx(const char* topic, const char* payload, size_t len) { mqtt::onRx(topic, payload, len); }
@@ -613,6 +615,7 @@ static void onMqttConnected(AtChannel& at) {
   String info;
   report::buildInfo(info);
   mqtt::publish(at, "info", info.c_str(), info.length(), 1, true);
+  report::sendVehicleInfo();  // sealed e2e/info via the bus (withheld while unpaired)
 }
 
 // ------------------------------------------------------------------ task
@@ -626,7 +629,6 @@ static void task(void*) {
   mqtt::setConnectedHook(onMqttConnected);
   setPhase(NetPhase::Off);
 
-  char cmdBuf[512];
   for (;;) {
     sup::beat(s_hb);
     s_at.poll();
@@ -647,8 +649,15 @@ static void task(void*) {
     bool on = s_phase == NetPhase::Online;
     if (on) {
       mqtt::step(s_at);
-      while (mqtt::popCommand(cmdBuf, sizeof cmdBuf)) cmd::handleRemote(cmdBuf);
+      mqtt::Inbound in;
+      while (mqtt::popInbound(in)) {
+        if (in.kind == mqtt::InKind::Cmd) cmd::handleRemote(in.data);
+        else if (in.kind == mqtt::InKind::Pair) e2ee::onPair(in.data, in.len);
+        else e2ee::onCmd(in.data, in.len);
+        mqtt::release(in);
+      }
     }
+    e2ee::tick();  // DEK lifetime (boot / 24 h), IMEI, kept-DEK cleanup
     deliver();
     if (s_phase >= NetPhase::Sim && !sup::safeMode()) gnss::step(s_at, on && mqtt::connected());
     vTaskDelay(pdMS_TO_TICKS(on ? 50 : 20));
@@ -731,8 +740,11 @@ void print(Print& out) {
   snapshot(n);
   out.printf("NET phase=%s rat=%s%s op='%s' (%s) band=%s\n", phaseName(n.phase), n.rat, n.forced2G ? " [forced 2G]" : "",
              n.op, n.mccmnc, n.band);
-  out.printf("  CSQ %d  RSRP %d dBm  RSRQ %d dB  TAC %s  cell %lu  IP %s\n", n.csq, n.rsrp, n.rsrq, n.tac,
-             (unsigned long)n.cellId, n.ip);
+  if (privacy::redactOutput())  // cell ids locate the car: E2EE-class once paired
+    out.printf("  CSQ %d  RSRP %d dBm  RSRQ %d dB  TAC/cell %s  IP %s\n", n.csq, n.rsrp, n.rsrq, privacy::REDACTED, n.ip);
+  else
+    out.printf("  CSQ %d  RSRP %d dBm  RSRQ %d dB  TAC %s  cell %lu  IP %s\n", n.csq, n.rsrp, n.rsrq, n.tac,
+               (unsigned long)n.cellId, n.ip);
   out.printf("  recovery level %u  online %lus  last failure '%s'\n", n.recoveryLevel,
              n.phase == NetPhase::Online ? (unsigned long)((millis() - n.onlineSinceMs) / 1000) : 0UL, n.lastFailure);
   out.printf("  modem %s fw %s  IMEI %s  ICCID %s  VBAT %.2f V  %d C  RI pulses %lu\n", n.model, n.modemFw, n.imei,

@@ -6,6 +6,7 @@
 #include "core/counters.h"
 #include "core/deadline.h"
 #include "core/log.h"
+#include "core/privacy.h"
 #include "core/msgbus.h"
 #include "core/supervisor.h"
 #include "drivers/tcan4550.h"
@@ -106,6 +107,10 @@ float speedKmh(bool* valid) {
 
 static void sniffHook(const CanFrame& f) {
   if (!s_sniff) return;
+  if (privacy::active()) {  // frame payloads are vehicle data (VIN, speed ...): E2EE-class once paired
+    LOGI("CANRX", "%s %08lX [%u] %s", f.ext ? "X" : "S", (unsigned long)f.id, f.dlc, privacy::REDACTED);
+    return;
+  }
   LOGI("CANRX", "%s %08lX [%u] %02X %02X %02X %02X %02X %02X %02X %02X", f.ext ? "X" : "S", (unsigned long)f.id, f.dlc,
        f.data[0], f.data[1], f.data[2], f.data[3], f.data[4], f.data[5], f.data[6], f.data[7]);
 }
@@ -170,7 +175,7 @@ static void readVin() {
   vin[j] = 0;
   if (j == 17) {
     Lock l;
-    if (strcmp(vin, s_vin)) LOGI(TAG, "VIN %s", vin);
+    if (strcmp(vin, s_vin)) LOGI(TAG, "VIN %s", privacy::active() ? privacy::REDACTED : vin);
     strlcpy(s_vin, vin, sizeof s_vin);
   }
 }
@@ -629,6 +634,8 @@ bool dtcChanged() {
   return c;
 }
 
+// Plaintext info (ops): bus state only. VIN and supported PIDs identify the vehicle
+// and are E2EE-class -> vehicleJson(), sent sealed as an "info" envelope.
 void infoJson(JsonObject o) {
   Lock l;
   o["state"] = stateName();
@@ -637,9 +644,13 @@ void infoJson(JsonObject o) {
     snprintf(p, sizeof p, "CAN%s/%u", s_ext ? "29" : "11", s_kbps);
     o["proto"] = p;
   }
-  if (s_vin[0]) o["vin"] = s_vin;
   JsonArray e = o["ecus"].to<JsonArray>();
   for (int i = 0; i < s_nEcus; i++) { char h[12]; snprintf(h, sizeof h, "%lX", (unsigned long)s_ecus[i]); e.add(h); }
+}
+
+void vehicleJson(JsonObject o) {
+  Lock l;
+  if (s_vin[0]) o["vin"] = s_vin;
   JsonArray a = o["pids"].to<JsonArray>();
   size_t tn;
   const PidDef* t = pids::table(tn);
@@ -671,12 +682,15 @@ bool sendRaw(uint32_t id, bool ext, const uint8_t* data, uint8_t len) {
 }
 
 void print(Print& out) {
+  bool red = privacy::redactOutput();  // VIN + trip are E2EE-class once paired
   out.printf("OBD state=%s protocol=%s%s/%u ECUs=%u primary=0x%lX VIN=%s\n", stateName(), s_kbps ? "CAN" : "-",
-             s_ext ? "29" : "11", s_kbps, s_nEcus, (unsigned long)s_primaryRx, s_vin[0] ? s_vin : "-");
+             s_ext ? "29" : "11", s_kbps, s_nEcus, (unsigned long)s_primaryRx,
+             red ? privacy::REDACTED : s_vin[0] ? s_vin : "-");
   out.printf("  MIL %s  DTC stored %u pending %u permanent %u  timeouts streak %u\n", s_mil ? "ON" : "off", s_nDtc[0],
              s_nDtc[1], s_nDtc[2], s_timeoutStreak);
-  out.printf("  trip %.2f km  max %.0f km/h  idle %.0f s  harsh accel %u brake %u\n", s_trip.km, s_trip.maxKmh,
-             s_trip.idleS, s_trip.harshAccel, s_trip.harshBrake);
+  if (!red)
+    out.printf("  trip %.2f km  max %.0f km/h  idle %.0f s  harsh accel %u brake %u\n", s_trip.km, s_trip.maxKmh,
+               s_trip.idleS, s_trip.harshAccel, s_trip.harshBrake);
   if (s_state != State::NoChip && s_state != State::Disabled) {
     CanStatus st = s_can.status();
     out.printf("  CAN TEC %u REC %u LEC %u %s%s%s  bus-offs %lu  detect attempts %lu  last error '%s'\n", st.tec, st.rec,

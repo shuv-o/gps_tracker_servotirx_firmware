@@ -27,9 +27,7 @@ static ConnectedHook s_hook = nullptr;
 static QueueHandle_t s_cmdQ;
 static bool s_healthyMarked = false;
 
-struct CmdItem { char buf[512]; };
-
-void init() { s_cmdQ = xQueueCreate(4, sizeof(CmdItem)); }
+void init() { s_cmdQ = xQueueCreate(6, sizeof(Inbound)); }
 void setConnectedHook(ConnectedHook h) { s_hook = h; }
 bool connected() { return s_st == St::Connected && !s_lost; }
 
@@ -46,22 +44,34 @@ void onUrc(const char* line) {
   }
 }
 
+// Subscribed topics (exact match): cmd (plaintext commands incl. keyupdate), pair
+// (E2EE PairRequest) and e2e/cmd (E2EE CmdEnvelope). Payloads up to the 4 KB RX buffer;
+// PairRequests / keyupdates (~0.6 KB) and command envelopes no longer fit a fixed slot.
 void onRx(const char* t, const char* payload, size_t len) {
+  static const struct { const char* suffix; InKind kind; } SUBS[] = {
+      {"cmd", InKind::Cmd}, {"pair", InKind::Pair}, {"e2e/cmd", InKind::E2eCmd}};
   char want[96];
-  topic(want, sizeof want, "cmd");
-  if (strcmp(t, want)) { LOGW(TAG, "message on unexpected topic %s", t); return; }
-  CmdItem it;
-  size_t n = min(len, sizeof(it.buf) - 1);
-  memcpy(it.buf, payload, n);
-  it.buf[n] = 0;
-  if (xQueueSend(s_cmdQ, &it, 0) != pdTRUE) LOGW(TAG, "command queue full, dropped");
+  for (auto& s : SUBS) {
+    topic(want, sizeof want, s.suffix);
+    if (strcmp(t, want)) continue;
+    Inbound in{s.kind, len, (char*)(psramFound() ? ps_malloc(len + 1) : malloc(len + 1))};
+    if (!in.data) { LOGW(TAG, "no memory for incoming %s", s.suffix); return; }
+    memcpy(in.data, payload, len);
+    in.data[len] = 0;
+    if (xQueueSend(s_cmdQ, &in, 0) != pdTRUE) {
+      LOGW(TAG, "inbound queue full, %s dropped", s.suffix);
+      free(in.data);
+    }
+    return;
+  }
+  LOGW(TAG, "message on unexpected topic %s", t);
 }
 
-bool popCommand(char* buf, size_t n) {
-  CmdItem it;
-  if (xQueueReceive(s_cmdQ, &it, 0) != pdTRUE) return false;
-  strlcpy(buf, it.buf, n);
-  return true;
+bool popInbound(Inbound& in) { return xQueueReceive(s_cmdQ, &in, 0) == pdTRUE; }
+
+void release(Inbound& in) {
+  free(in.data);
+  in.data = nullptr;
 }
 
 static void hardStop(AtChannel& at) {
@@ -164,10 +174,13 @@ static bool connectNow(AtChannel& at) {
     return false;
   }
 
-  // subscribe to commands
-  topic(t, sizeof t, "cmd");
-  bool sub = sendWithPrompt(at, t, strlen(t), "AT+CMQTTSUB=%d,%d,1", 0, (int)strlen(t)) &&
-             at.waitLine("+CMQTTSUB:", 10000, urc, sizeof urc) && strstr(urc, ",0");
+  // subscribe to commands, E2EE pairing and E2EE commands (exact topics, QoS 1)
+  bool sub = true;
+  for (const char* s : {"cmd", "pair", "e2e/cmd"}) {
+    topic(t, sizeof t, s);
+    sub = sub && sendWithPrompt(at, t, strlen(t), "AT+CMQTTSUB=%d,%d,1", 0, (int)strlen(t)) &&
+          at.waitLine("+CMQTTSUB:", 10000, urc, sizeof urc) && strstr(urc, ",0");
+  }
   if (!sub) {
     // without the command topic the device cannot be managed remotely: retry the whole session
     hardStop(at);

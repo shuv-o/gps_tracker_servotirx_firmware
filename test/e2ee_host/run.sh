@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Host test of the firmware E2EE crypto/protocol layer against the shared vectors.
+# Host test of the firmware E2EE crypto/protocol layer against the shared vectors
+# (test_e2ee) and of the stateful tracker engine at handler level (test_engine).
 #
 #   test/e2ee_host/run.sh [path/to/e2ee-test-vectors.json]
 #
@@ -48,5 +49,13 @@ done
   "$ROOT/src/services/e2ee/e2ee_crypto.cpp" "$ROOT/src/services/e2ee/e2ee_proto.cpp" "$HERE/test_e2ee.cpp" \
   "${objs[@]}" -o "$BUILD/test_e2ee"
 
+# handler-level test of the stateful engine (pairing, keyupdate, DEKs, commands, ...)
+"$CXX" -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter \
+  "${MBED_FLAGS[@]}" -I"$ROOT/src" -I"$ARDUINOJSON_DIR" \
+  "$ROOT/src/services/e2ee/e2ee_crypto.cpp" "$ROOT/src/services/e2ee/e2ee_proto.cpp" \
+  "$ROOT/src/services/e2ee/e2ee_engine.cpp" "$ROOT/src/core/privacy.cpp" "$HERE/test_engine.cpp" \
+  "${objs[@]}" -o "$BUILD/test_engine"
+
 echo "vectors: $VECTORS"
 "$BUILD/test_e2ee" "$VECTORS"
+"$BUILD/test_engine" "$VECTORS"

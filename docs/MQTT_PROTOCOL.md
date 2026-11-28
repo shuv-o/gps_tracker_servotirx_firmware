@@ -40,15 +40,22 @@ after reconnect, so `ts` can be in the past. Order by `ts`, not by arrival time.
 | suffix | QoS | retained | when |
 |---|---|---|---|
 | `status` | 1 | yes | `{"online":true,...}` on connect; broker publishes LWT `{"online":false}` if the device drops |
-| `info` | 1 | yes | on every connect: firmware, IMEI/ICCID, VIN, OBD protocol, supported PIDs |
-| `loc` | 1 | no | every `rpt_move_s` moving / `rpt_park_s` parked, + every `rpt_dist_m` metres, + heading change `rpt_head_deg` |
-| `obd` | 1 | no | every `rpt_obd_s` while ignition is on |
-| `dtc` | 1 | no | whenever the fault code list changes |
+| `info` | 1 | yes | on every connect: firmware, IMEI/ICCID, OBD bus state/protocol/ECUs, `e2ee` public keys (no VIN / PIDs) |
 | `health` | 1 | no | every `rpt_health_s` – device telemetry |
-| `event` | 1 | no | state changes (see below) |
-| `cmd/resp` | 1 | no | reply to a command |
+| `event` | 1 | no | ops events (see below) |
+| `cmd/resp` | 1 | no | reply to a plaintext command |
+| `keyx` | 1 | yes | E2EE key announcement (signed DEK, see *End-to-end encryption*) |
+| `e2e/<type>` | 1 | no | E2EE envelope; `type` ∈ `loc obd dtc event info cmdresp log` |
+| `pair/resp` | 1 | no | E2EE PairResponse |
 
-### `loc`
+**E2EE-class data is never published in plaintext.** `loc`, `obd`, `dtc`, the vehicle
+part of `info` (VIN, supported PIDs), driving events (`ignition_on/off`, `trip_end`,
+`harsh_*`, `moving`, `stopped`) and E2EE command responses are sealed into
+`e2e/<type>` envelopes once the tracker is paired, and **withheld** (counter
+`e2ee_withheld`) while it is not. The JSON *inside* the envelopes is exactly the
+plaintext format documented below.
+
+### `loc` (sealed as `e2e/loc`)
 ```json
 {"ts":1762339200,"up":5120,"src":"gnss","lat":23.810331,"lon":90.412521,"alt":12,
  "fix_ts":1762339199,"age":1,"spd":42.5,"crs":184,"hdop":0.9,"sat":11,"acc":5,
@@ -66,7 +73,7 @@ after reconnect, so `ts` can be in the past. Order by `ts`, not by arrival time.
 
 `cell` is always included so the server can geolocate by tower when GNSS is unavailable.
 
-### `obd`
+### `obd` (sealed as `e2e/obd`)
 ```json
 {"ts":...,"ign":true,"eng":true,"vin":"JTDBR32E720123456","mil":false,"dtc_n":0,
  "v":{"rpm":"812.00","speed":"0.00","coolant":"88.00","load":"21.18","fuel_level":"63.14",
@@ -78,7 +85,7 @@ after reconnect, so `ts` can be in the past. Order by `ts`, not by arrival time.
 units: `src/services/obd/pid_table.cpp` (rpm, speed km/h, coolant °C, load %, maf g/s,
 fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
 
-### `dtc`
+### `dtc` (sealed as `e2e/dtc`)
 ```json
 {"ts":...,"mil":true,"stored":["P0301","P0420"],"pending":["P0171"],"permanent":[]}
 ```
@@ -103,10 +110,10 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
 | ev | d |
 |---|---|
 | `boot` | fw, rst (reset reason), boot count, safe, ota_pending, crash (core-dump summary), stall |
-| `ignition_on` / `ignition_off` | proto, ecus, vin |
-| `trip_end` | start, dur_s, km, max_kmh, idle_s, fuel_l, harsh_accel, harsh_brake, over_rev |
-| `harsh_accel` / `harsh_brake` | kmh_s, kmh |
-| `moving` / `stopped` | – |
+| `ignition_on` / `ignition_off` ¹ | proto, ecus, vin |
+| `trip_end` ¹ | start, dur_s, km, max_kmh, idle_s, fuel_l, harsh_accel, harsh_brake, over_rev |
+| `harsh_accel` / `harsh_brake` ¹ | kmh_s, kmh |
+| `moving` / `stopped` ¹ | – |
 | `gnss_fix` / `gnss_lost` | src |
 | `net_online` | rat, op, csq, ip, fb2g |
 | `net_lost`, `net_recovery` | level, why |
@@ -116,7 +123,26 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
 | `ota_confirmed` | new firmware passed its health check (rollback cancelled) |
 | `dtc_clear`, `reboot` | – |
 
+¹ E2EE-class: only ever sent sealed as `e2e/event` (same JSON inside).
+
+### `info` (plaintext, retained)
+```json
+{"ts":...,"fw":"1.0.0","fw_build":"...","hw":"Nabil-V0.3","name":"","imei":"860710056784732",
+ "iccid":"...","imsi":"...","modem":"A7672SA-FASE","modem_fw":"...","boot":17,"rst":"power_on",
+ "safe":false,"ota_pending":false,
+ "obd":{"state":"running","proto":"CAN11/500","ecus":["7E8","7E9"]},
+ "rpt":{"move_s":10,"park_s":600,"obd_s":30,"health_s":300},
+ "e2ee":{"v":1,"dk":"<b64u 65 B>","ds":"<b64u 65 B>","paired":true,"grp":"<group uuid>","ep":3}}
+```
+`e2ee` = the device's **public** keys (DK ECDH, DS ECDSA, P-256 uncompressed points) and
+pairing state (`grp` `""` / `ep` `0` while unpaired) – untrusted until verified by
+pairing. The vehicle part is sent sealed as `e2e/info` after each connect / `report info`:
+`{"ts":...,"up":...,"obd":{"vin":"JTDBR32E720123456","pids":["rpm","speed",...]}}`.
+
 ## Server → device: commands
+
+The device subscribes to exactly three topics: `<root>/<id>/cmd` (plaintext ops
+commands), `<root>/<id>/pair` (E2EE pairing) and `<root>/<id>/e2e/cmd` (E2EE commands).
 
 Publish to `<root>/<id>/cmd` (QoS 1), either plain text or JSON:
 ```
@@ -144,6 +170,104 @@ The command set is the same as the USB console – send `help`. The most useful 
 | `can sniff on` / `can rescan` | CAN bus debugging |
 | `ota <url> <md5> [force] [version=x.y.z]` | firmware update |
 | `safemode on\|off`, `reboot` | |
+
+**Command classes** (`src/services/cmd_class.h`, E2EE_PROTOCOL §8.2):
+
+| class | commands | plaintext `cmd` | E2EE `e2e/cmd` |
+|---|---|---|---|
+| ops | `status net obd mqtt tasks counters queue logs log config list/get modem rat report ver can help` | yes – once paired, positions / cell ids / VIN / trip in the output are replaced by `<e2ee>` | signer group or org |
+| ops-admin | `reboot ota config set/reset queue clear log <n> mqtt reconnect modem recover rat <m> safemode <x> gps <restart>` | yes | signer **org** |
+| member | `gnss gps pids dtc dtc read` | only while unpaired | signer group or org |
+| admin | `dtc clear at can <args> immobilize geofence` | only while unpaired | signer **org** |
+| local | `e2ee ...` | never | never (USB console only) |
+
+A refused plaintext command answers `{"ok":false,"out":"refused: member command - send it
+end-to-end encrypted (e2e/cmd)"}`. While paired, `logs` returns sanitized logs only: the
+log points of gnss, obd, cellular and the AT trace print `<e2ee>` instead of coordinates,
+VIN, CAN payloads and cell ids, and the ring buffer is purged at the moment of pairing.
+
+## End-to-end encryption (E2EE)
+
+Normative: web portal `docs/E2EE_PROTOCOL.md` (§4 pairing, §6.2 bundles, §7 key
+announcements + envelopes, §8 commands, **§13 wire formats**). All binary values are
+base64url without padding; integers are JSON numbers. Firmware: `src/services/e2ee/`.
+
+| message | topic | JSON |
+|---|---|---|
+| PairRequest | portal → `pair` | `{"v":1,"imei","org","os_pub","bundle":<GroupBundle>,"nc","mac"}` |
+| PairResponse | device → `pair/resp` | `{"v":1,"imei","nd","mac","sig"}` |
+| GroupBundle | in PairRequest / keyupdate | `{"v":1,"org","grp","epoch","gke_pub","gks_pub","issued_at","sig"}` |
+| Key update | portal → `cmd` (plain) | `{"id":"ku-<grp>-<epoch>","cmd":"keyupdate <GroupBundle compact JSON>"}` |
+| KeyAnnouncement | device → `keyx` (QoS1, retained) | `{"v":1,"imei","grp","epoch","kid","wrapped":{"e","n","c"},"ts","sig"}` |
+| Data envelope | device → `e2e/<type>` | `{"v":1,"kid","s","n","c"}` |
+| CmdEnvelope | portal → `e2e/cmd` | `{"v":1,"imei","id","signer":"group"\|"org","epoch","wrapped":{"e","n","c"},"sig"}` |
+| Device keys | device → `info.e2ee` | `{"v":1,"dk","ds","paired","grp","ep"}` |
+| OsRotate ² | portal → `cmd` (plain) | `osrotate {"v":1,"org","osv","os_pub","sig"}` |
+
+² firmware-defined (E2EE_PROTOCOL §6.3 defines only the signed bytes
+`tlv("svx-os-rotate-v1", org, osv, os_pub)`); the portal does not send it yet.
+
+### Device identity and the factory label
+At first boot the tracker generates DK, DS and a 16-byte pairing code PC with the hardware
+RNG and stores them in NVS (namespace `e2ee`; production devices enable NVS + flash
+encryption). Private keys and PC never go over MQTT. The factory prints the label from
+the USB console:
+```
+> e2ee pairing-code
+SVX1:860710056784732:BH3B2ISI6VIEH67G6MREQFHONA
+```
+(`SVX1:<IMEI>:<PC base32, RFC 4648 alphabet, no padding>` – printed as text + QR). The
+customer types/scans it in the portal; the server never sees it.
+
+### Pairing
+1. Portal publishes a PairRequest on `pair`. The tracker answers only while **unpaired**,
+   at most **5 requests per hour** (the counter survives reboots).
+2. It recomputes `mac = HMAC(PK, tlv("svx-pair-req-v1", imei, DK.pub, DS.pub, org, os_pub,
+   bundle.sig, nc))` with **its own** keys and PC, compares in constant time, checks the
+   bundle signature under the offered `os_pub` and `bundle.org == org`.
+3. It pins org, `os_pub`, group, epoch, `gke_pub`, `gks_pub` (NVS), publishes the
+   PairResponse on `pair/resp`, then `info` (now `paired:true`), a `keyx`, and the sealed
+   `e2e/info`. Rejected requests get no answer (counter `e2ee_pair_fail`, log line).
+
+### Key update (group epoch change)
+Plaintext command `keyupdate <GroupBundle>` (reply on `cmd/resp`, `cmd` echoed as
+`"keyupdate"`, `out` = `"epoch N"` or the reason). Accepted only if signed by the pinned
+`os_pub`, same org, and `epoch` > the pinned epoch for the same group (rollback
+protection); a bundle of a *different* group is accepted at any epoch (still signed by
+OS) and replaces the group. The previous `gks_pub` of the same group is kept so commands
+signed in the previous epoch still verify. Every accepted bundle → new `info` + new DEK.
+
+### Key announcements and envelopes
+A fresh DEK (32 B) with key id `kid` (8 B) is announced on `keyx` (QoS1, retained, offline
+buffered) – wrapped to `GKe` with context `("dek", imei, grp, epoch, kid)` and signed by DS –
+at boot when paired, every 24 h, after 2^20 envelopes, and on every new epoch. `ts` is the
+device clock (`0` if the clock was still unknown at that moment). Envelopes carry a
+per-kid sequence `s` (1, 2, …) and a random 12-byte nonce; `aad = tlv("svx-data-v1",
+imei, type, kid, s)`. Messages produced offline are stored **already sealed** and replayed
+unchanged. DEKs that buffered envelopes may still reference (max 4) are kept in NVS until
+the buffer is flushed; if the tracker reboots with a non-empty buffer it re-announces those
+of the current group/epoch (fresh wrap + signature, same `kid`).
+
+### E2EE commands
+CmdEnvelope on `e2e/cmd`; inside: `{"id","cmd","args","ts","exp"}`. The tracker verifies
+the signature – signer `group` with the pinned `gks_pub` of the current epoch (or the
+previous one, with its epoch number), signer `org` with `os_pub` – unwraps with DK, checks
+`ts ≤ now+60`, `now ≤ exp ≤ ts+600` (skipped only while the device clock is unknown; the
+id check still applies), and that `id` is not among the last 256 command ids (stored in
+NVS, survives reboots). Then the class check above; the command line `cmd` runs through
+the normal command table (`args` is currently unused). The reply is an `e2e/cmdresp`
+envelope: `{"id","cmd","ok","out","ts"}`. Unauthenticated / expired / replayed commands
+get no reply (counter `e2ee_cmd_rej`).
+
+### USB console (never over MQTT)
+| command | |
+|---|---|
+| `e2ee info` | pairing state, org, group/epoch, public keys, current kid/seq, kept DEKs, attempts |
+| `e2ee pairing-code` | `SVX1:<IMEI>:<base32>` for the label |
+| `e2ee factory-reset confirm` | erase keys, pins, DEKs, replay ring; generate a new identity → new label needed (unpair / transfer) |
+
+Counters (`health.cnt`): `e2ee_sealed e2ee_withheld e2ee_keyx e2ee_pair_ok e2ee_pair_fail
+e2ee_bundle_ok e2ee_bundle_rej e2ee_cmd_ok e2ee_cmd_rej`.
 
 ## OTA
 
