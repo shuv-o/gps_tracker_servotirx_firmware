@@ -82,6 +82,9 @@ Bytes pairResponseMsg(const std::string& imei, const uint8_t nc[PAIR_NONCE_LEN],
 struct PairRequest {
   std::string imei, org;
   uint8_t osPub[PUB_LEN];
+  // Version of osPub (E2EE_PROTOCOL §6.5); optional, default 1. Not covered by the
+  // pairing MAC: a lying server can only make later rotations look "not newer" (DoS).
+  uint64_t osv = 1;
   Bundle bundle;
   uint8_t nc[PAIR_NONCE_LEN], mac[32];
 };

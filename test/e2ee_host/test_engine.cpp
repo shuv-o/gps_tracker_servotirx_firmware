@@ -278,7 +278,7 @@ static void testIdentity() {
   CHECK(f.store.count("id") && f.store["id"].size() == sizeof(rec::Identity), "identity stored");
   JsonDocument a;
   e.infoJson(a.to<JsonObject>());
-  CHECK(a["v"] == 1 && a["paired"] == false && a["grp"] == "" && a["ep"] == 0 && a.as<JsonObjectConst>().size() == 6,
+  CHECK(a["v"] == 1 && a["paired"] == false && a["grp"] == "" && a["ep"] == 0 && a["osv"] == 0 && a.as<JsonObjectConst>().size() == 7,
         "info.e2ee unpaired shape");
   uint8_t dk[65];
   CHECK(b64uDecodeFixed(a["dk"], dk, 65) && validPublic(dk, 65), "info.e2ee dk is a valid P-256 point");
@@ -698,6 +698,68 @@ static void testCommands() {
   CHECK(e.onCmdEnvelope(v.data(), v.size(), ex) != nullptr && f.out.empty(), "unpaired: e2e commands ignored");
 }
 
+// §6.5: pairing pins the org key version from PairRequest.osv (default 1) and info
+// reports it, so the portal can re-send rotations a tracker missed.
+static void testPairOsv() {
+  {
+    Paired p;
+    JsonDocument i;
+    p.e.infoJson(i.to<JsonObject>());
+    CHECK(i["osv"].as<uint64_t>() == 1, "default pairing pins org key version 1");
+  }
+  auto withOsv = [](const std::string& req, long long osv) {
+    JsonDocument d;
+    deserializeJson(d, req);
+    d["osv"] = osv;
+    std::string s;
+    serializeJson(d, s);
+    return s;
+  };
+  Bytes pc = hex(V["pairing"]["pairing_code_hex"].as<const char*>());
+  KeyPair dk = key("device_dk"), ds = key("device_ds"), os = key("org_os"), gke = key("group_gke"),
+          gks = key("group_gks");
+  {
+    Fake f;
+    Engine e{f};
+    provision(f);
+    e.begin();
+    f.clock = 1795800000;
+    std::string r = withOsv(pairRequest(pc, dk.pub, ds.pub, os, gke, gks), 0);
+    CHECK(e.onPair(r.data(), r.size()) != nullptr, "osv 0 refused at pairing");
+  }
+  Fake f;
+  Engine e{f};
+  provision(f);
+  e.begin();
+  f.clock = 1795800000;
+  std::string r = withOsv(pairRequest(pc, dk.pub, ds.pub, os, gke, gks), 3);
+  CHECK(e.onPair(r.data(), r.size()) == nullptr, "pairing with osv 3 accepted");
+  JsonDocument i;
+  e.infoJson(i.to<JsonObject>());
+  CHECK(i["osv"].as<uint64_t>() == 3, "info reports pinned osv 3");
+  KeyPair next = key("user_aks");
+  auto rot = [&](uint64_t osv) {
+    Bytes m = osRotateMsg(ORG, osv, next.pub);
+    uint8_t sig[64];
+    sign(os.d, m.data(), m.size(), sig);
+    JsonDocument d;
+    d["v"] = 1;
+    d["org"] = ORG;
+    d["osv"] = osv;
+    d["os_pub"] = b64u(next.pub, 65);
+    d["sig"] = b64u(sig, 64);
+    std::string s;
+    serializeJson(d, s);
+    return s;
+  };
+  std::string out;
+  CHECK(e.onOsRotate(rot(3).c_str(), out) != nullptr, "rotation to the pinned version refused");
+  CHECK(e.onOsRotate(rot(4).c_str(), out) == nullptr, "rotation to osv 4 accepted");
+  JsonDocument j;
+  e.infoJson(j.to<JsonObject>());
+  CHECK(j["osv"].as<uint64_t>() == 4, "info reports osv 4 after rotation");
+}
+
 static void testOsRotate() {
   Paired p;
   KeyPair next = key("user_aks");
@@ -836,6 +898,7 @@ int main(int argc, char** argv) {
   testSealing();
   testKeyUpdate();
   testCommands();
+  testPairOsv();
   testOsRotate();
   testFactoryReset();
   testClassifier();

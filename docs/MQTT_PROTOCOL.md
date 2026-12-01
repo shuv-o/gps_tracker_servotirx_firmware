@@ -298,18 +298,20 @@ base64url without padding; integers are JSON numbers. Firmware: `src/services/e2
 
 | message | topic | JSON |
 |---|---|---|
-| PairRequest | portal → `pair` | `{"v":1,"imei","org","os_pub","bundle":<GroupBundle>,"nc","mac"}` |
+| PairRequest | portal → `pair` | `{"v":1,"imei","org","os_pub","osv"?,"bundle":<GroupBundle>,"nc","mac"}` (`osv` = version of `os_pub`, default 1) |
 | PairResponse | device → `pair/resp` | `{"v":1,"imei","nd","mac","sig"}` |
 | GroupBundle | in PairRequest / keyupdate | `{"v":1,"org","grp","epoch","gke_pub","gks_pub","issued_at","sig"}` |
 | Key update | portal → `cmd` (plain) | `{"id":"ku-<grp>-<epoch>","cmd":"keyupdate <GroupBundle compact JSON>"}` |
 | KeyAnnouncement | device → `keyx` (QoS1, retained) | `{"v":1,"imei","grp","epoch","kid","wrapped":{"e","n","c"},"ts","sig"}` |
 | Data envelope | device → `e2e/<type>` | `{"v":1,"kid","s","n","c"}` |
 | CmdEnvelope | portal → `e2e/cmd` | `{"v":1,"imei","id","signer":"group"\|"org","epoch","wrapped":{"e","n","c"},"sig"}` |
-| Device keys | device → `info.e2ee` | `{"v":1,"dk","ds","paired","grp","ep"}` |
+| Device keys | device → `info.e2ee` | `{"v":1,"dk","ds","paired","grp","ep","osv"}` (`osv` = pinned org key version, 0 unpaired) |
 | OsRotate ² | portal → `cmd` (plain) | `osrotate {"v":1,"org","osv","os_pub","sig"}` |
 
-² firmware-defined (E2EE_PROTOCOL §6.3 defines only the signed bytes
-`tlv("svx-os-rotate-v1", org, osv, os_pub)`); the portal does not send it yet.
+² E2EE_PROTOCOL §6.5: signed bytes `tlv("svx-os-rotate-v1", org, osv, os_pub)` under the
+pinned key; accepted only with a higher `osv`, so statements are applied in order. The
+portal queues one per paired tracker on rotation and re-sends missed ones when `info`
+reports an older `osv`.
 
 ### Device identity and the factory label
 At first boot the tracker generates DK, DS and a 16-byte pairing code PC with the hardware

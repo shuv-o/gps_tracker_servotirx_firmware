@@ -132,6 +132,8 @@ Err parsePairRequest(JsonVariantConst v, PairRequest& r) {
   if (Err e = parseBundle(v["bundle"], r.bundle)) return e;
   if (!getFixed(v, "nc", r.nc, PAIR_NONCE_LEN)) return "nc";
   if (!getFixed(v, "mac", r.mac, 32)) return "mac";
+  r.osv = 1;
+  if (!v["osv"].isNull() && (!getU64(v, "osv", r.osv) || r.osv < 1 || r.osv > 1000000)) return "osv";
   return nullptr;
 }
 

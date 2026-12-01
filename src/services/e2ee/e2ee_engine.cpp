@@ -288,6 +288,7 @@ const char* Engine::onPair(const char* json, size_t len) {
     memcpy(pin.gke, r.bundle.gke, 65);
     memcpy(pin.gks, r.bundle.gks, 65);
     pin.epoch = r.bundle.epoch;
+    pin.osv = r.osv;  // pinned org key version: later osrotate must be newer (§6.5)
     std::string resp;
     bool ok = _p.save("pin", &pin, sizeof pin) &&
               buildPairResponse(pk, ds, _imei, r.nc, r.bundle.sig, nullptr, resp);
@@ -480,6 +481,8 @@ void Engine::infoJson(JsonObject o) {
   o["paired"] = _paired;
   o["grp"] = _paired ? _pin.grp : "";
   o["ep"] = _paired ? _pin.epoch : 0;
+  // pinned org signing key version: lets the portal re-send missed rotations (§6.5)
+  o["osv"] = _paired ? _pin.osv : 0;
 }
 
 bool Engine::pairingCode(std::string& out) {
