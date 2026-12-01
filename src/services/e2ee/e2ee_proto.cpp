@@ -263,7 +263,7 @@ Err parseCmdEnvelope(JsonVariantConst v, CmdEnvelope& c) {
   if (!signer || (strcmp(signer, "group") && strcmp(signer, "org"))) return "signer";
   c.signer = signer;
   if (!getU64(v, "epoch", c.epoch)) return "epoch";
-  if (Err e = parseWrapped(v["wrapped"], c.w)) return e;
+  if (Err e = parseWrapped(v["wrapped"], c.w, MAX_CMD_CIPHERTEXT)) return e;
   if (!getFixed(v, "sig", c.sig, SIG_LEN)) return "sig";
   return nullptr;
 }

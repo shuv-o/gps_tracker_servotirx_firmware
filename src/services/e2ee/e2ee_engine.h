@@ -37,7 +37,8 @@
 //                     ts <= now+60, now <= exp <= ts+600 (the time check is skipped only while
 //                     the clock is unknown); id must not be in the ring of the last 256 ids
 //                     (persisted). Then the class check (services/cmd_class.h): admin-class
-//                     commands need signer "org". The reply is a cmdresp envelope.
+//                     commands need signer "org". The command's "args" object is passed to
+//                     the executor (alerts set). The reply is a cmdresp envelope.
 //
 // Pure C++ (mbedTLS + ArduinoJson, no Arduino/NVS/MQTT): the device glue (e2ee.cpp)
 // implements Platform with NVS, the message bus and the clock; the host test implements
@@ -64,7 +65,7 @@ constexpr int SEEN_CHUNK = 32;  // ids per storage record
 constexpr int PAIR_MAX_ATTEMPTS = 5;
 constexpr uint32_t PAIR_WINDOW_S = 3600;
 constexpr size_t MAX_PLAINTEXT = 5600;  // envelope stays below the bus limit (8000 B)
-constexpr size_t MAX_CMD_OUT = 4000;
+constexpr size_t MAX_CMD_OUT = 4096;  // "alerts get" returns a config of up to 4096 B
 
 // Storage records (NVS namespace "e2ee"). Layout is device-local (never exchanged).
 namespace rec {
@@ -110,8 +111,9 @@ class Platform {
   virtual void stateChanged(bool paired) {}
 };
 
-// Runs an authenticated, class-checked command line; returns ok + output.
-typedef std::function<bool(const std::string& line, std::string& out)> CmdExec;
+// Runs an authenticated, class-checked command line; returns ok + output. args = compact
+// JSON of the command's "args" object ("" when absent or empty) - used by "alerts set".
+typedef std::function<bool(const std::string& line, const std::string& args, std::string& out)> CmdExec;
 
 std::string base32(const uint8_t* p, size_t n);  // RFC 4648 alphabet, no padding
 

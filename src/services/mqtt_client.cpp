@@ -45,7 +45,7 @@ void onUrc(const char* line) {
 }
 
 // Subscribed topics (exact match): cmd (plaintext commands incl. keyupdate), pair
-// (E2EE PairRequest) and e2e/cmd (E2EE CmdEnvelope). Payloads up to the 4 KB RX buffer;
+// (E2EE PairRequest) and e2e/cmd (E2EE CmdEnvelope). Payloads up to the 8 KB RX buffer;
 // PairRequests / keyupdates (~0.6 KB) and command envelopes no longer fit a fixed slot.
 void onRx(const char* t, const char* payload, size_t len) {
   static const struct { const char* suffix; InKind kind; } SUBS[] = {

@@ -45,7 +45,7 @@ after reconnect, so `ts` can be in the past. Order by `ts`, not by arrival time.
 | `event` | 1 | no | ops events (see below) |
 | `cmd/resp` | 1 | no | reply to a plaintext command |
 | `keyx` | 1 | yes | E2EE key announcement (signed DEK, see *End-to-end encryption*) |
-| `e2e/<type>` | 1 | no | E2EE envelope; `type` ∈ `loc obd dtc event info cmdresp log` |
+| `e2e/<type>` | 1 | no | E2EE envelope; `type` ∈ `loc obd dtc event info cmdresp log alert` |
 | `pair/resp` | 1 | no | E2EE PairResponse |
 
 **E2EE-class data is never published in plaintext.** `loc`, `obd`, `dtc`, the vehicle
@@ -125,6 +125,30 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
 
 ¹ E2EE-class: only ever sent sealed as `e2e/event` (same JSON inside).
 
+### `alert` (sealed as `e2e/alert`) - on-device alert rules
+Normative: web portal `docs/ALERTS.md` §3-§4. Raised only for rules configured with
+`alerts set` (below) and only while paired; QoS 1, persisted in the offline store like all
+sealed data (delivered later with the original `ts`).
+```json
+{"ts":1762339200,"kind":"geofence_exit","gf":"depot","lat":23.810000,"lon":90.415000,"spd":32.0,"d":{}}
+```
+| kind | `d` | firmware condition |
+|---|---|---|
+| `geofence_enter` / `geofence_exit` | – (`gf` = fence id) | 2 consecutive GNSS fixes (0 < hdop ≤ 5) on the new side; side persisted in NVS |
+| `overspeed` | `kmh` (peak), `limit` | speed (OBD, else GNSS) > `kmh` for `min_s` |
+| `idle` | `s` | ignition on, speed < 3 km/h for `min_s` |
+| `ignition_on` / `ignition_off` | – | OBD ignition edge |
+| `low_voltage` | `v` (lowest), `limit` | OBD `ecu_volt` < `v` for `min_s` |
+| `dtc_new` | `codes` | stored codes not in the previous DTC read |
+| `harsh_accel` / `harsh_brake` | `kmh_s`, `kmh` | the existing driving events |
+| `tow` | – | ignition off and GNSS speed > 10 km/h for ≥ 60 s |
+
+`lat`/`lon` = last known position, `spd` = current speed; omitted when unknown; `ts` = `0`
+if the clock was unknown. Rate limit: one alert per (`kind`, `gf`) per 5 min and 30 per
+hour (rest dropped, counter `alert_drop`). Duration / episode rules fire once per episode.
+Without OBD (no ignition / voltage) `idle`, `ignition`, `low_voltage` and `tow` are not
+evaluated: the board has no vehicle-supply ADC, so there is no "supply voltage" fallback.
+
 ### `info` (plaintext, retained)
 ```json
 {"ts":...,"fw":"1.0.0","fw_build":"...","hw":"Nabil-V0.3","name":"","imei":"860710056784732",
@@ -177,7 +201,7 @@ The command set is the same as the USB console – send `help`. The most useful 
 |---|---|---|---|
 | ops | `status net obd mqtt tasks counters queue logs log config list/get modem rat report ver can help` | yes – once paired, positions / cell ids / VIN / trip in the output are replaced by `<e2ee>` | signer group or org |
 | ops-admin | `reboot ota config set/reset queue clear log <n> mqtt reconnect modem recover rat <m> safemode <x> gps <restart>` | yes | signer **org** |
-| member | `gnss gps pids dtc dtc read` | only while unpaired | signer group or org |
+| member | `gnss gps pids dtc dtc read alerts` | only while unpaired | signer group or org |
 | admin | `dtc clear at can <args> immobilize geofence` | only while unpaired | signer **org** |
 | local | `e2ee ...` | never | never (USB console only) |
 
@@ -255,9 +279,26 @@ previous one, with its epoch number), signer `org` with `os_pub` – unwraps wit
 `ts ≤ now+60`, `now ≤ exp ≤ ts+600` (skipped only while the device clock is unknown; the
 id check still applies), and that `id` is not among the last 256 command ids (stored in
 NVS, survives reboots). Then the class check above; the command line `cmd` runs through
-the normal command table (`args` is currently unused). The reply is an `e2e/cmdresp`
+the normal command table; `alerts` commands go to the alert service with the decrypted `args` object. The reply is an `e2e/cmdresp`
 envelope: `{"id","cmd","ok","out","ts"}`. Unauthenticated / expired / replayed commands
 get no reply (counter `e2ee_cmd_rej`).
+
+### Alert rules (`alerts`, E2EE only)
+Web portal `docs/ALERTS.md` §2. Member class; the config travels in the command's `args`:
+`{"id","cmd":"alerts set","args":{AlertConfig v1},"ts","exp"}`, `alerts get`, `alerts clear`.
+
+| cmd | `ok` / `out` |
+|---|---|
+| `alerts set` | `true` / `"rev N"`; `false` / `"invalid <field>"` (`v rev geofences overspeed idle low_voltage ignition dtc harsh tow`, `"invalid field"` for an unknown key, `"invalid args"` for a missing / non-object `args`, `"invalid size"` > 4096 B), `"stale rev"` (rev ≤ highest rev ever stored), `"storage error"` |
+| `alerts get` | `true` / the stored AlertConfig JSON text (`"{}"` when none) |
+| `alerts clear` | `true` / `"cleared"` (the rev is kept, so an old config cannot be replayed) |
+
+Validation is complete before anything is stored; a refused config changes nothing. The
+config lives in NVS namespace `alerts` (fence state + DTC baseline too) and is never logged
+or published in plaintext. Over plaintext `cmd` / the USB console `alerts` prints only a
+summary (rev, number of fences, rules on); `e2ee factory-reset confirm` erases config and
+rev. Size: a 4096-byte config gives a ~6 KB CmdEnvelope (MQTT RX buffer 8 KB, CmdEnvelope
+ciphertext limit 6144 B).
 
 ### USB console (never over MQTT)
 | command | |
@@ -267,7 +308,7 @@ get no reply (counter `e2ee_cmd_rej`).
 | `e2ee factory-reset confirm` | erase keys, pins, DEKs, replay ring; generate a new identity → new label needed (unpair / transfer) |
 
 Counters (`health.cnt`): `e2ee_sealed e2ee_withheld e2ee_keyx e2ee_pair_ok e2ee_pair_fail
-e2ee_bundle_ok e2ee_bundle_rej e2ee_cmd_ok e2ee_cmd_rej`.
+e2ee_bundle_ok e2ee_bundle_rej e2ee_cmd_ok e2ee_cmd_rej`; alerts: `alert_raised alert_drop`.
 
 ## OTA
 

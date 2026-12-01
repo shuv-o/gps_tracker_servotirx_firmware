@@ -15,7 +15,8 @@
   X(can_rx) X(can_tx) X(can_tx_fail) X(can_bus_off) \
   X(ota_ok) X(ota_fail) X(cmds) X(cmd_refused) X(task_stalls) \
   X(e2ee_sealed) X(e2ee_withheld) X(e2ee_keyx) X(e2ee_pair_ok) X(e2ee_pair_fail) \
-  X(e2ee_bundle_ok) X(e2ee_bundle_rej) X(e2ee_cmd_ok) X(e2ee_cmd_rej)
+  X(e2ee_bundle_ok) X(e2ee_bundle_rej) X(e2ee_cmd_ok) X(e2ee_cmd_rej) \
+  X(alert_raised) X(alert_drop)
 
 struct Counters {
 #define X(n) uint32_t n;

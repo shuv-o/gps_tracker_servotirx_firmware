@@ -20,6 +20,7 @@
 #include "core/supervisor.h"
 #include "drivers/status_led.h"
 #include "fw_version.h"
+#include "services/alerts/alerts.h"
 #include "services/cellular.h"
 #include "services/commands.h"
 #include "services/e2ee/e2ee.h"
@@ -47,6 +48,7 @@ void setup() {
   e2ee::begin();  // keys / pins from NVS (first boot: generate), private sink, log privacy
   gnss::begin();
   obd::begin();
+  alerts::begin();  // after e2ee + obd: NVS "alerts", on-device alert rules (docs/ALERTS.md)
 
   cell::start();
   if (!sup::safeMode()) obd::start();

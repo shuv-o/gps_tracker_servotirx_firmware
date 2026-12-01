@@ -10,6 +10,7 @@
 #include "core/supervisor.h"
 #include "fw_version.h"
 #include "core/privacy.h"
+#include "services/alerts/alerts.h"
 #include "services/cellular.h"
 #include "services/cmd_class.h"
 #include "services/e2ee/e2ee.h"
@@ -239,6 +240,7 @@ static const Command COMMANDS[] = {
   {"obd",      "vehicle bus state",                               cObd},
   {"pids",     "live OBD-II values",                              cPids},
   {"dtc",      "fault codes [read | clear confirm]",              cDtc},
+  {"alerts",   "alert rules summary (set|get|clear: E2EE only)",  alerts::console},
   {"can",      "sniff on|off | rescan | send <id> <hex>",         cCan},
   {"tasks",    "task stacks, heartbeats, heap",                   cTasks},
   {"counters", "telemetry counters",                              cCounters},

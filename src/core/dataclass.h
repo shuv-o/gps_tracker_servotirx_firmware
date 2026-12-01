@@ -4,7 +4,8 @@
 //
 //   E2EE  : loc, obd, dtc, the vehicle part of info (VIN, PIDs), driving events
 //           (ignition, trip, harsh driving, moving/stopped), command contents and
-//           responses of E2EE commands
+//           responses of E2EE commands, alert config + alerts (services/alerts, always
+//           sent with publishPrivate("alert"))
 //   Ops   : status, health, info without VIN, all other events (boot, net, mqtt,
 //           ota, gnss fix/lost, dtc_clear, reboot), plaintext cmd/resp of ops commands
 //

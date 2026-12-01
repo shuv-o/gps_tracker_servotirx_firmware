@@ -7,7 +7,7 @@
 //   OPS_READ   status, net, obd, counters, logs, report   yes (output redacted  group or org
 //                                                         while paired)
 //   OPS_ADMIN  reboot, ota, config set, queue clear, log  yes                  org
-//   MEMBER     gnss, gps, pids, dtc (read)                 only while unpaired  group or org
+//   MEMBER     gnss, gps, pids, dtc (read), alerts         only while unpaired  group or org
 //   ADMIN      dtc clear, can send/sniff/rescan, at,       only while unpaired  org
 //              immobilize / geofence (future)
 //   LOCAL      e2ee (keys, pairing code, factory reset)    never                never (USB only)
@@ -48,7 +48,7 @@ inline Cls classify(const char* line) {
   bool arg = w1[0] != 0;
   auto is = [&](const char* s) { return !strcmp(w0, s); };
   if (is("e2ee")) return LOCAL;
-  if (is("gnss") || is("pids")) return MEMBER;
+  if (is("gnss") || is("pids") || is("alerts")) return MEMBER;
   if (is("gps")) return arg ? OPS_ADMIN : MEMBER;
   if (is("dtc")) return !strcmp(w1, "clear") ? ADMIN : MEMBER;
   if (is("at") || is("immobilize") || is("mobilize") || is("geofence")) return ADMIN;

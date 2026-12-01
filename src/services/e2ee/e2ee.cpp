@@ -9,7 +9,9 @@
 #include "core/log.h"
 #include "core/msgbus.h"
 #include "core/privacy.h"
+#include "services/alerts/alerts.h"
 #include "services/cellular.h"
+#include "services/cmd_class.h"
 #include "services/commands.h"
 #include "services/e2ee/e2ee_engine.h"
 #include "services/offline_store.h"
@@ -110,7 +112,11 @@ void onPair(const char* json, size_t len) {
 
 void onCmd(const char* json, size_t len) {
   if (!s_ok) return;
-  s_eng.onCmdEnvelope(json, len, [](const std::string& line, std::string& out) {
+  s_eng.onCmdEnvelope(json, len, [](const std::string& line, const std::string& args, std::string& out) {
+    // "alerts set|get|clear" needs the args object (the config) - not a console line
+    if (cmdclass::classify(line.c_str()) == cmdclass::MEMBER && !strncasecmp(line.c_str(), "alerts", 6) &&
+        (line.size() == 6 || line[6] == ' ' || line[6] == '\t'))
+      return alerts::command(line, args, out);
     String o;
     bool ok = cmd::runCaptured(line.c_str(), o);
     out.assign(o.c_str(), o.length());
@@ -145,6 +151,7 @@ void console(int argc, char** argv, Print& out) {
     crypto::wipe(code);
   } else if (!strcasecmp(sub, "factory-reset") && argc > 2 && !strcasecmp(argv[2], "confirm")) {
     bool ok = s_eng.factoryReset();
+    alerts::eraseAll();  // fences / rules / rev belong to the previous owner
     out.println(ok ? "E2EE keys, pins and DEKs erased; new identity generated - print a new label "
                      "('e2ee pairing-code')"
                    : "factory reset FAILED (see log)");

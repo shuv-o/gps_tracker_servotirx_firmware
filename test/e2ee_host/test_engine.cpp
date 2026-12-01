@@ -218,11 +218,18 @@ static std::string pairRequest(const Bytes& pc, const uint8_t dkPub[65], const u
 
 static std::string cmdEnvelope(const std::string& id, const char* signer, uint64_t epoch, const KeyPair& signKey,
                                const char* cmd, uint64_t ts, uint64_t exp, const uint8_t dkPub[65],
-                               const std::string& imei = IMEI, const std::string* plainId = nullptr) {
+                               const std::string& imei = IMEI, const std::string* plainId = nullptr,
+                               const char* argsJson = nullptr) {
   JsonDocument p;
   p["id"] = plainId ? *plainId : id;
   p["cmd"] = cmd;
-  p["args"].to<JsonObject>();
+  if (argsJson) {  // nested object, as the browser sends it
+    JsonDocument a;
+    deserializeJson(a, argsJson);
+    p["args"] = a;
+  } else {
+    p["args"].to<JsonObject>();
+  }
   p["ts"] = ts;
   p["exp"] = exp;
   std::string pt;
@@ -519,7 +526,7 @@ static void testKeyUpdate() {
 
   // commands: epoch-1 key still accepted (previous epoch), epoch-2 key accepted
   int runs = 0;
-  CmdExec ex = [&](const std::string& l, std::string& o) { runs++; o = "ok"; return true; };
+  CmdExec ex = [&](const std::string& l, const std::string&, std::string& o) { runs++; o = "ok"; return true; };
   std::string c1 = cmdEnvelope("c-prev", "group", 1, p.gks, "report loc", p.f.clock, p.f.clock + 300, p.dk.pub);
   std::string c2 = cmdEnvelope("c-cur", "group", 2, gks2, "report loc", p.f.clock, p.f.clock + 300, p.dk.pub);
   std::string c3 = cmdEnvelope("c-mix", "group", 2, p.gks, "report loc", p.f.clock, p.f.clock + 300, p.dk.pub);
@@ -550,8 +557,10 @@ static void testKeyUpdate() {
 static void testCommands() {
   Paired p;
   std::vector<std::string> ran;
-  CmdExec ex = [&](const std::string& l, std::string& o) {
+  std::vector<std::string> argsSeen;
+  CmdExec ex = [&](const std::string& l, const std::string& a, std::string& o) {
     ran.push_back(l);
+    argsSeen.push_back(a);
     o = "done: " + l;
     return true;
   };
@@ -627,6 +636,38 @@ static void testCommands() {
   std::string a5 = cmdEnvelope("c-a5", "group", 1, p.gks, "pids", t, t + 300, p.dk.pub);
   CHECK(!p.e.onCmdEnvelope(a5.data(), a5.size(), ex) && ran.back() == "pids", "member command by group");
 
+  // args reach the executor (alerts set, web portal docs/ALERTS.md §2)
+  const char* cfg = "{\"v\":1,\"rev\":7,\"ignition\":true}";
+  std::string al = cmdEnvelope("al-1", "group", 1, p.gks, "alerts set", t, t + 300, p.dk.pub, IMEI, nullptr, cfg);
+  CHECK(!p.e.onCmdEnvelope(al.data(), al.size(), ex) && ran.back() == "alerts set" && argsSeen.back() == cfg,
+        "alerts set by group: args passed to the executor");
+  CHECK(argsSeen[argsSeen.size() - 2].empty(), "empty args object -> \"\"");
+  // the largest config (4096 B) fits the RX buffer (8 KB) and the ciphertext limit
+  {
+    // args as a raw 4096-byte JSON string value inside an object keeps the exact size
+    JsonDocument a;
+    a["blob"] = std::string(4096 - 11, '7');  // {"blob":"..."} = exactly 4096 B
+    std::string as;
+    serializeJson(a, as);
+    std::string id = "al-big-0123456789-0123456789-0123456789";  // uuid-sized id
+    std::string bigEnv = cmdEnvelope(id, "org", 1, p.os, "alerts set", t, t + 300, p.dk.pub, IMEI, nullptr, as.c_str());
+    printf("  max alerts set: args %u B -> CmdEnvelope %u B (RX buffer 8192)\n", (unsigned)as.size(),
+           (unsigned)bigEnv.size());
+    CHECK(as.size() >= 4096 && bigEnv.size() < 8191, "4 KB config envelope fits the 8 KB MQTT RX buffer");
+    CHECK(!p.e.onCmdEnvelope(bigEnv.data(), bigEnv.size(), ex) && argsSeen.back() == as,
+          "4 KB config accepted (ciphertext limit)");
+  }
+  // "alerts get" answer of a full config still seals (escaped quotes included)
+  std::string outBig(4096, '1');
+  for (int i = 0; i < 300; i++) outBig[i * 13] = '"';
+  CmdExec exBig = [&](const std::string&, const std::string&, std::string& o) { o = outBig; return true; };
+  int respBefore = p.f.count("e2e/cmdresp");
+  std::string g1 = cmdEnvelope("al-get", "group", 1, p.gks, "alerts get", t, t + 300, p.dk.pub);
+  CHECK(!p.e.onCmdEnvelope(g1.data(), g1.size(), exBig) && p.f.count("e2e/cmdresp") == respBefore + 1,
+        "4 KB alerts get response sealed");
+  const Msg* gr = p.f.last("e2e/cmdresp");
+  CHECK(gr && gr->payload.size() < 8000, "cmdresp envelope below the bus limit");
+
   // ring of 256: the oldest id falls out
   Paired q;
   q.f.clock = t + 100;
@@ -667,7 +708,7 @@ static void testOsRotate() {
   CHECK(p.e.onOsRotate(rot(2, next, next).c_str(), out), "self-signed rotation refused");
   CHECK(!p.e.onOsRotate(rot(2, p.os, next).c_str(), out), "rotation signed by current OS accepted");
   CHECK(p.e.onOsRotate(rot(2, next, p.os).c_str(), out), "same version refused");
-  CmdExec ex = [&](const std::string&, std::string& o) { o = "x"; return true; };
+  CmdExec ex = [&](const std::string&, const std::string&, std::string& o) { o = "x"; return true; };
   uint64_t t = p.f.clock;
   std::string c1 = cmdEnvelope("o-1", "org", 2, p.os, "reboot", t, t + 300, p.dk.pub);
   std::string c2 = cmdEnvelope("o-2", "org", 2, next, "ver", t, t + 300, p.dk.pub);
@@ -718,6 +759,8 @@ static void testClassifier() {
   CHECK(classify("dtc clear confirm") == ADMIN && classify("at AT+CGNSSINFO") == ADMIN &&
             classify("can send 7DF 0201") == ADMIN && classify("immobilize") == ADMIN,
         "admin");
+  CHECK(classify("alerts set") == MEMBER && classify("ALERTS get") == MEMBER && classify("alerts") == MEMBER,
+        "alerts is a member command (never plaintext once paired)");
   CHECK(classify("e2ee pairing-code") == LOCAL && classify("  E2EE info") == LOCAL, "local");
   CHECK(allowedPlain(OPS_READ, true) && allowedPlain(OPS_ADMIN, true) && !allowedPlain(MEMBER, true) &&
             !allowedPlain(ADMIN, true) && allowedPlain(MEMBER, false) && !allowedPlain(LOCAL, false),

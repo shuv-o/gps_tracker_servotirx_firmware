@@ -37,8 +37,12 @@ src/
                         E2EE commands, replay ring (pure C++, Platform interface)
       e2ee.*            device glue: NVS "e2ee", message bus sink, console, privacy
     obd/                isotp, pid_table, obd (protocol detect, polling, DTC, trips)
+    alerts/             on-device alert rules (web portal docs/ALERTS.md)
+      alert_engine.*    pure C++: config validation, geofences, rules, rate limits (host-testable)
+      alerts.*          glue: NVS "alerts", 1 Hz samples from gnss/obd, sealed e2e/alert
   test_fw/              separate bench test build (env:modem_test)
 test/e2ee_host/         host tests: vectors (test_e2ee) + engine handlers (test_engine), run.sh
+test/alerts_host/       host test of the alert engine (test_alerts), run.sh
 docs/                   this file, MQTT_PROTOCOL.md
 ```
 
@@ -80,6 +84,20 @@ MQTT in (cell task): cmd ─→ commands (keyupdate/osrotate → e2ee; class gat
 - DEK rotation (wrap + ECDSA, tens of ms) normally runs on the cell task (`e2ee::tick`);
   the first envelope after boot / the 2^20 limit may trigger it on the sealing task.
 
+## On-device alerts (data path)
+```
+e2e/cmd "alerts set" + args ─→ e2ee::onCmd ─→ alerts::command ─→ validate (fail closed) ─→ NVS "alerts"
+app task 1 Hz: gnss snapshot + obd (ign, speed, ecu_volt, DTC seq, harsh seq) ─→ alerts::tick
+   ─→ Engine::step / onHarsh / onDtcRead (only while paired) ─→ rate limit ─→ bus::publishPrivate("alert")
+   ─→ sealed e2e/alert (offline-buffered)
+```
+- The engine is pure C++ (no Arduino/NVS) with a `Platform` interface; durations and rate
+  limits use the uptime, alert `ts` the wall clock. Fence sides and the DTC baseline are
+  persisted (only on change); episodes and rate limits are RAM-only.
+- Bounded memory: one Config (~3.6 KB, coordinates as int32 micro-degrees) + ~0.2 KB state;
+  `alerts set` briefly allocates a second Config and the JSON parse (input ≤ 4096 B).
+- Inbound size: the MQTT RX buffer is 8 KB (a 4 KB config is a ~6 KB CmdEnvelope).
+
 ## Failover chains
 | area | chain |
 |---|---|
@@ -97,6 +115,9 @@ MQTT in (cell task): cmd ─→ commands (keyupdate/osrotate → e2ee; class gat
 - **OBD PID**: one line in `pid_table.cpp`.
 - **Counter**: one `X(name)` in `counters.h`; appears in `health.cnt`.
 - **Command**: handler + one line in `COMMANDS` (commands.cpp) + its class in `cmd_class.h`; works on console and MQTT.
+- **Alert rule**: kind in `alert_engine.h`, field + validation in `parseConfig`, evaluation in
+  `Engine::step` (or an event hook), input in `alerts.cpp build()`; keep it in sync with the
+  portal's `docs/ALERTS.md` and `tools/virtual_tracker.py`.
 - **Message type**: builder in `reporter.cpp`, call `bus::publish("suffix", json)`. If it
   reveals position, vehicle identity or driving behaviour, classify it in `dataclass.h`
   (and add the type to the portal's envelope types) – it is then sealed automatically.

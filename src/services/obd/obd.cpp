@@ -45,6 +45,7 @@ static bool s_mil = false;
 static uint8_t s_milCount = 0;
 static uint32_t s_nextDtcMs = 0;
 static volatile bool s_dtcChanged = false;
+static uint32_t s_dtcSeq = 0;      // completed DTC reads (alert engine: dtc_new)
 
 // trip
 struct Trip {
@@ -54,6 +55,8 @@ struct Trip {
 } s_trip{};
 static float s_prevSpeed = -1;
 static uint32_t s_prevSpeedMs = 0, s_lastHarshMs = 0;
+// last harsh driving event for the alert engine (guarded by s_mtx)
+static struct { uint32_t seq; bool accel; float kmhS, kmh; } s_harsh{};
 
 // custom requests
 struct Custom { uint32_t tx; uint8_t req[7]; uint8_t len; uint32_t everyMs, next; char key[20]; char last[40]; };
@@ -218,6 +221,7 @@ static void readDtcs() {
   bool changed = mil != s_mil || memcmp(cnt, s_nDtc, 3) || memcmp(found, s_dtc, sizeof found);
   memcpy(s_dtc, found, sizeof found);
   memcpy(s_nDtc, cnt, 3);
+  s_dtcSeq++;
   s_mil = mil;
   s_milCount = milCount;
   if (changed) {
@@ -312,8 +316,16 @@ static void updateTrip() {
       float acc = (v - s_prevSpeed) / dt;  // km/h per s
       if (millis() - s_lastHarshMs > 5000) {
         char d[64];
-        if (acc > 12) { s_trip.harshAccel++; s_lastHarshMs = millis(); snprintf(d, sizeof d, "{\"kmh_s\":%.1f,\"kmh\":%.0f}", acc, v); bus::event("harsh_accel", d); }
-        if (acc < -14) { s_trip.harshBrake++; s_lastHarshMs = millis(); snprintf(d, sizeof d, "{\"kmh_s\":%.1f,\"kmh\":%.0f}", acc, v); bus::event("harsh_brake", d); }
+        bool accel = acc > 12, brake = acc < -14;
+        if (accel || brake) {
+          if (accel) s_trip.harshAccel++;
+          else s_trip.harshBrake++;
+          s_lastHarshMs = millis();
+          snprintf(d, sizeof d, "{\"kmh_s\":%.1f,\"kmh\":%.0f}", acc, v);
+          bus::event(accel ? "harsh_accel" : "harsh_brake", d);
+          Lock l;
+          s_harsh = {s_harsh.seq + 1, accel, acc, v};
+        }
       }
     }
   }
@@ -626,6 +638,29 @@ void dtcJson(JsonObject o) {
     JsonArray a = o[K[m]].to<JsonArray>();
     for (int i = 0; i < s_nDtc[m]; i++) a.add(s_dtc[m][i]);
   }
+}
+
+float ecuVoltage(bool* valid) {
+  Lock l;
+  bool ok = ignitionOn() && fresh(0x42, 60000);
+  if (valid) *valid = ok;
+  return ok ? s_vals[0x42].v : 0;
+}
+
+uint32_t storedDtcs(char (*codes)[6], int max, int* n) {
+  Lock l;
+  int k = s_nDtc[0] < max ? s_nDtc[0] : max;
+  for (int i = 0; i < k; i++) memcpy(codes[i], s_dtc[0][i], 6);
+  if (n) *n = k;
+  return s_dtcSeq;
+}
+
+uint32_t lastHarsh(bool* accel, float* kmhS, float* kmh) {
+  Lock l;
+  if (accel) *accel = s_harsh.accel;
+  if (kmhS) *kmhS = s_harsh.kmhS;
+  if (kmh) *kmh = s_harsh.kmh;
+  return s_harsh.seq;
 }
 
 bool dtcChanged() {

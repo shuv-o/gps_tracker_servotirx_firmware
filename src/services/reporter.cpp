@@ -9,6 +9,7 @@
 #include "core/supervisor.h"
 #include "drivers/status_led.h"
 #include "fw_version.h"
+#include "services/alerts/alerts.h"
 #include "services/cellular.h"
 #include "services/e2ee/e2ee.h"
 #include "services/gnss.h"
@@ -277,7 +278,10 @@ static void task(void*) {
     led::tick();
     if (++tick % 10 == 0) {
       updateLed();
-      if (!sup::safeMode()) schedule();
+      if (!sup::safeMode()) {
+        schedule();
+        alerts::tick();  // on-device alert rules (sealed e2e/alert, only while paired)
+      }
       else if (!s_lastHealthMs || millis() - s_lastHealthMs > 300000UL) { sendHealth(); s_lastHealthMs = millis(); }
     }
     vTaskDelay(pdMS_TO_TICKS(100));

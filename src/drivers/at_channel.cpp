@@ -139,7 +139,10 @@ void AtChannel::handleMqttRx() {
   int c = 0, tl = 0, pl = 0;
   sscanf(_line, "+CMQTTRXSTART: %d,%d,%d", &c, &tl, &pl);
   static char topic[160];
-  static char payload[4096];
+  // 8 KB: the largest inbound message is an E2EE "alerts set" CmdEnvelope (4096 B config
+  // -> ~6 KB after wrapping + base64, web portal docs/ALERTS.md §2.1). Static (.bss), only
+  // the cell task reads MQTT.
+  static char payload[8192];
   size_t topicLen = 0, payloadLen = 0;
   bool overflow = false;
   uint32_t t0 = millis();

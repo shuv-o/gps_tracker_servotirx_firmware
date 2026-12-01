@@ -452,7 +452,7 @@ const char* Engine::onCmdEnvelope(const char* json, size_t len, const CmdExec& e
   std::string out;
   bool ok = false;
   if (!allowed) out = std::string("refused: ") + cmdclass::name(cls) + " command needs signer org";
-  else ok = exec(p.cmd, out);
+  else ok = exec(p.cmd, p.args, out);
   if (out.size() > MAX_CMD_OUT) out.resize(MAX_CMD_OUT);
   _p.count(allowed ? Ctr::CmdOk : Ctr::CmdRej);
   JsonDocument r;

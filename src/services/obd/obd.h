@@ -31,6 +31,13 @@ void vehicleJson(JsonObject o);       // VIN + supported PIDs (E2EE-class, seale
 void healthJson(JsonObject o);        // CAN/OBD diagnostics for telemetry
 bool dtcChanged();                    // new codes since last dtc report (clears flag)
 
+// Inputs of the alert engine (services/alerts), polled by sequence number (thread safe)
+float ecuVoltage(bool* valid);        // PID 0x42 control-module voltage, if fresh
+// Stored codes of the last completed DTC read; returns the read sequence (0 = none yet).
+uint32_t storedDtcs(char (*codes)[6], int max, int* n);
+// Last harsh_accel / harsh_brake event; returns its sequence (0 = none yet).
+uint32_t lastHarsh(bool* accel, float* kmhS, float* kmh);
+
 // Commands (executed asynchronously by the OBD task)
 void requestDtcRead();
 void requestDtcClear();

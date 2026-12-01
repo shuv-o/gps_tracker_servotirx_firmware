@@ -6,3 +6,4 @@
 /.idea
 # host test build output
 test/e2ee_host/build/
+test/alerts_host/build/
