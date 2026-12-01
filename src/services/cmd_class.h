@@ -7,13 +7,22 @@
 //   OPS_READ   status, net, obd, counters, logs, report   yes (output redacted  group or org
 //                                                         while paired)
 //   OPS_ADMIN  reboot, ota, config set, queue clear, log  yes                  org
-//   MEMBER     gnss, gps, pids, dtc (read), alerts         only while unpaired  group or org
+//   MEMBER     gnss, gps, pids, dtc (read), alerts,        only while unpaired  group or org
+//              diag, immobilize status
 //   ADMIN      dtc clear, can send/sniff/rescan, at,       only while unpaired  org
-//              immobilize / geofence (future)
-//   LOCAL      e2ee (keys, pairing code, factory reset)    never                never (USB only)
+//              immobilize on|off, geofence (future)
+//   LOCAL      e2ee (keys, pairing code, factory reset),   never                never (USB only)
+//              config set immob_* (relay wiring)
 //
 // "Ops commands MUST NOT be able to read E2EE data" (§8.2): MEMBER / ADMIN commands read
 // or change the vehicle and are therefore refused in plaintext once the tracker is paired.
+//
+// E2EE-only lines (e2eOnly): "immobilize on|off" (web portal docs/DIAGNOSTICS.md §2 - signer
+// org only) and "diag" (its result is a sealed e2e/diag report) are refused on plaintext MQTT
+// even while unpaired: the ops server alone must never be able to cut a car's engine.
+// The relay wiring (immob_gpio / immob_active_high) is set on the USB console by the
+// installer only: a wrong level or pin applied by a remote "config set" + "reboot" could
+// energize the relay of a moving car.
 #include <ctype.h>
 #include <string.h>
 
@@ -31,12 +40,12 @@ inline const char* name(Cls c) {
   }
 }
 
-// First two words of a command line, lower-cased (case-insensitive like runLine).
-inline Cls classify(const char* line) {
-  char w0[16] = "", w1[16] = "";
+// First three words of a command line, lower-cased (case-insensitive like runLine).
+inline void words3(const char* line, char (&w0)[16], char (&w1)[16], char (&w2)[16]) {
+  char* ws[3] = {w0, w1, w2};
   const char* p = line ? line : "";
-  for (int k = 0; k < 2; k++) {
-    char* w = k ? w1 : w0;
+  for (int k = 0; k < 3; k++) {
+    char* w = ws[k];
     while (*p == ' ' || *p == '\t') p++;
     size_t n = 0;
     while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
@@ -45,19 +54,34 @@ inline Cls classify(const char* line) {
     }
     w[n] = 0;
   }
+}
+
+inline Cls classify(const char* line) {
+  char w0[16] = "", w1[16] = "", w2[16] = "";
+  words3(line, w0, w1, w2);
   bool arg = w1[0] != 0;
   auto is = [&](const char* s) { return !strcmp(w0, s); };
   if (is("e2ee")) return LOCAL;
-  if (is("gnss") || is("pids") || is("alerts")) return MEMBER;
+  if (is("gnss") || is("pids") || is("alerts") || is("diag")) return MEMBER;
+  if (is("immobilize")) return !strcmp(w1, "status") ? MEMBER : ADMIN;
   if (is("gps")) return arg ? OPS_ADMIN : MEMBER;
   if (is("dtc")) return !strcmp(w1, "clear") ? ADMIN : MEMBER;
-  if (is("at") || is("immobilize") || is("mobilize") || is("geofence")) return ADMIN;
+  if (is("at") || is("mobilize") || is("geofence")) return ADMIN;
   if (is("can")) return arg ? ADMIN : OPS_READ;
   if (is("ota") || is("reboot") || is("keyupdate") || is("osrotate")) return OPS_ADMIN;
+  if (is("config") && !strcmp(w1, "set") && !strncmp(w2, "immob", 5)) return LOCAL;
   if (is("config")) return (!arg || !strcmp(w1, "list") || !strcmp(w1, "get")) ? OPS_READ : OPS_ADMIN;
   if (is("mqtt") || is("modem") || is("rat") || is("log") || is("safemode")) return arg ? OPS_ADMIN : OPS_READ;
   if (is("queue")) return !strcmp(w1, "clear") ? OPS_ADMIN : OPS_READ;
   return OPS_READ;  // status, net, obd, tasks, counters, logs, report, ver, help, unknown
+}
+
+// Lines that only run as E2EE commands (or on the USB console), never from plaintext MQTT.
+inline bool e2eOnly(const char* line) {
+  char w0[16] = "", w1[16] = "", w2[16] = "";
+  words3(line, w0, w1, w2);
+  if (!strcmp(w0, "diag")) return true;
+  return !strcmp(w0, "immobilize") && strcmp(w1, "status") != 0;
 }
 
 // Plaintext MQTT command (<root>/<id>/cmd).

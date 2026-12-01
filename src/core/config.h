@@ -57,6 +57,10 @@ struct Config {
   int32_t obd_sniff;         // 1 = log all CAN frames (debug)
   char    obd_custom[200];   // "7E0:221234:30;7E0:22F190:600" tx:request:every_s (raw hex reported)
 
+  // ---- Immobilizer (web portal docs/DIAGNOSTICS.md §2; USB console only, read at boot) ----
+  int32_t immob_gpio;        // relay GPIO, -1 = not fitted
+  int32_t immob_active_high; // 1 = GPIO high engages the relay
+
   // ---- System ----
   char    dev_name[32];
   int32_t log_level;         // 0..5

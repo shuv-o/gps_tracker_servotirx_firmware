@@ -23,6 +23,9 @@ struct OutMsg {
 };
 
 namespace bus {
+// Largest payload one publish can carry: the A7672's AT+CMQTTPAYLOAD accepts at most 10240 B
+// (margin kept). Only the sealed e2e/diag report comes close (e2ee::MAX_DIAG_PLAINTEXT).
+constexpr size_t MAX_PAYLOAD = 10000;
 void begin(size_t depth = 48);
 // Copies payload. Returns false if dropped.
 bool publish(const char* suffix, const char* payload, uint8_t qos = 1, bool retain = false,

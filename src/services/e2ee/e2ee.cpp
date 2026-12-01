@@ -14,6 +14,8 @@
 #include "services/cmd_class.h"
 #include "services/commands.h"
 #include "services/e2ee/e2ee_engine.h"
+#include "services/immob/immob.h"
+#include "services/obd/obd.h"
 #include "services/offline_store.h"
 #include "services/reporter.h"
 
@@ -112,11 +114,20 @@ void onPair(const char* json, size_t len) {
 
 void onCmd(const char* json, size_t len) {
   if (!s_ok) return;
-  s_eng.onCmdEnvelope(json, len, [](const std::string& line, const std::string& args, std::string& out) {
-    // "alerts set|get|clear" needs the args object (the config) - not a console line
-    if (cmdclass::classify(line.c_str()) == cmdclass::MEMBER && !strncasecmp(line.c_str(), "alerts", 6) &&
-        (line.size() == 6 || line[6] == ' ' || line[6] == '\t'))
-      return alerts::command(line, args, out);
+  s_eng.onCmdEnvelope(json, len, [](const std::string& id, const std::string& line, const std::string& args,
+                                    std::string& out) {
+    // Commands with their own executor (class already checked by the engine):
+    //   alerts set|get|clear  needs the args object (the config) - not a console line
+    //   diag read             needs the command id (echoed as "req" in the e2e/diag report)
+    //   immobilize ...        needs the handler's own ok ("immobilizer not fitted" is ok:false)
+    auto first = [&](const char* w) {
+      size_t n = strlen(w);
+      return line.size() >= n && !strncasecmp(line.c_str(), w, n) &&
+             (line.size() == n || line[n] == ' ' || line[n] == '\t');
+    };
+    if (first("alerts")) return alerts::command(line, args, out);
+    if (first("diag")) return obd::diagCommand(id, line, out);
+    if (first("immobilize")) return immob::command(line, out);
     String o;
     bool ok = cmd::runCaptured(line.c_str(), o);
     out.assign(o.c_str(), o.length());
@@ -150,6 +161,7 @@ void console(int argc, char** argv, Print& out) {
     else out.println("IMEI not known yet - wait for the modem, then retry");
     crypto::wipe(code);
   } else if (!strcasecmp(sub, "factory-reset") && argc > 2 && !strcasecmp(argv[2], "confirm")) {
+    immob::factoryReset();  // DIAGNOSTICS.md §2 rule 4: relay released, state erased
     bool ok = s_eng.factoryReset();
     alerts::eraseAll();  // fences / rules / rev belong to the previous owner
     out.println(ok ? "E2EE keys, pins and DEKs erased; new identity generated - print a new label "

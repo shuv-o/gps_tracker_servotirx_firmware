@@ -46,6 +46,7 @@
 // the command executor and Platform::stateChanged run outside the lock.
 #include <ArduinoJson.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <functional>
 #include <mutex>
@@ -65,6 +66,15 @@ constexpr int SEEN_CHUNK = 32;  // ids per storage record
 constexpr int PAIR_MAX_ATTEMPTS = 5;
 constexpr uint32_t PAIR_WINDOW_S = 3600;
 constexpr size_t MAX_PLAINTEXT = 5600;  // envelope stays below the bus limit (8000 B)
+// e2e/diag (web portal docs/DIAGNOSTICS.md §1): the spec allows 11 KB of plaintext, but one
+// publish of the A7672 modem is at most 10240 B (AT+CMQTTPAYLOAD); 7168 B seal to ~9.7 KB
+// (base64url of plaintext + 16-byte tag + ~80 B JSON), below bus::MAX_PAYLOAD (10000 B).
+// The diagnosis report is truncated to this size before it is sealed.
+constexpr size_t MAX_DIAG_PLAINTEXT = 7168;
+// Plaintext limit of an envelope type.
+inline size_t maxPlaintext(const char* type) {
+  return type && !strcmp(type, "diag") ? MAX_DIAG_PLAINTEXT : MAX_PLAINTEXT;
+}
 constexpr size_t MAX_CMD_OUT = 4096;  // "alerts get" returns a config of up to 4096 B
 
 // Storage records (NVS namespace "e2ee"). Layout is device-local (never exchanged).
@@ -111,9 +121,12 @@ class Platform {
   virtual void stateChanged(bool paired) {}
 };
 
-// Runs an authenticated, class-checked command line; returns ok + output. args = compact
+// Runs an authenticated, class-checked command line; returns ok + output. id = the command
+// id (echoed in asynchronous results such as the e2e/diag report's "req"), args = compact
 // JSON of the command's "args" object ("" when absent or empty) - used by "alerts set".
-typedef std::function<bool(const std::string& line, const std::string& args, std::string& out)> CmdExec;
+typedef std::function<bool(const std::string& id, const std::string& line, const std::string& args,
+                           std::string& out)>
+    CmdExec;
 
 std::string base32(const uint8_t* p, size_t n);  // RFC 4648 alphabet, no padding
 

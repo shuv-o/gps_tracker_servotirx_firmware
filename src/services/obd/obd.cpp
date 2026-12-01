@@ -10,8 +10,14 @@
 #include "core/msgbus.h"
 #include "core/supervisor.h"
 #include "drivers/tcan4550.h"
+#include "services/e2ee/e2ee_engine.h"
+#include "services/obd/diag_engine.h"
 #include "services/obd/isotp.h"
 #include "services/obd/pid_table.h"
+
+#include <algorithm>
+#include <memory>
+#include <new>
 
 namespace obd {
 
@@ -69,6 +75,14 @@ static volatile bool r_dtcRead = false, r_dtcClear = false, r_rescan = false, s_
 struct RawTx { uint32_t id; bool ext; uint8_t len; uint8_t d[8]; };
 static QueueHandle_t s_rawQ;
 
+// full diagnosis (diag_engine.h): requested on the cellular task, run on this task.
+// s_diagGate / s_diagReq / r_diag are guarded by s_mtx.
+static diag::Gate s_diagGate;
+static char s_diagReq[e2ee::proto::MAX_ID_LEN + 1] = "";
+static volatile bool r_diag = false;
+static_assert((int)diag::R_TIMEOUT == (int)isotp::TIMEOUT && (int)diag::R_NEGATIVE == (int)isotp::NEGATIVE,
+              "bus result codes");
+
 // diagnostics
 static uint32_t s_detectAttempts = 0, s_busOffs = 0;
 static char s_lastErr[48] = "";
@@ -106,6 +120,11 @@ float speedKmh(bool* valid) {
   bool ok = ignitionOn() && fresh(0x0D, 5000);
   if (valid) *valid = ok;
   return ok ? s_vals[0x0D].v : 0;
+}
+float rpm(bool* valid) {
+  bool ok = ignitionOn() && fresh(0x0C, 5000);
+  if (valid) *valid = ok;
+  return ok ? s_vals[0x0C].v : 0;
 }
 
 static void sniffHook(const CanFrame& f) {
@@ -451,6 +470,122 @@ static void onIgnitionOff() {
   s_can.configure(s_kbps ? s_kbps : 500, true, true, false);  // listen only
 }
 
+// ------------------------------------------------------------------ full diagnosis
+// Device limit of the e2e/diag plaintext: the spec allows 11 KB, but one MQTT publish of the
+// A7672 is at most 10240 B (AT+CMQTTPAYLOAD), so the sealed envelope must stay below
+// bus::MAX_PAYLOAD - see e2ee::MAX_DIAG_PLAINTEXT. diag::toJson truncates to this.
+static constexpr size_t DIAG_MAX = e2ee::MAX_DIAG_PLAINTEXT < diag::SPEC_MAX_BYTES ? e2ee::MAX_DIAG_PLAINTEXT
+                                                                                   : diag::SPEC_MAX_BYTES;
+
+// Hand the report to the E2EE sink (sealed e2e/diag, QoS 1, offline-buffered) and release
+// the gate. Exactly one call per accepted "diag read". Contents are never logged.
+static void finishDiag(std::string& json) {
+  bool ok = !json.empty() && bus::publishPrivate("diag", json.c_str(), 1, false, true);
+  if (ok) CNT_INC(diag_sent);
+  else CNT_INC(diag_fail);
+  LOGI(TAG, "diagnosis report %s (%u B)", ok ? "queued" : "NOT queued", (unsigned)json.size());
+  std::fill(json.begin(), json.end(), '\0');
+  Lock l;
+  r_diag = false;
+  s_diagGate.finish();
+}
+
+static void runDiag() {
+  char id[sizeof s_diagReq];
+  uint32_t ecus[8];
+  uint8_t nEcus;
+  char vin[18];
+  uint8_t sup01[32];
+  bool mil;
+  {
+    Lock l;
+    strlcpy(id, s_diagReq, sizeof id);
+    memcpy(ecus, s_ecus, sizeof ecus);
+    nEcus = s_nEcus;
+    strlcpy(vin, s_vin, sizeof vin);
+    memcpy(sup01, s_supported, sizeof sup01);
+    mil = s_mil;
+  }
+  sup::setNote(s_hb, "diag");
+  LOGI(TAG, "full diagnosis started (%u ECU)", nEcus);
+  uint32_t t0 = millis();
+  std::string json;
+  {
+    std::unique_ptr<diag::Report> rep(new (std::nothrow) diag::Report());
+    if (!rep) {
+      json = diag::errorJson(clockx::now(), id, "out of memory");
+    } else {
+      diag::Context c;
+      c.ext = s_ext;
+      c.kbps = s_kbps;
+      c.ecus = ecus;
+      c.nEcus = nEcus;
+      c.vin = vin;
+      c.mil = mil;
+      c.supported01 = sup01;
+      c.request = [](uint32_t rx, const uint8_t* q, uint8_t n, uint8_t* resp, size_t cap, uint32_t to) {
+        int k = req(isotp::requestIdFor(s_ext, rx), q, n, resp, cap, rx, to);
+        if (k > 0) s_lastOkMs = millis();  // a long diagnosis is not "ECU silent"
+        return k;
+      };
+      c.nowMs = []() { return (uint32_t)millis(); };
+      diag::run(c, *rep);
+      rep->ts = clockx::now();
+      rep->req = id;
+      bool cut = false;
+      json = diag::toJson(*rep, DIAG_MAX, &cut);
+      if (cut) LOGW(TAG, "diagnosis report truncated to %u B", (unsigned)DIAG_MAX);
+    }
+  }
+  LOGI(TAG, "full diagnosis done in %lu ms", (unsigned long)(millis() - t0));
+  finishDiag(json);
+}
+
+// A scheduled diagnosis that can no longer run (ignition off, OBD disabled, chip lost)
+// still gets its one report - with the reason in errors - and releases the gate.
+static void abortDiagIfIdle() {
+  if (!r_diag || s_state == State::Running || s_state == State::Detect) return;
+  char id[sizeof s_diagReq];
+  {
+    Lock l;
+    strlcpy(id, s_diagReq, sizeof id);
+  }
+  std::string json = diag::errorJson(clockx::now(), id, s_state == State::IgnOff ? "ignition off" : "no obd");
+  finishDiag(json);
+}
+
+bool diagCommand(const std::string& id, const std::string& line, std::string& out) {
+  // "diag <sub>": the sub-command is the second word (case-insensitive)
+  std::string sub;
+  size_t p = line.find_first_of(" \t");
+  if (p != std::string::npos) {
+    size_t q = line.find_first_not_of(" \t", p);
+    if (q != std::string::npos) sub = line.substr(q, line.find_first_of(" \t", q) - q);
+  }
+  for (auto& ch : sub) ch = (char)tolower((unsigned char)ch);
+  if (sub != "read") {
+    out = "usage: diag read";
+    return false;
+  }
+  State st = s_state;
+  bool ok = false;
+  if (st == State::Disabled || st == State::NoChip || !s_kbps) out = "no obd";  // no CAN OBD vehicle found
+  else if (st != State::Running) out = "ignition off";                        // known vehicle, ECUs asleep
+  else {
+    Lock l;
+    if (const char* busy = s_diagGate.tryStart(millis())) {
+      out = busy;
+    } else {
+      strlcpy(s_diagReq, id.c_str(), sizeof s_diagReq);
+      r_diag = true;
+      out = "diag scheduled";
+      ok = true;
+    }
+  }
+  if (!ok) CNT_INC(diag_refused);
+  return ok;
+}
+
 // ------------------------------------------------------------------ task
 static void pollTiers() {
   size_t tn;
@@ -509,6 +644,7 @@ static void task(void*) {
     sup::beat(s_hb);
     if (!cfg().obd_enable) {
       s_state = State::Disabled;
+      abortDiagIfIdle();
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
     }
@@ -519,6 +655,7 @@ static void task(void*) {
       memcpy(f.data, rt.d, rt.len);
       LOGI(TAG, "raw tx %lX -> %s", (unsigned long)rt.id, s_can.send(f) ? "ok" : "fail");
     }
+    abortDiagIfIdle();
 
     switch (s_state) {
       case State::Disabled:
@@ -577,6 +714,7 @@ static void task(void*) {
         static uint32_t nextVin = 0;
         if (!s_vin[0] && due(nextVin)) { nextVin = after(60000); readVin(); }
         runCustom();
+        if (r_diag) runDiag();  // on-demand full diagnosis (one sealed e2e/diag)
         checkBus();
         if (r_rescan) { r_rescan = false; setState(State::Detect); }
         if (s_timeoutStreak >= 6 || millis() - s_lastOkMs > 15000) {

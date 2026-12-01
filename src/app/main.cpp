@@ -25,6 +25,7 @@
 #include "services/commands.h"
 #include "services/e2ee/e2ee.h"
 #include "services/gnss.h"
+#include "services/immob/immob.h"
 #include "services/obd/obd.h"
 #include "services/offline_store.h"
 #include "services/reporter.h"
@@ -38,6 +39,7 @@ void setup() {
 
   logx::begin(32 * 1024);
   config::begin();
+  immob::begin();  // relay GPIO to the released level first thing, then the saved state
   logx::setLevel(cfg().log_level);
   LOGI("MAIN", "%s %s (%s %s) hw %s", FW_NAME, FW_VERSION, __DATE__, __TIME__, HW_REVISION);
 

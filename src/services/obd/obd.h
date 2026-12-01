@@ -7,10 +7,13 @@
 // States: NO_CHIP -> DETECT -> RUNNING <-> IGN_OFF
 //  DETECT : passive listen first (never transmit at a wrong bitrate), then
 //           probe 01 00 on 500/250 kbit/s, 11/29-bit
-//  RUNNING: tiered PID polling, VIN, DTCs every 5 min, trip + driving events
+//  RUNNING: tiered PID polling, VIN, DTCs every 5 min, trip + driving events,
+//           on-demand full diagnosis ("diag read", diag_engine.h)
 //  IGN_OFF: listen-only; probe every obd_off_probe_s (battery friendly)
 #include <Arduino.h>
 #include <ArduinoJson.h>
+
+#include <string>
 
 namespace obd {
 enum class State : uint8_t { Disabled, NoChip, Detect, Running, IgnOff };
@@ -22,6 +25,7 @@ const char* stateName();
 bool ignitionOn();
 bool engineRunning();
 float speedKmh(bool* valid = nullptr);
+float rpm(bool* valid = nullptr);     // PID 0x0C if fresh (immobilizer: engine off / idling)
 
 // Report builders (thread safe)
 void toJson(JsonObject o);            // live data for the "obd" message
@@ -43,6 +47,10 @@ void requestDtcRead();
 void requestDtcClear();
 void requestRescan();
 void setSniff(bool on);
+// E2EE command "diag read" (web portal docs/DIAGNOSTICS.md §1), called on the cellular task
+// with the command id. Never blocks: answers "diag scheduled" (ok) or "no obd" / "ignition
+// off" / "busy" (not ok); the OBD task then reads the bus and publishes ONE sealed e2e/diag.
+bool diagCommand(const std::string& id, const std::string& line, std::string& out);
 bool sendRaw(uint32_t id, bool ext, const uint8_t* data, uint8_t len);
 void print(Print& out);
 void printPids(Print& out);

@@ -218,7 +218,7 @@ bool Engine::dekDue() {
 bool Engine::seal(const char* type, const char* payload, size_t len, uint8_t qos, bool retain, bool persist) {
   Guard g(_mtx);
   if (!_ready || !_paired) { _p.count(Ctr::Withheld); return false; }
-  if (len > MAX_PLAINTEXT) {
+  if (len > maxPlaintext(type)) {
     logf(2, "%s payload too large to seal (%u B)", type, (unsigned)len);
     _p.count(Ctr::Withheld);
     return false;
@@ -452,7 +452,7 @@ const char* Engine::onCmdEnvelope(const char* json, size_t len, const CmdExec& e
   std::string out;
   bool ok = false;
   if (!allowed) out = std::string("refused: ") + cmdclass::name(cls) + " command needs signer org";
-  else ok = exec(p.cmd, p.args, out);
+  else ok = exec(p.id, p.cmd, p.args, out);
   if (out.size() > MAX_CMD_OUT) out.resize(MAX_CMD_OUT);
   _p.count(allowed ? Ctr::CmdOk : Ctr::CmdRej);
   JsonDocument r;

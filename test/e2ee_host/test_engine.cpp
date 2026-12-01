@@ -451,6 +451,15 @@ static void testSealing() {
   (void)fresh;
   std::string big(MAX_PLAINTEXT + 1, 'x');
   CHECK(!p.e.seal("obd", big.data(), big.size(), 1, false, true), "oversize payload withheld");
+  // e2e/diag (DIAGNOSTICS.md §1) has its own, larger limit; the envelope stays below the
+  // modem's single-publish limit (bus::MAX_PAYLOAD 10000 B)
+  std::string dg(MAX_DIAG_PLAINTEXT, 'x');
+  CHECK(p.e.seal("diag", dg.data(), dg.size(), 1, false, true) && p.f.out.back().suffix == "e2e/diag" &&
+            p.f.out.back().payload.size() < 10000,
+        "diag report of MAX_DIAG_PLAINTEXT sealed below 10000 B");
+  dg.push_back('x');
+  CHECK(!p.e.seal("diag", dg.data(), dg.size(), 1, false, true), "oversize diag withheld");
+  CHECK(maxPlaintext("diag") == MAX_DIAG_PLAINTEXT && maxPlaintext("loc") == MAX_PLAINTEXT, "per-type limits");
 
   // 2^20 envelopes -> new DEK before the next one (data still buffered offline)
   p.f.empty = false;
@@ -526,7 +535,7 @@ static void testKeyUpdate() {
 
   // commands: epoch-1 key still accepted (previous epoch), epoch-2 key accepted
   int runs = 0;
-  CmdExec ex = [&](const std::string& l, const std::string&, std::string& o) { runs++; o = "ok"; return true; };
+  CmdExec ex = [&](const std::string&, const std::string& l, const std::string&, std::string& o) { runs++; o = "ok"; return true; };
   std::string c1 = cmdEnvelope("c-prev", "group", 1, p.gks, "report loc", p.f.clock, p.f.clock + 300, p.dk.pub);
   std::string c2 = cmdEnvelope("c-cur", "group", 2, gks2, "report loc", p.f.clock, p.f.clock + 300, p.dk.pub);
   std::string c3 = cmdEnvelope("c-mix", "group", 2, p.gks, "report loc", p.f.clock, p.f.clock + 300, p.dk.pub);
@@ -557,8 +566,9 @@ static void testKeyUpdate() {
 static void testCommands() {
   Paired p;
   std::vector<std::string> ran;
-  std::vector<std::string> argsSeen;
-  CmdExec ex = [&](const std::string& l, const std::string& a, std::string& o) {
+  std::vector<std::string> argsSeen, idsSeen;
+  CmdExec ex = [&](const std::string& id, const std::string& l, const std::string& a, std::string& o) {
+    idsSeen.push_back(id);
     ran.push_back(l);
     argsSeen.push_back(a);
     o = "done: " + l;
@@ -571,6 +581,7 @@ static void testCommands() {
   std::string v = cmdEnvelope("cmd-0001", "group", 1, p.gks, "report loc", t, t + 600, p.dk.pub);
   CHECK(!p.e.onCmdEnvelope(v.data(), v.size(), ex) && ran.size() == 1 && ran[0] == "report loc",
         "group command executed");
+  CHECK(idsSeen.size() == 1 && idsSeen[0] == "cmd-0001", "executor receives the command id (diag req)");
   const Msg* r = p.f.last("e2e/cmdresp");
   JsonDocument rd;
   CHECK(r && !deserializeJson(rd, p.c.open(*r)) && rd["id"] == "cmd-0001" && rd["ok"] == true &&
@@ -660,7 +671,7 @@ static void testCommands() {
   // "alerts get" answer of a full config still seals (escaped quotes included)
   std::string outBig(4096, '1');
   for (int i = 0; i < 300; i++) outBig[i * 13] = '"';
-  CmdExec exBig = [&](const std::string&, const std::string&, std::string& o) { o = outBig; return true; };
+  CmdExec exBig = [&](const std::string&, const std::string&, const std::string&, std::string& o) { o = outBig; return true; };
   int respBefore = p.f.count("e2e/cmdresp");
   std::string g1 = cmdEnvelope("al-get", "group", 1, p.gks, "alerts get", t, t + 300, p.dk.pub);
   CHECK(!p.e.onCmdEnvelope(g1.data(), g1.size(), exBig) && p.f.count("e2e/cmdresp") == respBefore + 1,
@@ -708,7 +719,7 @@ static void testOsRotate() {
   CHECK(p.e.onOsRotate(rot(2, next, next).c_str(), out), "self-signed rotation refused");
   CHECK(!p.e.onOsRotate(rot(2, p.os, next).c_str(), out), "rotation signed by current OS accepted");
   CHECK(p.e.onOsRotate(rot(2, next, p.os).c_str(), out), "same version refused");
-  CmdExec ex = [&](const std::string&, const std::string&, std::string& o) { o = "x"; return true; };
+  CmdExec ex = [&](const std::string&, const std::string&, const std::string&, std::string& o) { o = "x"; return true; };
   uint64_t t = p.f.clock;
   std::string c1 = cmdEnvelope("o-1", "org", 2, p.os, "reboot", t, t + 300, p.dk.pub);
   std::string c2 = cmdEnvelope("o-2", "org", 2, next, "ver", t, t + 300, p.dk.pub);
@@ -762,6 +773,21 @@ static void testClassifier() {
   CHECK(classify("alerts set") == MEMBER && classify("ALERTS get") == MEMBER && classify("alerts") == MEMBER,
         "alerts is a member command (never plaintext once paired)");
   CHECK(classify("e2ee pairing-code") == LOCAL && classify("  E2EE info") == LOCAL, "local");
+  // phase 3 (web portal docs/DIAGNOSTICS.md): diag = member; immobilize on/off = admin,
+  // status = member; anything else under immobilize stays admin (fail closed)
+  CHECK(classify("diag read") == MEMBER && classify("DIAG") == MEMBER, "diag is a member command");
+  CHECK(classify("immobilize status") == MEMBER && classify("Immobilize STATUS") == MEMBER, "immobilize status member");
+  CHECK(classify("immobilize on") == ADMIN && classify("immobilize off") == ADMIN && classify("immobilize foo") == ADMIN,
+        "immobilize on/off admin");
+  // relay wiring settings: USB console only (a wrong level/pin could cut a moving car)
+  CHECK(classify("config set immob_gpio 9") == LOCAL && classify("config set IMMOB_ACTIVE_HIGH 0") == LOCAL &&
+            classify("config set immob") == LOCAL && classify("config set rpt_move_s 5") == OPS_ADMIN &&
+            classify("config get immob_gpio") == OPS_READ,
+        "immobilizer wiring is local");
+  // e2e-only lines (never plaintext MQTT, even unpaired)
+  CHECK(e2eOnly("immobilize on") && e2eOnly("IMMOBILIZE off") && e2eOnly("diag read") && !e2eOnly("immobilize status") &&
+            e2eOnly("immobilize") && !e2eOnly("dtc clear confirm") && !e2eOnly("status"),
+        "e2e-only commands");
   CHECK(allowedPlain(OPS_READ, true) && allowedPlain(OPS_ADMIN, true) && !allowedPlain(MEMBER, true) &&
             !allowedPlain(ADMIN, true) && allowedPlain(MEMBER, false) && !allowedPlain(LOCAL, false),
         "plaintext gate");

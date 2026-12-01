@@ -15,6 +15,7 @@
 #include "services/cmd_class.h"
 #include "services/e2ee/e2ee.h"
 #include "services/gnss.h"
+#include "services/immob/immob.h"
 #include "services/mqtt_client.h"
 #include "services/obd/obd.h"
 #include "services/offline_store.h"
@@ -220,6 +221,12 @@ static void cCan(int argc, char** argv, Print& out) {
   out.println("can sniff on|off | rescan | send <hexid> <hexdata>");
 }
 
+// The full diagnosis is an E2EE command only: its result is a sealed e2e/diag report (the
+// E2EE service routes "diag" with the command id to obd::diagCommand).
+static void cDiag(int, char**, Print& out) {
+  out.println("diag read is an E2EE command (e2e/cmd); the report is sealed as e2e/diag");
+}
+
 static void cReport(int argc, char** argv, Print& out) {
   const char* w = argc > 1 ? argv[1] : "health";
   out.printf("report %s -> %s\n", w, report::send(w) ? "queued" : "unknown (loc|obd|dtc|health|info)");
@@ -240,6 +247,8 @@ static const Command COMMANDS[] = {
   {"obd",      "vehicle bus state",                               cObd},
   {"pids",     "live OBD-II values",                              cPids},
   {"dtc",      "fault codes [read | clear confirm]",              cDtc},
+  {"diag",     "full vehicle diagnosis (E2EE only: diag read)",   cDiag},
+  {"immobilize", "on | off | status (on/off: E2EE org or USB)",   immob::console},
   {"alerts",   "alert rules summary (set|get|clear: E2EE only)",  alerts::console},
   {"can",      "sniff on|off | rescan | send <id> <hex>",         cCan},
   {"tasks",    "task stacks, heartbeats, heap",                   cTasks},
@@ -313,7 +322,8 @@ void handleRemote(const char* payload) {
   } else {
     LOGI("CMD", "remote: %s", line.c_str());
     cmdclass::Cls cls = cmdclass::classify(line.c_str());
-    if (!cmdclass::allowedPlain(cls, e2ee::paired())) {
+    // e2eOnly: immobilize on/off and diag never run from plaintext MQTT, even unpaired
+    if (!cmdclass::allowedPlain(cls, e2ee::paired()) || cmdclass::e2eOnly(line.c_str())) {
       CNT_INC(cmd_refused);
       ok = false;
       out.printf("refused: %s command - %s", cmdclass::name(cls),

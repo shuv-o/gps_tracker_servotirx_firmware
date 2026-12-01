@@ -59,6 +59,9 @@ static const CfgItem ITEMS[] = {
   I (obd_off_probe_s, 60, 10, 3600, "ignition off probe interval"),
   I (obd_sniff,      0, 0, 1,       "log every CAN frame"),
   S (obd_custom,     "",            "custom requests tx:hexreq:every_s;..."),
+  // ---- Immobilizer ---- (set on the USB console only - cmd_class.h; applied after reboot)
+  I (immob_gpio,     -1, -1, 48,    "immobilizer relay GPIO (-1 not fitted; reboot)"),
+  I (immob_active_high, 1, 0, 1,    "1 = relay engaged at GPIO high (reboot)"),
   // ---- System ----
   S (dev_name,       "",            "friendly device name"),
   I (log_level,      3, 0, 5,       "0 off 1 err 2 warn 3 info 4 debug 5 verbose"),
@@ -124,12 +127,24 @@ void save() {
   nv.end();
 }
 
+// `config reset confirm` restores defaults - EXCEPT the immobilizer wiring keys. They
+// describe the physical installation (which GPIO drives the relay, which level
+// engages it), not a tunable setting, and they can only be changed on the USB console.
+// Resetting them remotely (the command is allowed over plaintext MQTT, ops-admin) would
+// turn a fitted immobilizer into "not fitted" after the next reboot and release an
+// immobilized - e.g. stolen - vehicle (docs: web portal DIAGNOSTICS.md §2).
 void factoryReset() {
+  const int32_t gpio = s_cfg.immob_gpio;
+  const int32_t activeHigh = s_cfg.immob_active_high;
   Preferences nv;
   nv.begin("cfg", false);
   nv.clear();
+  if (gpio != -1) nv.putInt("immob_gpio", gpio);
+  if (activeHigh != 1) nv.putInt("immob_active_high", activeHigh);
   nv.end();
   applyDefaults();
+  s_cfg.immob_gpio = gpio;
+  s_cfg.immob_active_high = activeHigh;
 }
 
 bool set(const char* key, const char* value, String& err) {

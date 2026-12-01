@@ -5,7 +5,8 @@
 //   E2EE  : loc, obd, dtc, the vehicle part of info (VIN, PIDs), driving events
 //           (ignition, trip, harsh driving, moving/stopped), command contents and
 //           responses of E2EE commands, alert config + alerts (services/alerts, always
-//           sent with publishPrivate("alert"))
+//           sent with publishPrivate("alert")), the full diagnosis report (publishPrivate
+//           "diag") and the immobilizer state (event "immobilizer", info.immob)
 //   Ops   : status, health, info without VIN, all other events (boot, net, mqtt,
 //           ota, gnss fix/lost, dtc_clear, reboot), plaintext cmd/resp of ops commands
 //
@@ -25,7 +26,7 @@ inline bool isPrivateSuffix(const char* suffix) {
 // Events that reveal driving behaviour, position or vehicle identity.
 inline bool isPrivateEvent(const char* ev) {
   static const char* const PRIVATE[] = {"ignition_on", "ignition_off", "trip_end", "harsh_accel",
-                                        "harsh_brake", "moving",       "stopped"};
+                                        "harsh_brake", "moving",       "stopped",  "immobilizer"};
   for (const char* p : PRIVATE)
     if (!strcmp(ev, p)) return true;
   return false;

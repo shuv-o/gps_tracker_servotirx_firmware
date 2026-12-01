@@ -36,13 +36,19 @@ src/
       e2ee_engine.*     stateful rules: identity, pairing, keyupdate, DEKs, sealing,
                         E2EE commands, replay ring (pure C++, Platform interface)
       e2ee.*            device glue: NVS "e2ee", message bus sink, console, privacy
-    obd/                isotp, pid_table, obd (protocol detect, polling, DTC, trips)
+    obd/                isotp, pid_table, obd (protocol detect, polling, DTC, trips, diag glue)
+      diag_engine.*     pure C++: full diagnosis sequence + decoders + JSON / size cap (host-testable)
+    immob/              immobilizer relay (web portal docs/DIAGNOSTICS.md §2)
+      immob_engine.*    pure C++: off/pending/on state machine + safety rules (host-testable)
+      immob.*           glue: config pin, GPIO, NVS "immob", 1 Hz samples, sealed event + info
     alerts/             on-device alert rules (web portal docs/ALERTS.md)
       alert_engine.*    pure C++: config validation, geofences, rules, rate limits (host-testable)
       alerts.*          glue: NVS "alerts", 1 Hz samples from gnss/obd, sealed e2e/alert
   test_fw/              separate bench test build (env:modem_test)
 test/e2ee_host/         host tests: vectors (test_e2ee) + engine handlers (test_engine), run.sh
 test/alerts_host/       host test of the alert engine (test_alerts), run.sh
+test/diag_host/         host test of the diagnosis (simulated 2-ECU vehicle, truncation, gate), run.sh
+test/immob_host/        host test of the immobilizer state machine, run.sh
 docs/                   this file, MQTT_PROTOCOL.md
 ```
 
@@ -98,6 +104,36 @@ app task 1 Hz: gnss snapshot + obd (ign, speed, ecu_volt, DTC seq, harsh seq) �
   `alerts set` briefly allocates a second Config and the JSON parse (input ≤ 4096 B).
 - Inbound size: the MQTT RX buffer is 8 KB (a 4 KB config is a ~6 KB CmdEnvelope).
 
+## Full diagnosis (data path)
+```
+e2e/cmd "diag read" ─→ e2ee::onCmd (member class) ─→ obd::diagCommand(id)      [cell task, no bus I/O]
+     answers at once: "diag scheduled" | "no obd" | "ignition off" | "busy" (gate: 1 at a time, 1/min)
+obd task (Running): r_diag ─→ runDiag ─→ diag::run (isotp requests: VIN, 03/07/0A, 01 01/41/30/31/4E/21/4D,
+     02 frame 0, 09 00/0A/04/06, 06 MIDs; 45 s budget) ─→ diag::toJson (cap 7168 B, truncate mode06 then freeze)
+     ─→ bus::publishPrivate("diag") ─→ sealed e2e/diag (QoS 1, offline-buffered)
+ignition off / OBD disabled before it ran ─→ error-only report {"ts","req","errors":["ignition off"]}
+```
+- Exactly one report per accepted request; the gate is released after publishing.
+- Responses refresh the "ECU silent" timer, so a long diagnosis does not look like ignition off.
+- `isotp` matches the echoed PID / MID of modes 01, 02, 06, 09, so a late answer to an
+  earlier request is never taken for the current one.
+- Memory: one `diag::Report` on the heap (bounded by `MAX_*` in `diag_engine.h`), freed
+  before the envelope is sealed. The sealed envelope (~9.7 KB) is the largest MQTT publish
+  (`bus::MAX_PAYLOAD` 10000 B, A7672 limit 10240 B).
+
+## Immobilizer (data path)
+```
+setup(): config::begin ─→ immob::begin: GPIO = released level ─→ NVS "immob" (on → engage, pending → wait)
+e2e/cmd "immobilize on|off" (signer org) / "immobilize status" ─→ immob::command ─→ Engine (mutex)
+app task 1 Hz (also safe mode): gnss speed (live fix ≤ 5 s) + obd speed / rpm ─→ immob::tick ─→ Engine::step
+   pending + stationary 10 s ─→ relay engaged ─→ changed(): bus::event("immobilizer") = sealed e2e/event
+                                                           + report::sendVehicleInfo() (sealed info.immob)
+```
+- Only this module drives the relay pin; the wiring keys are local-class (USB console) and
+  read once at boot; pins outside `immob::pinAllowed` are refused (treated as not fitted).
+- Fail closed: no valid speed source = not stationary; `off` releases before saving and a
+  failed save is retried every second; a `pending` that cannot be saved is refused.
+
 ## Failover chains
 | area | chain |
 |---|---|
@@ -118,6 +154,9 @@ app task 1 Hz: gnss snapshot + obd (ign, speed, ecu_volt, DTC seq, harsh seq) �
 - **Alert rule**: kind in `alert_engine.h`, field + validation in `parseConfig`, evaluation in
   `Engine::step` (or an event hook), input in `alerts.cpp build()`; keep it in sync with the
   portal's `docs/ALERTS.md` and `tools/virtual_tracker.py`.
+- **Diagnosis section**: a step in `diag::Runner` (diag_engine.cpp) + its JSON in `toJson`
+  (keep the truncation order: mode06, then freeze) + a simulated-vehicle case in
+  `test/diag_host`; mirror it in the portal's `tools/virtual_tracker.py` and `docs/DIAGNOSTICS.md`.
 - **Message type**: builder in `reporter.cpp`, call `bus::publish("suffix", json)`. If it
   reveals position, vehicle identity or driving behaviour, classify it in `dataclass.h`
   (and add the type to the portal's envelope types) – it is then sealed automatically.

@@ -13,6 +13,7 @@
 #include "services/cellular.h"
 #include "services/e2ee/e2ee.h"
 #include "services/gnss.h"
+#include "services/immob/immob.h"
 #include "services/mqtt_client.h"
 #include "services/obd/obd.h"
 #include "services/offline_store.h"
@@ -155,6 +156,7 @@ bool sendVehicleInfo() {
   JsonDocument d;
   stamp(d);
   obd::vehicleJson(d["obd"].to<JsonObject>());
+  immob::infoJson(d["immob"].to<JsonObject>());  // DIAGNOSTICS.md §2 rule 6
   String s;
   serializeJson(d, s);
   return bus::publishPrivate("info", s.c_str(), 1, false, false);
@@ -282,7 +284,11 @@ static void task(void*) {
         schedule();
         alerts::tick();  // on-device alert rules (sealed e2e/alert, only while paired)
       }
-      else if (!s_lastHealthMs || millis() - s_lastHealthMs > 300000UL) { sendHealth(); s_lastHealthMs = millis(); }
+      immob::tick();     // also in safe mode: a pending request stays pending (no GNSS / OBD)
+      if (sup::safeMode() && (!s_lastHealthMs || millis() - s_lastHealthMs > 300000UL)) {
+        sendHealth();
+        s_lastHealthMs = millis();
+      }
     }
     vTaskDelay(pdMS_TO_TICKS(100));
   }

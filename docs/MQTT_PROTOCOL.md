@@ -45,12 +45,13 @@ after reconnect, so `ts` can be in the past. Order by `ts`, not by arrival time.
 | `event` | 1 | no | ops events (see below) |
 | `cmd/resp` | 1 | no | reply to a plaintext command |
 | `keyx` | 1 | yes | E2EE key announcement (signed DEK, see *End-to-end encryption*) |
-| `e2e/<type>` | 1 | no | E2EE envelope; `type` ∈ `loc obd dtc event info cmdresp log alert` |
+| `e2e/<type>` | 1 | no | E2EE envelope; `type` ∈ `loc obd dtc event info cmdresp log alert diag` |
 | `pair/resp` | 1 | no | E2EE PairResponse |
 
 **E2EE-class data is never published in plaintext.** `loc`, `obd`, `dtc`, the vehicle
-part of `info` (VIN, supported PIDs), driving events (`ignition_on/off`, `trip_end`,
-`harsh_*`, `moving`, `stopped`) and E2EE command responses are sealed into
+part of `info` (VIN, supported PIDs, immobilizer state), driving events (`ignition_on/off`,
+`trip_end`, `harsh_*`, `moving`, `stopped`), the `immobilizer` event, the full diagnosis
+report (`diag`) and E2EE command responses are sealed into
 `e2e/<type>` envelopes once the tracker is paired, and **withheld** (counter
 `e2ee_withheld`) while it is not. The JSON *inside* the envelopes is exactly the
 plaintext format documented below.
@@ -114,6 +115,7 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
 | `trip_end` ¹ | start, dur_s, km, max_kmh, idle_s, fuel_l, harsh_accel, harsh_brake, over_rev |
 | `harsh_accel` / `harsh_brake` ¹ | kmh_s, kmh |
 | `moving` / `stopped` ¹ | – |
+| `immobilizer` ¹ | state `off` / `pending` / `on` (every change, see *Immobilizer*) |
 | `gnss_fix` / `gnss_lost` | src |
 | `net_online` | rat, op, csq, ip, fb2g |
 | `net_lost`, `net_recovery` | level, why |
@@ -149,6 +151,80 @@ hour (rest dropped, counter `alert_drop`). Duration / episode rules fire once pe
 Without OBD (no ignition / voltage) `idle`, `ignition`, `low_voltage` and `tow` are not
 evaluated: the board has no vehicle-supply ADC, so there is no "supply voltage" fallback.
 
+### `diag` (sealed as `e2e/diag`) - full vehicle diagnosis
+Normative: web portal `docs/DIAGNOSTICS.md` §1. Requested with the E2EE command `diag read`
+(member class); the command is answered at once (`e2e/cmdresp` `out`: `"diag scheduled"`,
+or `ok:false` with `"no obd"` (no CAN OBD vehicle detected / OBD disabled), `"ignition off"`
+(known vehicle, ECUs asleep) or `"busy"` (one diagnosis at a time, at most one per minute)).
+The OBD task then reads the bus (never the cellular / MQTT task) and publishes **one**
+envelope within ~60 s (no new request after a 45 s budget) - also when the ignition goes
+off before the read could start (`{"ts","req","errors":["ignition off"]}`):
+```json
+{"ts":1762339200,"req":"<command id>","proto":"CAN11/500","vin":"JTDBR32E720123456","mil":true,
+ "dtc":{"stored":["P0301"],"pending":[],"permanent":["P0301"]},
+ "readiness":{"ignition":"spark","since_clear":{"warmups":12,"km":340,"s":40980},
+              "mil_on":{"km":5,"s":600},
+              "monitors":{"misfire":"complete","fuel":"complete","components":"complete",
+                          "catalyst":"incomplete","heated_catalyst":"unsupported","evap":"complete",
+                          "secondary_air":"unsupported","ac_refrigerant":"unsupported",
+                          "o2_sensor":"complete","o2_heater":"complete","egr":"unsupported"},
+              "this_cycle":{"misfire":"complete","evap":"disabled",...}},
+ "freeze":[{"dtc":"P0301","frame":0,"ecu":"7E8","v":{"load":"48.24","coolant":"91.00","rpm":"2120.00","speed":"64.00"}}],
+ "mode06":[{"mid":"0x01","tid":"0x80","ecu":"7E8","value":120,"min":0,"max":300,"unit":"0x0B","pass":true}],
+ "ecus":[{"addr":"7E8","name":"ECM-EngineControl","cal_ids":["37805RNAA720"],"cvns":["0x1A2B3C4D"]},
+         {"addr":"7E9","name":"TCM-TransmissionCtrl","cal_ids":[],"cvns":[]}],
+ "errors":["mode06 7E9: not supported"]}
+```
+| field | firmware source / rule (`src/services/obd/diag_engine.*`) |
+|---|---|
+| `vin` | cached by the OBD service, else Mode 09 PID 02; omitted when unknown |
+| `dtc`, `mil` | Mode 03 / 07 / 0A on every ECU (deduplicated, ≤ 16 per list); MIL from PID 01 |
+| `readiness.monitors` | Mode 01 PID 01 of every ECU combined (supported if any ECU supports, incomplete if any says so); set by PID 01 byte B bit 3: **spark** `misfire fuel components catalyst heated_catalyst evap secondary_air ac_refrigerant o2_sensor o2_heater egr`, **compression** `misfire fuel components nmhc_catalyst nox_scr boost_pressure exhaust_gas_sensor pm_filter egr`; state `complete` / `incomplete` / `unsupported` |
+| `readiness.this_cycle` ² | PID 41 (primary ECU) when supported; adds state `disabled` (not enabled this drive cycle) |
+| `readiness.since_clear` | `warmups` PID 30, `km` PID 31, `s` PID 4E × 60; each only when supported |
+| `readiness.mil_on` ² | `km` PID 21, `s` PID 4D × 60 |
+| `readiness.ignition` ² | `spark` / `compression` |
+| `freeze` | Mode 02 frame 0 per ECU: PID 02 = DTC that stored it (none → no entry); values with the `obd.v` keys / units / `"%.2f"` of `pid_table.cpp`, only PIDs the ECU answers; `ecu` ² |
+| `mode06` | Mode 06 per ECU, every supported MID; raw `value` / `min` / `max` (signed when `unit` ≥ `0x80`), `unit` = J1979 unit-and-scaling id, `pass` = min ≤ value ≤ max |
+| `ecus` | every responding ECU: Mode 09 PID 0A `name` (omitted if not supported), 04 `cal_ids`, 06 `cvns` (≤ 4 each; multi-frame ISO-TP) |
+| `errors` | `"<section> <ecu>: not supported"` (or `no response` / `bad response`), `"timeout: report incomplete"` (≤ 16) |
+| `truncated` | `true` only when something was dropped |
+
+² additive fields beyond the DIAGNOSTICS.md example.
+
+**Size.** The spec allows 11 KB of plaintext; one A7672 publish is at most 10240 B
+(`AT+CMQTTPAYLOAD`), so the firmware truncates the report to **7168 B**
+(`e2ee::MAX_DIAG_PLAINTEXT`, sealed ~9.7 KB < `bus::MAX_PAYLOAD` 10000 B): `mode06` records
+are dropped from the end first, then `freeze` frames, and `"truncated":true` is added. A
+typical report is 1–3 KB. Never logged (the log only shows its size). Counters `diag_sent
+diag_fail diag_refused`.
+
+### Immobilizer (`immobilize on|off|status`)
+Normative: web portal `docs/DIAGNOSTICS.md` §2. A relay on a tracker GPIO cuts the starter /
+fuel circuit. **Not fitted by default**: `immob_gpio -1` → every `immobilize` command answers
+`ok:false out:"immobilizer not fitted"`. The installer sets the wiring **on the USB console
+only** (`config set immob_gpio <pin>`, `config set immob_active_high 0|1`, then `reboot`);
+over MQTT these keys are refused (local class). Allowed pins: 1 2 6 9 38–42 47 48 (free, not
+strapping / USB / PSRAM / UART0); another pin is treated as not fitted (log error).
+
+| cmd | class | answer |
+|---|---|---|
+| `immobilize on` | admin: E2EE signer **org** (or USB console) | `"state pending"` (or the current state when already pending / on); `ok:false "storage error"` if it cannot be saved |
+| `immobilize off` | admin: E2EE signer **org** (or USB console) | `"state off"` - relay released immediately |
+| `immobilize status` | member | `"state off"` / `"state pending"` / `"state on"` |
+
+`immobilize on|off` are refused on plaintext `cmd` even while unpaired (the ops server alone
+can never cut an engine). Safety rules enforced by the tracker (`src/services/immob/immob_engine.*`):
+`pending` becomes `on` only after the vehicle was stationary for **10 s continuously** - every
+valid speed source (GNSS live fix ≤ 5 s old, OBD speed) < 5 km/h, at least one source valid
+(no speed information = stays pending), and, when OBD reports rpm, the engine off or idling
+(≤ 1500 rpm); samples more than 3 s apart restart the window. `on` / `pending` / `off` persist
+in NVS (`immob`): at boot the GPIO is first driven to the released level, then a saved `on`
+re-engages and a saved `pending` waits for fresh evidence. `e2ee factory-reset confirm`
+releases the relay and erases the state. Every change → sealed `e2e/event`
+`{"ev":"immobilizer","d":{"state":"on"}}` + sealed `e2e/info` with `immob`. Counter
+`immob_changes`.
+
 ### `info` (plaintext, retained)
 ```json
 {"ts":...,"fw":"1.0.0","fw_build":"...","hw":"Nabil-V0.3","name":"","imei":"860710056784732",
@@ -161,7 +237,8 @@ evaluated: the board has no vehicle-supply ADC, so there is no "supply voltage" 
 `e2ee` = the device's **public** keys (DK ECDH, DS ECDSA, P-256 uncompressed points) and
 pairing state (`grp` `""` / `ep` `0` while unpaired) – untrusted until verified by
 pairing. The vehicle part is sent sealed as `e2e/info` after each connect / `report info`:
-`{"ts":...,"up":...,"obd":{"vin":"JTDBR32E720123456","pids":["rpm","speed",...]}}`.
+`{"ts":...,"up":...,"obd":{"vin":"JTDBR32E720123456","pids":["rpm","speed",...]},
+"immob":{"fitted":true,"state":"off"}}` (also re-sent after every immobilizer change).
 
 ## Server → device: commands
 
@@ -201,9 +278,12 @@ The command set is the same as the USB console – send `help`. The most useful 
 |---|---|---|---|
 | ops | `status net obd mqtt tasks counters queue logs log config list/get modem rat report ver can help` | yes – once paired, positions / cell ids / VIN / trip in the output are replaced by `<e2ee>` | signer group or org |
 | ops-admin | `reboot ota config set/reset queue clear log <n> mqtt reconnect modem recover rat <m> safemode <x> gps <restart>` | yes | signer **org** |
-| member | `gnss gps pids dtc dtc read alerts` | only while unpaired | signer group or org |
-| admin | `dtc clear at can <args> immobilize geofence` | only while unpaired | signer **org** |
-| local | `e2ee ...` | never | never (USB console only) |
+| member | `gnss gps pids dtc dtc read alerts diag immobilize status` | only while unpaired (`diag`: never ³) | signer group or org |
+| admin | `dtc clear at can <args> immobilize on/off geofence` | only while unpaired (`immobilize`: never ³) | signer **org** |
+| local | `e2ee ...`, `config set immob_*` | never | never (USB console only) |
+
+³ `cmdclass::e2eOnly`: `diag` (its result is a sealed report) and `immobilize` other than
+`status` are refused on plaintext `cmd` even while unpaired.
 
 A refused plaintext command answers `{"ok":false,"out":"refused: member command - send it
 end-to-end encrypted (e2e/cmd)"}`. While paired, `logs` returns sanitized logs only: the
@@ -279,7 +359,8 @@ previous one, with its epoch number), signer `org` with `os_pub` – unwraps wit
 `ts ≤ now+60`, `now ≤ exp ≤ ts+600` (skipped only while the device clock is unknown; the
 id check still applies), and that `id` is not among the last 256 command ids (stored in
 NVS, survives reboots). Then the class check above; the command line `cmd` runs through
-the normal command table; `alerts` commands go to the alert service with the decrypted `args` object. The reply is an `e2e/cmdresp`
+the normal command table; `alerts` commands go to the alert service with the decrypted `args` object,
+`diag` to the OBD service with the command id, `immobilize` to the immobilizer service. The reply is an `e2e/cmdresp`
 envelope: `{"id","cmd","ok","out","ts"}`. Unauthenticated / expired / replayed commands
 get no reply (counter `e2ee_cmd_rej`).
 
@@ -308,7 +389,8 @@ ciphertext limit 6144 B).
 | `e2ee factory-reset confirm` | erase keys, pins, DEKs, replay ring; generate a new identity → new label needed (unpair / transfer) |
 
 Counters (`health.cnt`): `e2ee_sealed e2ee_withheld e2ee_keyx e2ee_pair_ok e2ee_pair_fail
-e2ee_bundle_ok e2ee_bundle_rej e2ee_cmd_ok e2ee_cmd_rej`; alerts: `alert_raised alert_drop`.
+e2ee_bundle_ok e2ee_bundle_rej e2ee_cmd_ok e2ee_cmd_rej`; alerts: `alert_raised alert_drop`;
+diagnosis / immobilizer: `diag_sent diag_fail diag_refused immob_changes`.
 
 ## OTA
 

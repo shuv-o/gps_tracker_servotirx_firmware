@@ -41,8 +41,10 @@ static bool matches(const uint8_t* req, uint8_t reqLen, const uint8_t* r, size_t
   if (n < 1) return false;
   if (r[0] == 0x7F) return n >= 2 && r[1] == req[0];
   if (r[0] != (uint8_t)(req[0] + 0x40)) return false;
-  // modes 01/02/09 echo the PID, 22 echoes two DID bytes
-  if ((req[0] == 0x01 || req[0] == 0x09) && reqLen >= 2) return n >= 2 && r[1] == req[1];
+  // modes 01/02/09 echo the PID, 06 the MID, 22 echoes two DID bytes (a late answer to an
+  // earlier request of the same mode is not taken for this one - diag reads many PIDs)
+  if ((req[0] == 0x01 || req[0] == 0x02 || req[0] == 0x06 || req[0] == 0x09) && reqLen >= 2)
+    return n >= 2 && r[1] == req[1];
   if (req[0] == 0x22 && reqLen >= 3) return n >= 3 && r[1] == req[1] && r[2] == req[2];
   return true;
 }

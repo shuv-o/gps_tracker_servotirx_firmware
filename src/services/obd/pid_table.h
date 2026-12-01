@@ -4,7 +4,9 @@
 //
 // tier = poll rate: 0 every 1 s, 1 every 5 s, 2 every 30 s, 3 every 5 min
 // To add a PID: one line in pid_table.cpp.
-#include <Arduino.h>
+// Pure C++ (no Arduino): also compiled into the diag host test (freeze-frame decoding).
+#include <stddef.h>
+#include <stdint.h>
 
 struct PidDef {
   uint8_t     pid;
