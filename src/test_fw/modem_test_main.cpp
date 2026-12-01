@@ -29,7 +29,7 @@
 #include <math.h>
 #include "board_pins.h"
 #include "test_config.h"
-#include "modem_at.h"
+#include "modem_test/modem_at.h"
 
 static Modem modem;
 static volatile uint32_t g_riPulses = 0;
