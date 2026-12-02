@@ -104,6 +104,8 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
 ```
 `cnt` only lists non-zero counters (all names in `src/core/counters.h`).
 `net.rl` = current recovery level (0 healthy … 5 power cycling), `fb2g` = forced 2G fallback.
+`net.blk` (only when set) = HTTP status of the operator's captive portal: data is blocked by the operator
+(recharge / activate the SIM's data package); cleared on the next successful data connection.
 
 ### `event`
 `{"ts":...,"up":...,"ev":"<name>","d":{...}}`
@@ -119,6 +121,7 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
 | `gnss_fix` / `gnss_lost` | src |
 | `net_online` | rat, op, csq, ip, fb2g |
 | `net_lost`, `net_recovery` | level, why |
+| `net_blocked` | http - the operator intercepts data although DNS works (captive portal: no data package / blocked SIM); the plain-HTTP connectivity check answered this status instead of 204. No modem reset; instead the tracker refreshes its data session (LTE: radio re-registration - the default bearer cannot be renewed otherwise; 2G: new PDP context, every 3rd time a re-registration) after 2, 4, 6 … up to 15 min until data flows - operators apply a recharge only to a new session. |
 | `rat_fallback` / `rat_restore` | LTE→GSM failover and back |
 | `mqtt_lost` | – |
 | `ota` | state start/progress/installed/failed, pct, err |

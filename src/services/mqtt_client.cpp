@@ -126,6 +126,26 @@ static bool connectNow(AtChannel& at) {
   if (!c.mqtt_tls) LOGW(TAG, "MQTT without TLS: credentials and data are sent unencrypted");
 
   if (s_started) hardStop(at);
+  // TLS context 0 is configured BEFORE AT+CMQTTSTART, in the order of SIMCom's
+  // "SIM7672X Series MQTT(S) Application Note" §3.2/3.3, and every result is checked
+  // (a silently rejected setting used to surface only later as "handshake fail").
+  //   sslversion 4      = all versions, the documented default (server picks TLS 1.2)
+  //   authmode 0        = do not verify the server (no CA in the modem yet)
+  //   ignorelocaltime 1 = no certificate time check (clock may be unset at boot)
+  //   negotiatetime     = TLS handshake timeout: 2G (GPRS/EDGE) needs far longer than
+  //                       LTE for a multi-KB certificate chain; 300 s is the maximum
+  //   enableSNI 1       = required: the broker sits behind Traefik, which routes by SNI
+  if (c.mqtt_tls) {
+    const int negotiate = cell::onGsm() ? 300 : 90;
+    if (at.cmd(3000, nullptr, "AT+CSSLCFG=\"sslversion\",0,4") != At::OK ||
+        at.cmd(3000, nullptr, "AT+CSSLCFG=\"authmode\",0,0") != At::OK ||
+        at.cmd(3000, nullptr, "AT+CSSLCFG=\"ignorelocaltime\",0,1") != At::OK ||
+        at.cmd(3000, nullptr, "AT+CSSLCFG=\"negotiatetime\",0,%d", negotiate) != At::OK ||
+        at.cmd(3000, nullptr, "AT+CSSLCFG=\"enableSNI\",0,1") != At::OK) {
+      onConnectFail("TLS context config rejected");
+      return false;
+    }
+  }
   char urc[64];
   At r = at.cmdUrc(12000, "+CMQTTSTART:", urc, sizeof urc, nullptr, "AT+CMQTTSTART");
   if (r != At::OK && !strstr(urc, "23")) {   // 23 = already started
@@ -142,11 +162,10 @@ static bool connectNow(AtChannel& at) {
     onConnectFail("CMQTTACCQ");
     return false;
   }
-  if (c.mqtt_tls) {
-    at.cmd(3000, nullptr, "AT+CSSLCFG=\"sslversion\",0,4");
-    at.cmd(3000, nullptr, "AT+CSSLCFG=\"authmode\",0,0");
-    at.cmd(3000, nullptr, "AT+CSSLCFG=\"enableSNI\",0,1");
-    at.cmd(3000, nullptr, "AT+CMQTTSSLCFG=0,0");
+  // bind client 0 to SSL context 0 (after ACCQ, as documented)
+  if (c.mqtt_tls && at.cmd(3000, nullptr, "AT+CMQTTSSLCFG=0,0") != At::OK) {
+    onConnectFail("CMQTTSSLCFG");
+    return false;
   }
 
   // Last will: retained "offline" on the status topic
@@ -158,12 +177,17 @@ static bool connectNow(AtChannel& at) {
     LOGW(TAG, "could not set last will");
   }
 
-  LOGI(TAG, "connecting %s:%d (%s)", host, port, c.mqtt_tls ? "tls" : "tcp");
+  // +CMQTTCONNECT arrives after TCP + TLS handshake + MQTT CONNACK. On 2G the TLS part
+  // alone can take minutes, so the wait must exceed negotiatetime (else we abandon a
+  // connect the modem is still completing and the next attempt collides with it).
+  const bool gsm = cell::onGsm();
+  const uint32_t connectWait = c.mqtt_tls ? (gsm ? 320000 : 120000) : (gsm ? 90000 : 45000);
+  LOGI(TAG, "connecting %s:%d (%s, %s)", host, port, c.mqtt_tls ? "tls" : "tcp", gsm ? "2G" : "LTE");
   if (c.mqtt_user[0])
-    r = at.cmdUrc(45000, "+CMQTTCONNECT:", urc, sizeof urc, nullptr, "AT+CMQTTCONNECT=0,\"tcp://%s:%d\",%ld,1,\"%s\",\"%s\"",
+    r = at.cmdUrc(connectWait, "+CMQTTCONNECT:", urc, sizeof urc, nullptr, "AT+CMQTTCONNECT=0,\"tcp://%s:%d\",%ld,1,\"%s\",\"%s\"",
                   host, port, (long)c.mqtt_keepalive, c.mqtt_user, c.mqtt_pass);
   else
-    r = at.cmdUrc(45000, "+CMQTTCONNECT:", urc, sizeof urc, nullptr, "AT+CMQTTCONNECT=0,\"tcp://%s:%d\",%ld,1", host,
+    r = at.cmdUrc(connectWait, "+CMQTTCONNECT:", urc, sizeof urc, nullptr, "AT+CMQTTCONNECT=0,\"tcp://%s:%d\",%ld,1", host,
                   port, (long)c.mqtt_keepalive);
   int cid = -1, err = -1;
   sscanf(urc, "+CMQTTCONNECT: %d,%d", &cid, &err);

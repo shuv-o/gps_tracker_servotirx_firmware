@@ -83,6 +83,7 @@ const char* phaseName(NetPhase p) {
 }
 
 const char* deviceId() { return s_devId; }
+bool onGsm() { return !strncmp(s_info.rat, "GSM", 3) || s_forced2G; }
 bool online() { return s_phase == NetPhase::Online; }
 
 static void setPhase(NetPhase p) {
@@ -478,6 +479,65 @@ static void phaseAttach() {
   bus::event("net_online", d);
 }
 
+// Operator block check: DNS and TCP connects can work while the operator diverts all
+// traffic to a captive portal - e.g. Robi redirects SIMs without a data package to
+// filter.ncnd.robi.com.bd - so TLS handshakes stall and MQTT shows "handshake fail"
+// (err 32) that looks like a broker or TLS problem. A plain-HTTP connectivity check must
+// answer 204; any other status means the operator intercepts traffic. Not a modem
+// fault: never reset the modem for it (that cannot fix a missing data package).
+static uint16_t operatorBlockStatus() {
+  char urc[64] = "";
+  s_at.cmd(5000, nullptr, "AT+HTTPTERM");  // a stale HTTP session would make INIT fail
+  if (s_at.cmd(5000, nullptr, "AT+HTTPINIT") != At::OK) return 0;
+  uint16_t status = 0;
+  if (s_at.cmd(5000, nullptr, "AT+HTTPPARA=\"URL\",\"http://connectivitycheck.gstatic.com/generate_204\"") ==
+          At::OK &&
+      s_at.cmdUrc(onGsm() ? 90000 : 45000, "+HTTPACTION:", urc, sizeof urc, nullptr, "AT+HTTPACTION=0") == At::OK) {
+    int method = -1, code = 0, len = 0;
+    if (sscanf(urc, "+HTTPACTION: %d,%d,%d", &method, &code, &len) == 3 && code != 204 && code > 0 && code < 600)
+      status = (uint16_t)code;
+  }
+  s_at.cmd(5000, nullptr, "AT+HTTPTERM");
+  return status;
+}
+
+// After the user recharges / activates data, operators usually keep the captive-portal
+// rule on the EXISTING data session: only a new PDP context (or a new attach) gets the
+// new package. So while blocked, refresh the data session on a slow, growing schedule:
+// LTE: radio re-registration (CFUN 0/1); 2G: PDP re-attach, re-registration every 3rd
+// time. Never a
+// modem reset or 2G fallback - the modem is fine. Ends when data flows (dataSuccess()).
+static uint32_t s_blockRefreshAt = 0;
+static uint8_t s_blockRefreshes = 0;
+
+static bool blockedRefresh() {
+  if (s_blockRefreshAt && !due(s_blockRefreshAt)) return false;
+  s_blockRefreshes++;
+  uint32_t mins = min<uint32_t>(15, 2u * s_blockRefreshes);
+  s_blockRefreshAt = after(mins * 60000UL);
+  mqtt::networkLost();
+  // LTE: the default EPS bearer belongs to the attach itself - AT+CGACT=0,1 does not
+  // renew it (verified on A7672: back "online" in <100 ms with the same IP), so only a
+  // re-registration gives a new session. 2G: PDP contexts are separate, CGACT renews
+  // the session cheaply; re-register only every 3rd time.
+  if (!onGsm() || s_blockRefreshes % 3 == 0) {
+    LOGW(TAG, "operator block: radio re-registration (refresh #%u, next in %lu min)", s_blockRefreshes,
+         (unsigned long)mins);
+    CNT_INC(radio_cycles);
+    s_at.cmd(15000, nullptr, "AT+CFUN=0");
+    delay(3000);
+    s_at.cmd(15000, nullptr, "AT+CFUN=1");
+    setPhase(NetPhase::Register);
+  } else {
+    LOGW(TAG, "operator block: new data session (refresh #%u, next in %lu min)", s_blockRefreshes,
+         (unsigned long)mins);
+    CNT_INC(pdp_reattach);
+    s_at.cmd(40000, nullptr, "AT+CGACT=0,1");
+    setPhase(NetPhase::Attach);
+  }
+  return true;
+}
+
 // Distinguish "broker down" from "no internet" before resetting anything.
 static bool internetReachable() {
   char urc[96];
@@ -500,8 +560,20 @@ static void phaseOnline() {
 
   if (f_dataFailure) {
     f_dataFailure = false;
-    if (internetReachable()) LOGW(TAG, "data failure (%s) but DNS works -> broker side, no reset", s_dataFailWhy);
-    else { recover(s_dataFailWhy); return; }
+    if (internetReachable()) {
+      uint16_t blk = operatorBlockStatus();
+      s_info.blockedHttp = blk;
+      if (blk) {
+        LOGE(TAG, "operator intercepts data (HTTP %u instead of 204): no data package or blocked SIM - "
+                  "recharge / activate data on the SIM; no modem reset", blk);
+        char d[48];
+        snprintf(d, sizeof d, "{\"http\":%u}", blk);
+        bus::event("net_blocked", d);
+        if (blockedRefresh()) return;  // new data session requested - continue after reattach
+      } else {
+        LOGW(TAG, "data failure (%s) but internet works -> broker side, no reset", s_dataFailWhy);
+      }
+    } else { recover(s_dataFailWhy); return; }
   }
 
   if (due(s_nextRefresh)) {
@@ -687,7 +759,13 @@ void dataFailure(const char* why) {
   strlcpy(s_dataFailWhy, why, sizeof s_dataFailWhy);
   f_dataFailure = true;
 }
-void dataSuccess() { s_atFailStreak = 0; }
+void dataSuccess() {
+  s_atFailStreak = 0;
+  if (s_info.blockedHttp) LOGI(TAG, "operator block cleared - data flows");
+  s_info.blockedHttp = 0;  // data flows again (e.g. the SIM was recharged)
+  s_blockRefreshAt = 0;
+  s_blockRefreshes = 0;
+}
 
 void forceRecovery(uint8_t level) { s_forceLevel = constrain(level, 1, 5); }
 
@@ -733,6 +811,7 @@ void toJson(JsonObject o) {
   o["vbat"] = serialized(String(n.vbat, 2));
   o["mtemp"] = n.modemTemp;
   if (n.lastFailure[0]) o["fail"] = n.lastFailure;
+  if (n.blockedHttp) o["blk"] = n.blockedHttp;  // operator intercepts data (captive portal)
 }
 
 void print(Print& out) {
@@ -747,6 +826,9 @@ void print(Print& out) {
                (unsigned long)n.cellId, n.ip);
   out.printf("  recovery level %u  online %lus  last failure '%s'\n", n.recoveryLevel,
              n.phase == NetPhase::Online ? (unsigned long)((millis() - n.onlineSinceMs) / 1000) : 0UL, n.lastFailure);
+  if (n.blockedHttp)
+    out.printf("  OPERATOR BLOCKS DATA: connectivity check answered HTTP %u (captive portal - no data package?)\n",
+               n.blockedHttp);
   out.printf("  modem %s fw %s  IMEI %s  ICCID %s  VBAT %.2f V  %d C  RI pulses %lu\n", n.model, n.modemFw, n.imei,
              n.iccid, n.vbat, n.modemTemp, (unsigned long)modemhw::ringCount());
 }

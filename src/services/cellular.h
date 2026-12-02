@@ -35,6 +35,9 @@ struct NetInfo {
   int      modemTemp;
   uint32_t onlineSinceMs;
   char     lastFailure[64];
+  // Operator blocks data although DNS works (captive portal / no data package): the HTTP
+  // status the connectivity probe got instead of 204, 0 = not blocked / not probed.
+  uint16_t blockedHttp;
 };
 
 namespace cell {
@@ -42,6 +45,7 @@ void start();
 void snapshot(NetInfo& out);
 const char* phaseName(NetPhase p);
 const char* deviceId();             // IMEI once known
+bool onGsm();                       // registered on 2G (GPRS/EDGE): slower, longer timeouts
 
 // Run a job on the cellular task (with the AT channel). Blocks the caller
 // until done or timeout. Called from the cellular task itself it runs inline.
