@@ -74,6 +74,9 @@ void release(Inbound& in) {
   in.data = nullptr;
 }
 
+static uint32_t s_session = 0, s_sessionsThisBoot = 0;
+uint32_t session() { return s_session; }
+
 static void hardStop(AtChannel& at) {
   at.cmdUrc(8000, "+CMQTTDISC", nullptr, 0, nullptr, "AT+CMQTTDISC=0,60");
   at.cmd(3000, nullptr, "AT+CMQTTREL=0");
@@ -177,10 +180,15 @@ static bool connectNow(AtChannel& at) {
     return false;
   }
 
-  // Last will: retained "offline" on the status topic
+  // Last will on the status topic, stamped with this session's number. The broker sends
+  // the will of a session that died without DISCONNECT only after the keepalive timeout
+  // (~1.5 x keepalive) - often AFTER this tracker has already reconnected (seen on 2G->LTE
+  // switches). SIMCom's AT+CMQTTWILLMSG has no retain flag, so the late will reaches live
+  // subscribers but not the retained copy; with "s" the portal can tell it is stale.
+  s_session = sup::bootCount() * 1000u + (++s_sessionsThisBoot % 1000u);
   char t[96], will[96];
   topic(t, sizeof t, "status");
-  snprintf(will, sizeof will, "{\"online\":false}");
+  snprintf(will, sizeof will, "{\"online\":false,\"s\":%lu}", (unsigned long)s_session);
   if (!sendWithPrompt(at, t, strlen(t), "AT+CMQTTWILLTOPIC=%d,%d", 0, (int)strlen(t)) ||
       !sendWithPrompt(at, will, strlen(will), "AT+CMQTTWILLMSG=%d,%d,1", 0, (int)strlen(will))) {
     LOGW(TAG, "could not set last will");
@@ -207,12 +215,15 @@ static bool connectNow(AtChannel& at) {
     return false;
   }
 
-  // subscribe to commands, E2EE pairing and E2EE commands (exact topics, QoS 1)
+  // subscribe to commands, E2EE pairing and E2EE commands (exact topics, QoS 1). The
+  // SUBACK round trip is seconds on GPRS/EDGE (measured 3-9 s for a command round trip on
+  // Robi 2G), so allow 30 s per topic there; 10 s on LTE.
+  const uint32_t subWait = gsm ? 30000 : 10000;
   bool sub = true;
   for (const char* s : {"cmd", "pair", "e2e/cmd"}) {
     topic(t, sizeof t, s);
     sub = sub && sendWithPrompt(at, t, strlen(t), "AT+CMQTTSUB=%d,%d,1", 0, (int)strlen(t)) &&
-          at.waitLine("+CMQTTSUB:", 10000, urc, sizeof urc) && strstr(urc, ",0");
+          at.waitLine("+CMQTTSUB:", subWait, urc, sizeof urc) && strstr(urc, ",0");
   }
   if (!sub) {
     // without the command topic the device cannot be managed remotely: retry the whole session

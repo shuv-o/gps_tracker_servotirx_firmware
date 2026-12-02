@@ -39,7 +39,7 @@ after reconnect, so `ts` can be in the past. Order by `ts`, not by arrival time.
 
 | suffix | QoS | retained | when |
 |---|---|---|---|
-| `status` | 1 | yes | `{"online":true,...}` on connect; broker publishes LWT `{"online":false}` if the device drops |
+| `status` | 1 | yes | `{"online":true,"ts","fw","s":N}` on connect; broker publishes LWT `{"online":false,"s":N}` if the device drops. `s` = MQTT session number (boot count × 1000 + connects this boot, monotonic): the broker may deliver a dead session's will late (keepalive timeout), after the tracker reconnected - consumers ignore an offline `s` older than the newest online `s`. |
 | `info` | 1 | yes | on every connect: firmware, IMEI/ICCID, OBD bus state/protocol/ECUs, `e2ee` public keys (no VIN / PIDs) |
 | `health` | 1 | no | every `rpt_health_s` – device telemetry |
 | `event` | 1 | no | ops events (see below) |

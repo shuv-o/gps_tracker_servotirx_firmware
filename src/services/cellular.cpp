@@ -681,8 +681,10 @@ static void deliver() {
 }
 
 static void onMqttConnected(AtChannel& at) {
-  char buf[96];
-  snprintf(buf, sizeof buf, "{\"online\":true,\"ts\":%lu,\"fw\":\"%s\"}", (unsigned long)clockx::now(), report::fwVersion());
+  char buf[128];
+  // "s" = MQTT session number (mqtt::session(), same value as in this session's last will)
+  snprintf(buf, sizeof buf, "{\"online\":true,\"ts\":%lu,\"fw\":\"%s\",\"s\":%lu}", (unsigned long)clockx::now(),
+           report::fwVersion(), (unsigned long)mqtt::session());
   mqtt::publish(at, "status", buf, strlen(buf), 1, true);
   String info;
   report::buildInfo(info);

@@ -22,6 +22,10 @@ void onRx(const char* topic, const char* payload, size_t len);
 void step(AtChannel& at);                           // call when the network is online
 void networkLost();                                 // network went down
 bool connected();
+// Session number of the current/last CONNECT: boot count * 1000 + connects this boot.
+// Monotonic across reconnects and reboots; carried in the online status and the last will
+// so the portal can ignore a stale will of an older session (it may arrive late).
+uint32_t session();
 bool publish(AtChannel& at, const char* suffix, const char* payload, size_t len, uint8_t qos, bool retain);
 void disconnect(AtChannel& at);
 void reconnectNow();
