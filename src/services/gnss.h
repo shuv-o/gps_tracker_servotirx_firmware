@@ -43,6 +43,9 @@ const char* srcName(LocSrc s);
 // commands
 bool restart(AtChannel& at, const char* how);   // "cold" | "warm" | "hot" | "power"
 bool requestAgnss(AtChannel& at);
+// Cell-tower location now (SIMCom LBS, AT+CLBS=1). Returns the LBS result code
+// (0 = success, see A76XX LBS Application Note §2.2.1), -1 = no answer / unsupported.
+int requestLbs(AtChannel& at);
 void toJson(JsonObject o);
 void print(Print& out);
 }  // namespace gnss

@@ -47,9 +47,9 @@ static const CfgItem ITEMS[] = {
   I (gnss_poll_s,    2, 1, 60,      "GNSS poll interval"),
   I (gnss_mode,      0, 0, 15,      "AT+CGNSSMODE (0 = default)"),
   I (gnss_max_hdop10, 60, 10, 500,  "reject fixes with HDOP*10 above"),
-  I (agnss_after_s,  90, 0, 3600,   "no fix -> AGNSS after N s (0 off)"),
-  I (lbs_after_s,    180, 0, 3600,  "no fix -> cell location after N s (0 off)"),
-  S (agnss_cmd,      "AT+CAGNSS",   "AGNSS command for this modem FW"),
+  I (agnss_after_s,  15, 0, 3600,   "no fix -> AGPS assistance after N s (0 off)"),
+  I (lbs_after_s,    60, 0, 3600,   "no fix -> cell-tower location after N s (0 off)"),
+  S (agnss_cmd,      "AT+CAGPS",    "AGPS command (A76XX: AT+CAGPS, answers +AGPS:)"),
   I (gnss_ant_active, 1, 0, 1,      "1 = active GNSS antenna (needs bias-T on board!)"),
   I (gnss_ant_mv,    3300, 1800, 3300, "active antenna supply mV"),
   // ---- OBD ----

@@ -181,8 +181,14 @@ static void cRat(int argc, char** argv, Print& out) {
 }
 
 static void cGps(int argc, char** argv, Print& out) {
-  if (argc < 2) { gnss::print(out); out.println("gps cold|warm|hot|power|agnss"); return; }
+  if (argc < 2) { gnss::print(out); out.println("gps cold|warm|hot|power|agnss|lbs"); return; }
   String how = argv[1];
+  if (how == "lbs") {  // diagnosis: cell-tower location now; prints the result code only
+    auto code = std::make_shared<int>(-1);
+    cell::exec([code](AtChannel& at) { *code = gnss::requestLbs(at); }, 30000);
+    out.printf("gps lbs -> code %d (%s)\n", *code, *code == 0 ? "ok - position updated" : "see LBS result codes");
+    return;
+  }
   auto ok = std::make_shared<bool>(false);
   cell::exec([how, ok](AtChannel& at) {
     *ok = how == "agnss" ? gnss::requestAgnss(at) : gnss::restart(at, how.c_str());

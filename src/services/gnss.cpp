@@ -185,31 +185,50 @@ bool restart(AtChannel& at, const char* how) {
   return ok;
 }
 
+// AGPS: download assistance data (ephemeris/almanac) over the data connection so the next
+// fix takes seconds instead of minutes. A76XX AT Command Manual §24.2.15: "AT+CAGPS" ->
+// OK, then URC "+AGPS: success." or "+AGPS: <error code>." (101..107). Requires the GNSS
+// engine on and mobile data. It does NOT give a position by itself - without sky view
+// (basement) only LBS helps. Legacy configs that still hold "AT+CAGNSS" (wrong command for
+// A76XX) are mapped to AT+CAGPS.
 bool requestAgnss(AtChannel& at) {
   s_lastAgnssMs = millis();
-  AtResp r;
-  At res = at.cmd(60000, &r, "%s", cfg().agnss_cmd);
-  bool ok = res == At::OK && !r.has("ERROR");
+  const char* cmd = cfg().agnss_cmd;
+  if (!strcmp(cmd, "AT+CAGNSS")) cmd = "AT+CAGPS";
+  char urc[64] = "";
+  At res = at.cmdUrc(30000, "+AGPS:", urc, sizeof urc, nullptr, "%s", cmd);
+  bool ok = res == At::OK && strstr(urc, "success");
   if (ok) { CNT_INC(agnss_ok); Lock l; s_loc.assisted = true; }
   else CNT_INC(agnss_fail);
-  LOGI(TAG, "AGNSS %s %s", ok ? "ok" : "failed", ok ? "" : at.lastError());
+  LOGI(TAG, "AGPS %s %s", ok ? "ok" : "failed", ok ? "" : (urc[0] ? urc : at.lastError()));
   return ok;
 }
 
-// Cell-tower location from the modem. Response (SIMCom LBS): +CLBS: 0,<lat>,<lon>,<acc>
-static bool tryLbs(AtChannel& at) {
+// Cell-tower location (SIMCom LBS, A76XX LBS Application Note V1.03 §2.2.1):
+// AT+CLBS=1 -> OK, then URC "+CLBS: <ret>[,<lat>,<lon>,<acc>]" within ~9 s; ret 0 = success,
+// others = server/network errors (logged as a number - never the position, it is E2EE-class).
+// Uses the modem's own data connection; the LBS server sees the cell IDs (unavoidable),
+// the position itself is sealed into e2e/loc like a GNSS fix.
+// Best-position rule: a GNSS fix younger than LBS_KEEP_GNSS_S (e.g. taken just before the
+// car drove into a basement) is more accurate than a cell estimate - keep it ("last").
+static constexpr uint32_t LBS_KEEP_GNSS_S = 600;
+
+int requestLbs(AtChannel& at) {
   s_lastLbsMs = millis();
-  if (s_lbsUnsupported) return false;
-  char urc[96];
-  At res = at.cmdUrc(30000, "+CLBS:", urc, sizeof urc, nullptr, "AT+CLBS=1");
+  if (s_lbsUnsupported) return -1;
+  char urc[96] = "";
+  At res = at.cmdUrc(15000, "+CLBS:", urc, sizeof urc, nullptr, "AT+CLBS=1");
   int code = -1;
   double lat = 0, lon = 0;
   int acc = 0;
-  if (res == At::OK && sscanf(urc, "+CLBS: %d,%lf,%lf,%d", &code, &lat, &lon, &acc) >= 3 && code == 0 &&
-      (lat != 0 || lon != 0)) {
+  int n = sscanf(urc, "+CLBS: %d , %lf , %lf , %d", &code, &lat, &lon, &acc);
+  if (res == At::OK && n >= 3 && code == 0 && (lat != 0 || lon != 0)) {
     CNT_INC(lbs_ok);
     Lock l;
-    if (!s_loc.valid || s_loc.src != LocSrc::Gnss) {
+    uint32_t gnssAgeS = s_lastFixMs ? (millis() - s_lastFixMs) / 1000 : UINT32_MAX;
+    bool keepGnss = s_loc.valid && (s_loc.src == LocSrc::Gnss ||
+                                    (s_loc.src == LocSrc::Last && gnssAgeS < LBS_KEEP_GNSS_S));
+    if (!keepGnss) {
       s_loc.valid = true;
       s_loc.src = LocSrc::Lbs;
       s_loc.lat = lat;
@@ -219,17 +238,21 @@ static bool tryLbs(AtChannel& at) {
       s_loc.fixEpoch = clockx::now();
       s_locMs = millis();
     }
-    if (privacy::active()) LOGI(TAG, "cell location %s +-%dm", privacy::REDACTED, acc);
-    else LOGI(TAG, "cell location %.5f,%.5f +-%dm", lat, lon, acc);
-    return true;
+    if (privacy::active()) LOGI(TAG, "cell location %s +-%dm%s", privacy::REDACTED, acc, keepGnss ? " (recent GNSS kept)" : "");
+    else LOGI(TAG, "cell location %.5f,%.5f +-%dm%s", lat, lon, acc, keepGnss ? " (recent GNSS kept)" : "");
+    return 0;
   }
   CNT_INC(lbs_fail);
   if (res == At::ERROR) {
-    s_lbsUnsupported = true;  // firmware has no LBS: rely on cell IDs in the report
-    LOGW(TAG, "AT+CLBS not supported - server-side cell location only");
+    s_lbsUnsupported = true;  // modem firmware without LBS: only cell IDs in the report
+    LOGW(TAG, "AT+CLBS not supported - cell IDs only");
+    return -1;
   }
-  return false;
+  LOGW(TAG, "cell location failed: LBS code %d%s", code, n < 1 ? " (no +CLBS answer)" : "");
+  return code;
 }
+
+static bool tryLbs(AtChannel& at) { return requestLbs(at) == 0; }
 
 void step(AtChannel& at, bool netOnline) {
   if (!due(s_nextPollMs)) return;
@@ -310,7 +333,7 @@ void step(AtChannel& at, bool netOnline) {
         (!s_lastAgnssMs || now - s_lastAgnssMs > 2 * 3600000UL))
       requestAgnss(at);
     if (netOnline && c.lbs_after_s && noFix >= (uint32_t)c.lbs_after_s &&
-        (!s_lastLbsMs || now - s_lastLbsMs > 600000UL))
+        (!s_lastLbsMs || now - s_lastLbsMs > 300000UL))  // every 5 min while there is no fix
       tryLbs(at);
     // stuck for 30 min: purge ephemeris once every 6 h
     if (noFix > 1800 && (!s_lastColdMs || now - s_lastColdMs > 6 * 3600000UL)) restart(at, "cold");
