@@ -10,7 +10,7 @@
   X(mqtt_connects) X(mqtt_connect_fail) X(mqtt_conn_lost) X(mqtt_pub_ok) X(mqtt_pub_fail) \
   X(mqtt_rx) X(broker_failovers) \
   X(q_stored) X(q_replayed) X(q_dropped) X(msg_dropped) \
-  X(gnss_fixes) X(gnss_fix_lost) X(gnss_restarts) X(agnss_ok) X(agnss_fail) X(lbs_ok) X(lbs_fail) \
+  X(gnss_fixes) X(gnss_fix_lost) X(gnss_restarts) X(agnss_ok) X(agnss_fail) X(lbs_ok) X(lbs_fail) X(wifi_scans) X(wifi_fail) \
   X(obd_requests) X(obd_timeouts) X(obd_neg_resp) X(obd_reinit) \
   X(can_rx) X(can_tx) X(can_tx_fail) X(can_bus_off) \
   X(ota_ok) X(ota_fail) X(cmds) X(cmd_refused) X(task_stalls) \

@@ -70,9 +70,35 @@ plaintext format documented below.
 | `gnss` | live satellite fix |
 | `lbs` | modem cell-tower location (if the modem firmware supports `AT+CLBS`) |
 | `last` | last known position (stale – check `fix_ts` / `age`) |
-| `none` | nothing yet – use `cell` with a cell-ID database (OpenCellID, Google, Unwired Labs) |
+| `none` | nothing yet – use `cell` / `wifi` with a geolocation database (see below) |
 
-`cell` is always included so the server can geolocate by tower when GNSS is unavailable.
+`cell` (serving cell) is always included. While there is no live GNSS fix (`src` is not
+`gnss`) the message also carries the strongest Wi-Fi access points seen by the ESP32-S3's
+own radio, so a basement / covered car park still yields a ~20–100 m position:
+
+```json
+ "wifi":[{"mac":"50:fa:84:af:c8:b9","ss":-61,"ch":11},{"mac":"86:40:bb:00:2e:ad","ss":-65,"ch":11}],
+ "wifi_age":12
+```
+
+| field | meaning |
+|---|---|
+| `wifi` | 2–8 access points, strongest first: `mac` BSSID (lower-case), `ss` RSSI dBm, `ch` channel. Omitted when fewer than 2 were seen or the scan is older than 600 s |
+| `wifi_age` | seconds since that scan |
+
+Scan rules (firmware `services/wifiloc`): passive scan only (the tracker sends no probe
+requests and never associates), started after `wifi_after_s` (default 30) without a fix and
+repeated every `wifi_scan_s` (default 120) while the fix is missing; the radio is switched
+off again after every scan. Access points whose SSID ends in `_nomap` (owner opt-out) and
+locally administered BSSIDs (phone hotspots – they move with their owner) are dropped.
+BSSIDs are location data: like `cell` they exist only inside the sealed envelope and are
+never logged (the console prints the count only once paired).
+
+Turning `cell` / `wifi` into coordinates happens **in the browser** after decryption,
+with the geolocation provider the deployment configured (web portal
+`docs/SYSTEM_DESIGN.md` §10.1); the Servotrix server never sees them. The SIMCom modem's
+own Wi-Fi scan (`AT+CWSTASCAN`, A76XX manual §25.2) was tested on the A7672SA and returned
+no access points (it shares the LTE antenna), so the ESP32-S3 radio is used instead.
 
 ### `obd` (sealed as `e2e/obd`)
 ```json

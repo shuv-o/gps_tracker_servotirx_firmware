@@ -18,6 +18,7 @@
 #include "services/obd/obd.h"
 #include "services/offline_store.h"
 #include "services/ota.h"
+#include "services/wifiloc.h"
 
 namespace report {
 
@@ -78,6 +79,7 @@ static bool sendLoc() {
   d["ign"] = obd::ignitionOn();
   d["odo"] = serialized(String(l.odometerKm, 2));
   addCell(d["cell"].to<JsonObject>());
+  if (l.src != LocSrc::Gnss) wifiloc::addToLoc(d.as<JsonObject>());  // basement fallback
   return publishDoc("loc", d);
 }
 

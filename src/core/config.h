@@ -45,6 +45,8 @@ struct Config {
   int32_t gnss_max_hdop10;   // fixes with HDOP*10 above this are rejected
   int32_t agnss_after_s;     // no fix for N s -> try AGNSS download
   int32_t lbs_after_s;       // no fix for N s -> cell-tower location
+  int32_t wifi_after_s;      // no fix for N s -> passive Wi-Fi scan for location (0 off)
+  int32_t wifi_scan_s;       // repeat the Wi-Fi scan every N s while there is no fix
   char    agnss_cmd[24];     // modem AGNSS command (firmware dependent)
   int32_t gnss_ant_active;   // 0 passive antenna (no DC) | 1 active antenna (VAUX bias on)
   int32_t gnss_ant_mv;       // active antenna supply voltage (mV)

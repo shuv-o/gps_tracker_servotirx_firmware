@@ -9,6 +9,7 @@
 #include "core/log.h"
 #include "core/privacy.h"
 #include "core/msgbus.h"
+#include "services/wifiloc.h"
 
 namespace gnss {
 
@@ -67,6 +68,7 @@ static void persist(bool force) {
 
 void begin() {
   s_mtx = xSemaphoreCreateMutex();
+  wifiloc::begin();
   Preferences nv;
   nv.begin("loc", true);
   if (nv.isKey("lat")) {
@@ -337,6 +339,10 @@ void step(AtChannel& at, bool netOnline) {
       tryLbs(at);
     // stuck for 30 min: purge ephemeris once every 6 h
     if (noFix > 1800 && (!s_lastColdMs || now - s_lastColdMs > 6 * 3600000UL)) restart(at, "cold");
+    // Wi-Fi access points as a location hint (basements: ~20-100 m, the browser resolves them)
+    wifiloc::step(noFix ? noFix : 1);
+  } else {
+    wifiloc::step(0);  // fix present: no new scans (a running one is still collected)
   }
 }
 
@@ -372,6 +378,7 @@ void toJson(JsonObject o) {
   o["ttff_s"] = l.ttffMs / 1000;
   o["agnss"] = l.assisted;
   o["lbs"] = !s_lbsUnsupported;
+  wifiloc::toJson(o);  // AP count and scan age only - BSSIDs go into the sealed loc
   o["ant"] = s_antBias ? "active" : "passive";
 }
 
@@ -391,6 +398,7 @@ void print(Print& out) {
              s_lbsUnsupported ? "unsupported" : "available");
   out.printf("  antenna %s (VAUX bias %s)\n", cfg().gnss_ant_active ? "active" : "passive", s_antBias ? "ON" : "off");
   if (l.valid && !red) out.printf("  https://maps.google.com/?q=%.6f,%.6f\n", l.lat, l.lon);
+  wifiloc::print(out);
 }
 
 }  // namespace gnss
