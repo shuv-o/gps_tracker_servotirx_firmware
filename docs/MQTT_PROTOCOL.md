@@ -72,31 +72,44 @@ plaintext format documented below.
 | `last` | last known position (stale – check `fix_ts` / `age`) |
 | `none` | nothing yet – use `cell` / `wifi` with a geolocation database (see below) |
 
-`cell` (serving cell) is always included. While there is no live GNSS fix (`src` is not
-`gnss`) the message also carries the strongest Wi-Fi access points seen by the ESP32-S3's
-own radio, so a basement / covered car park still yields a ~20–100 m position:
+`cell` (serving cell) is always included. Wi-Fi access points seen by the ESP32-S3's own
+radio are added in two cases:
+
+* **no fix** (`src` is not `gnss`, e.g. basement / covered car park): the latest scan, so
+  the browser can estimate ~20–100 m;
+* **learning sample** (`src` = `gnss`): occasionally, while the vehicle is slow or parked
+  with a fix, the scan is reported together with the satellite position. These pairs
+  build each user's **private Wi-Fi map in the browser** (web portal SYSTEM_DESIGN
+  §10.1): the next time the car is in that basement, the APs resolve without any third
+  party.
 
 ```json
- "wifi":[{"mac":"50:fa:84:af:c8:b9","ss":-61,"ch":11},{"mac":"86:40:bb:00:2e:ad","ss":-65,"ch":11}],
+ "wifi":[{"mac":"50:fa:84:af:c8:b9","ss":-61,"ch":11},{"mac":"1c:15:1f:55:56:7a","ss":-76,"ch":1}],
  "wifi_age":12
 ```
 
 | field | meaning |
 |---|---|
-| `wifi` | 2–8 access points, strongest first: `mac` BSSID (lower-case), `ss` RSSI dBm, `ch` channel. Omitted when fewer than 2 were seen or the scan is older than 600 s |
+| `wifi` | 2–8 access points, strongest first: `mac` BSSID (lower-case), `ss` RSSI dBm, `ch` channel |
 | `wifi_age` | seconds since that scan |
 
-Scan rules (firmware `services/wifiloc`): passive scan only (the tracker sends no probe
-requests and never associates), started after `wifi_after_s` (default 30) without a fix and
-repeated every `wifi_scan_s` (default 120) while the fix is missing; the radio is switched
-off again after every scan. Access points whose SSID ends in `_nomap` (owner opt-out) and
-locally administered BSSIDs (phone hotspots – they move with their owner) are dropped.
-BSSIDs are location data: like `cell` they exist only inside the sealed envelope and are
-never logged (the console prints the count only once paired).
+Scan rules (firmware `services/wifiloc`, decision in `wifiloc_core.cpp includeInLoc`):
 
-Turning `cell` / `wifi` into coordinates happens **in the browser** after decryption,
-with the geolocation provider the deployment configured (web portal
-`docs/SYSTEM_DESIGN.md` §10.1); the Servotrix server never sees them. The SIMCom modem's
+| | no fix | with fix (learning) |
+|---|---|---|
+| started | after `wifi_after_s` (30) without a fix, then every `wifi_scan_s` (120) | every `wifi_learn_s` (900, 0 = off) while below 20 km/h |
+| reported in `loc` | scan ≤ 600 s old; a learning scan only while ≤ 60 s old (it was taken before the car drove in) | only while the vehicle is within 50 m of where the scan ran (≤ 600 s) |
+
+All scans are passive (the tracker sends no probe requests and never associates) and the
+radio is switched off after every scan. Access points whose SSID ends in `_nomap` (owner
+opt-out) and locally administered BSSIDs (phone hotspots – they move with their owner)
+are dropped. BSSIDs are location data: like `cell` they exist only inside the sealed
+envelope and are never logged (the console prints the count only once paired).
+
+Turning `cell` / `wifi` into coordinates happens **in the browser** after decryption
+(web portal `docs/SYSTEM_DESIGN.md` §10.1): learned Wi-Fi map first, then the optional
+third-party provider, then the self-hosted OpenCellID cell database; the Servotrix server
+never sees them. The SIMCom modem's
 own Wi-Fi scan (`AT+CWSTASCAN`, A76XX manual §25.2) was tested on the A7672SA and returned
 no access points (it shares the LTE antenna), so the ESP32-S3 radio is used instead.
 

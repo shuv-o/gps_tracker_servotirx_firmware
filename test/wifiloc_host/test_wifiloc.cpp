@@ -61,6 +61,21 @@ int main() {
   macStr(good, s, sizeof s);
   CHECK(!strcmp(s, "50:fa:84:af:c8:b9"));
 
+  // ---- includeInLoc(): basement hints vs learning samples
+  const double LA = 23.8103, LO = 90.4125;
+  ScanMeta basement{5, 30, false, 0, 0};
+  CHECK(includeInLoc(basement, false, 0, 0));                    // no fix: fresh scan goes in
+  CHECK(!includeInLoc(ScanMeta{5, 601, false, 0, 0}, false, 0, 0));  // too old
+  CHECK(!includeInLoc(ScanMeta{1, 10, false, 0, 0}, false, 0, 0));   // < MIN_APS
+  CHECK(!includeInLoc(basement, true, LA, LO));                  // fix now: no-fix scan is not a sample
+  ScanMeta learn{6, 120, true, LA, LO};
+  CHECK(includeInLoc(learn, true, LA, LO));                      // learning sample, same place
+  CHECK(includeInLoc(learn, true, LA + 0.0003, LO));             // ~33 m away: still ok
+  CHECK(!includeInLoc(learn, true, LA + 0.0006, LO));            // ~67 m: moved, drop
+  CHECK(!includeInLoc(learn, false, 0, 0));                      // no fix, learning scan 120 s old
+  CHECK(includeInLoc(ScanMeta{6, 40, true, LA, LO}, false, 0, 0));  // ... but fresh (just drove in)
+  CHECK(distanceM(LA, LO, LA + 0.001, LO) > 110 && distanceM(LA, LO, LA + 0.001, LO) < 112);
+
   printf(fails ? "wifiloc host test: %d FAILED\n" : "wifiloc host test: all passed%.0d\n", fails);
   return fails ? 1 : 0;
 }

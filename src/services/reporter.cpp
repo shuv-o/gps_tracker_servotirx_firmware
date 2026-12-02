@@ -79,7 +79,9 @@ static bool sendLoc() {
   d["ign"] = obd::ignitionOn();
   d["odo"] = serialized(String(l.odometerKm, 2));
   addCell(d["cell"].to<JsonObject>());
-  if (l.src != LocSrc::Gnss) wifiloc::addToLoc(d.as<JsonObject>());  // basement fallback
+  // no fix: basement hints; with a fix: an occasional learning sample (wifiloc.h)
+  bool fix = l.valid && l.src == LocSrc::Gnss;
+  wifiloc::addToLoc(d.as<JsonObject>(), fix, l.lat, l.lon);
   return publishDoc("loc", d);
 }
 

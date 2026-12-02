@@ -51,6 +51,7 @@ static const CfgItem ITEMS[] = {
   I (lbs_after_s,    60, 0, 3600,   "no fix -> cell-tower location after N s (0 off)"),
   I (wifi_after_s,   30, 0, 3600,   "no fix -> passive Wi-Fi scan for location after N s (0 off)"),
   I (wifi_scan_s,    120, 30, 3600, "repeat the Wi-Fi scan every N s while there is no fix"),
+  I (wifi_learn_s,   900, 0, 86400, "with a fix (<20 km/h): Wi-Fi learning scan every N s (0 off)"),
   S (agnss_cmd,      "AT+CAGPS",    "AGPS command (A76XX: AT+CAGPS, answers +AGPS:)"),
   I (gnss_ant_active, 1, 0, 1,      "1 = active GNSS antenna (needs bias-T on board!)"),
   I (gnss_ant_mv,    3300, 1800, 3300, "active antenna supply mV"),

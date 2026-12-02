@@ -9,6 +9,27 @@ namespace wifiloc {
 constexpr uint8_t MAX_APS = 8;       // strongest N kept (enough for a good position, small payload)
 constexpr uint8_t MIN_APS = 2;       // geolocation databases answer only for >= 2 APs
 constexpr uint32_t MAX_AGE_S = 600;  // older scans are not reported (the car may have moved)
+constexpr uint32_t FRESH_S = 60;     // a learning scan may answer a no-fix query only this fresh
+constexpr double LEARN_MAX_M = 50;   // learning scan reported only while within 50 m of where it ran
+constexpr float LEARN_MAX_KMH = 20;  // learning scans only below this speed (scan takes ~2 s)
+
+// The last completed scan, as needed to decide whether it may go into a loc message.
+struct ScanMeta {
+  uint8_t count;      // usable APs
+  uint32_t ageS;      // since the scan completed
+  bool withFix;       // scanned while GNSS had a fix (a "learning" scan)
+  double lat, lon;    // position at scan start (valid when withFix)
+};
+
+// Include the scan in a loc message?
+//  * no fix now (basement): any scan up to MAX_AGE_S, but a learning scan (taken with a fix,
+//    i.e. before the car drove in) only while FRESH_S - older it describes another place;
+//  * fix now: only a learning scan, and only while the car is within LEARN_MAX_M of where it
+//    ran - the pair (position, APs) teaches the browser's Wi-Fi map (SYSTEM_DESIGN §10.1).
+bool includeInLoc(const ScanMeta& s, bool gnssFixNow, double lat, double lon);
+
+// Great-circle distance in metres.
+double distanceM(double lat1, double lon1, double lat2, double lon2);
 
 struct Ap {
   uint8_t mac[6];

@@ -1,4 +1,5 @@
 #include "services/wifiloc_core.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -39,6 +40,19 @@ uint8_t insertStrongest(Ap* list, uint8_t count, uint8_t cap, const Ap& ap) {
 
 void macStr(const uint8_t m[6], char* out, size_t outLen) {
   snprintf(out, outLen, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
+}
+
+double distanceM(double la1, double lo1, double la2, double lo2) {
+  const double R = 6371008.8, d2r = M_PI / 180.0;
+  double dla = (la2 - la1) * d2r, dlo = (lo2 - lo1) * d2r;
+  double a = sin(dla / 2) * sin(dla / 2) + cos(la1 * d2r) * cos(la2 * d2r) * sin(dlo / 2) * sin(dlo / 2);
+  return 2 * R * atan2(sqrt(a), sqrt(1 - a));
+}
+
+bool includeInLoc(const ScanMeta& s, bool gnssFixNow, double lat, double lon) {
+  if (s.count < MIN_APS || s.ageS > MAX_AGE_S) return false;
+  if (!gnssFixNow) return !s.withFix || s.ageS <= FRESH_S;
+  return s.withFix && distanceM(s.lat, s.lon, lat, lon) <= LEARN_MAX_M;
 }
 
 }  // namespace wifiloc

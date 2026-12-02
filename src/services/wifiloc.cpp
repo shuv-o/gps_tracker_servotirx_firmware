@@ -22,6 +22,11 @@ static uint32_t s_scanMs = 0;      // millis of the last completed scan (0 = non
 static uint32_t s_startedMs = 0;   // millis the running scan started (0 = idle)
 static uint32_t s_seen = 0;        // APs the radio reported in the last scan (before filtering)
 static bool s_radioOn = false;
+static bool s_runWithFix = false;  // the running scan was started with a GNSS fix (learning)
+static double s_runLat = 0, s_runLon = 0;
+static bool s_withFix = false;     // ... same for the last completed scan
+static double s_lat = 0, s_lon = 0;
+static uint32_t s_lastLearnMs = 0;
 
 struct Lock {
   Lock() { xSemaphoreTake(s_mtx, portMAX_DELAY); }
@@ -39,8 +44,11 @@ static void radioOff() {
   s_startedMs = 0;
 }
 
-static bool start() {
+static bool start(bool withFix = false, double lat = 0, double lon = 0) {
   if (s_startedMs) return false;  // already scanning
+  s_runWithFix = withFix;
+  s_runLat = lat;
+  s_runLon = lon;
   if (!s_radioOn) {
     WiFi.persistent(false);         // never write Wi-Fi settings to flash
     WiFi.setAutoReconnect(false);   // scan only: the tracker never joins a network
@@ -82,12 +90,16 @@ static void collect(int16_t n) {
     s_count = count;
     s_seen = n > 0 ? n : 0;
     s_scanMs = millis() | 1;
+    s_withFix = s_runWithFix;
+    s_lat = s_runLat;
+    s_lon = s_runLon;
   }
   CNT_INC(wifi_scans);
-  LOGI(TAG, "scan done: %d seen, %u usable", (int)n, count);  // counts only: BSSIDs are location data
+  LOGI(TAG, "scan done%s: %d seen, %u usable", s_runWithFix ? " (learning)" : "", (int)n,
+       count);  // counts only: BSSIDs are location data
 }
 
-void step(uint32_t noFixSec) {
+void step(bool fix, uint32_t noFixSec, double lat, double lon, float speedKmh) {
   if (s_startedMs) {  // a scan is running: collect or abort
     int16_t r = WiFi.scanComplete();
     if (r >= 0 || r == WIFI_SCAN_FAILED) {
@@ -102,18 +114,27 @@ void step(uint32_t noFixSec) {
     return;
   }
   const Config& c = cfg();
-  if (!c.wifi_after_s || !noFixSec || noFixSec < (uint32_t)c.wifi_after_s) return;  // off / GNSS fix
-  if (s_scanMs && millis() - s_scanMs < (uint32_t)c.wifi_scan_s * 1000UL) return;
+  const uint32_t now = millis();
+  if (fix) {  // learning scan: slow / parked with a fix, every wifi_learn_s
+    if (!c.wifi_learn_s || speedKmh >= LEARN_MAX_KMH) return;
+    if (s_lastLearnMs && now - s_lastLearnMs < (uint32_t)c.wifi_learn_s * 1000UL) return;
+    if (start(true, lat, lon)) s_lastLearnMs = now;
+    return;
+  }
+  if (!c.wifi_after_s || noFixSec < (uint32_t)c.wifi_after_s) return;
+  // a learning scan does not count: the car may have driven into the basement since
+  if (s_scanMs && !s_withFix && now - s_scanMs < (uint32_t)c.wifi_scan_s * 1000UL) return;
   start();
 }
 
 bool scanNow() { return start(); }
 
-void addToLoc(JsonObject loc) {
+void addToLoc(JsonObject loc, bool fix, double lat, double lon) {
   Lock l;
-  if (s_count < MIN_APS || !s_scanMs) return;
+  if (!s_scanMs) return;
   uint32_t age = (millis() - s_scanMs) / 1000;
-  if (age > MAX_AGE_S) return;
+  ScanMeta m{s_count, age, s_withFix, s_lat, s_lon};
+  if (!includeInLoc(m, fix, lat, lon)) return;
   JsonArray a = loc["wifi"].to<JsonArray>();
   char mac[18];
   for (uint8_t i = 0; i < s_count; i++) {
@@ -145,11 +166,12 @@ void print(Print& out) {
     if (have) ageS = (millis() - s_scanMs) / 1000;
     memcpy(aps, s_aps, sizeof(Ap) * n);
   }
-  out.printf("Wi-Fi scan: %s, enabled after %ld s without fix, every %ld s\n", running ? "running" : "idle",
-             (long)cfg().wifi_after_s, (long)cfg().wifi_scan_s);
+  out.printf("Wi-Fi scan: %s, after %ld s without fix every %ld s; learning every %ld s with fix\n",
+             running ? "running" : "idle", (long)cfg().wifi_after_s, (long)cfg().wifi_scan_s,
+             (long)cfg().wifi_learn_s);
   if (!have) { out.println("  no scan yet"); return; }
-  out.printf("  last scan %lu s ago: %lu seen, %u usable (strongest kept)\n", (unsigned long)ageS,
-             (unsigned long)seen, n);
+  out.printf("  last scan %lu s ago%s: %lu seen, %u usable (strongest kept)\n", (unsigned long)ageS,
+             s_withFix ? " (learning, with fix)" : "", (unsigned long)seen, n);
   if (privacy::redactOutput()) return;  // plaintext remote command on a paired tracker
   char mac[18];
   for (uint8_t i = 0; i < n; i++) {

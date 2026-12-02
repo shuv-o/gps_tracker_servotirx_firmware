@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Host test of the Wi-Fi location filter/ranking (src/services/wifiloc_core.cpp,
 # docs/MQTT_PROTOCOL.md `loc`): hotspot / multicast / _nomap APs dropped, strongest-first
-# list capped at MAX_APS, duplicate BSSIDs keep the stronger reading, MAC formatting.
+# list capped at MAX_APS, duplicate BSSIDs keep the stronger reading, MAC formatting,
+# includeInLoc() rules for basement hints vs learning samples.
 #
 #   test/wifiloc_host/run.sh
 #
