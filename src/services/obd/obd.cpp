@@ -415,6 +415,14 @@ static bool probe(uint16_t kbps, bool ext) {
 static bool detect(bool quick) {
   s_detectAttempts++;
   const Config& c = cfg();
+  // Hardware pre-check: if the controller cannot even enter configuration (TCAN4550
+  // answers on SPI but never reaches INIT - typically no 12 V supply from the vehicle,
+  // e.g. on a bench), sweeping every bitrate/ID mode only repeats the same failure and
+  // floods the log (2 lines per attempt). Fail once and let the caller retry later.
+  if (!s_can.configure(c.obd_bitrate ? c.obd_bitrate : 500, true, true, false)) {
+    strlcpy(s_lastErr, "CAN not ready (no 12 V from vehicle?)", sizeof s_lastErr);
+    return false;
+  }
   uint16_t rates[2] = {500, 250};
   int nRates = 2;
   if (c.obd_bitrate) { rates[0] = c.obd_bitrate; nRates = 1; }
@@ -663,7 +671,9 @@ static void task(void*) {
         break;
 
       case State::NoChip:
-        if (!due(nextChipTry)) break;
+        // Must sleep: this task runs at priority 6 on core 1. Spinning here (chip absent
+        // or unpowered) starved the "app" task and tripped the task watchdog every ~60 s.
+        if (!due(nextChipTry)) { vTaskDelay(pdMS_TO_TICKS(200)); break; }
         nextChipTry = after(30000);
         sup::setNote(s_hb, "chip init");
         if (s_can.begin()) setState(State::Detect);
@@ -726,6 +736,9 @@ static void task(void*) {
         vTaskDelay(pdMS_TO_TICKS(20));
         break;
     }
+    // Safety net: never let a state that forgot to sleep starve lower-priority tasks on
+    // this core (app task, supervisor) - always give up the CPU at least one tick.
+    vTaskDelay(1);
   }
 }
 
