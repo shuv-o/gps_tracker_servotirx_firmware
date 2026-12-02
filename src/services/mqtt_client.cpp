@@ -162,6 +162,15 @@ static bool connectNow(AtChannel& at) {
     onConnectFail("CMQTTACCQ");
     return false;
   }
+  // MQTT protocol version: the A76XX default is MQTT 3.1 (protocol name "MQIsdp", level 3)
+  // per the A76XX AT Command Manual (AT+CMQTTCFG "version": 3 = MQTT 3.1, the default;
+  // 4 = MQTT 3.1.1). Our broker - like most current brokers - speaks 3.1.1 and drops a
+  // 3.1 CONNECT, which the modem reports as "+CMQTTCONNECT: 0,15" (require connection
+  // fail) right after a successful TLS handshake. Must be set after CMQTTACCQ.
+  if (at.cmd(3000, nullptr, "AT+CMQTTCFG=\"version\",0,4") != At::OK) {
+    onConnectFail("CMQTTCFG version");
+    return false;
+  }
   // bind client 0 to SSL context 0 (after ACCQ, as documented)
   if (c.mqtt_tls && at.cmd(3000, nullptr, "AT+CMQTTSSLCFG=0,0") != At::OK) {
     onConnectFail("CMQTTSSLCFG");
