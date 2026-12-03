@@ -182,12 +182,19 @@ static void cRat(int argc, char** argv, Print& out) {
 }
 
 static void cGps(int argc, char** argv, Print& out) {
-  if (argc < 2) { gnss::print(out); out.println("gps cold|warm|hot|power|agnss|lbs|wifi"); return; }
+  if (argc < 2) { gnss::print(out); out.println("gps cold|warm|hot|power|agnss|lbs|wifi|net"); return; }
   String how = argv[1];
   if (how == "wifi") {  // diagnosis: passive Wi-Fi scan now; `gps` shows the result ~3 s later
     auto ok = std::make_shared<bool>(false);
     cell::exec([ok](AtChannel&) { *ok = wifiloc::scanNow(); }, 5000);
     out.println(*ok ? "wifi scan started - run `gps` in a few seconds" : "wifi scan busy or radio failed");
+    return;
+  }
+  if (how == "net") {  // diagnosis: ask geo_url now (cell + last Wi-Fi scan); outcome only, never the position
+    auto code = std::make_shared<int>(-1);
+    cell::exec([code](AtChannel& at) { *code = gnss::requestNet(at); }, 170000);
+    out.printf("gps net -> %s\n", *code == 0 ? "ok - position updated" : *code == 1 ? "not found (no data for this place)"
+                                                                     : "failed (off, no hints or no answer - see `gps`)");
     return;
   }
   if (how == "lbs") {  // diagnosis: cell-tower location now; prints the result code only
@@ -256,7 +263,7 @@ static const Command COMMANDS[] = {
   {"net",      "cellular network details",                        cNet},
   {"mqtt",     "broker connection [reconnect]",                   cMqtt},
   {"gnss",     "location / fix details",                          cGnss},
-  {"gps",      "cold|warm|hot|power|agnss|lbs|wifi",              cGps},
+  {"gps",      "cold|warm|hot|power|agnss|lbs|wifi|net",          cGps},
   {"obd",      "vehicle bus state",                               cObd},
   {"pids",     "live OBD-II values",                              cPids},
   {"dtc",      "fault codes [read | clear confirm]",              cDtc},

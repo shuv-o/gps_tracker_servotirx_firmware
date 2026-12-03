@@ -31,6 +31,10 @@ bool scanNow();
 // Add "wifi" + "wifi_age" to a loc message when includeInLoc() allows it (fix = the loc is a
 // live GNSS fix at lat/lon).
 void addToLoc(JsonObject loc, bool fix, double lat, double lon);
+// The last scan's APs (strongest first) if it may describe the place WITHOUT a fix now -
+// same rule as a no-fix loc (includeInLoc). Returns the count (0 = none usable). For
+// services/netloc (tracker-side geolocation).
+uint8_t noFixAps(Ap* out, uint8_t cap);
 // Ops summary (no BSSIDs): number of APs in the last scan, scan age, scans/failures.
 void toJson(JsonObject o);
 void print(Print& out);

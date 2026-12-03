@@ -25,6 +25,8 @@ src/
     cellular.*          network state machine, recovery, 4G→2G failover, delivery
     mqtt_client.*       A7672 native MQTT
     gnss.*              location + fallback chain
+    wifiloc*.*          passive ESP32-S3 Wi-Fi scan (no-fix hints + learning samples)
+    netloc*.*           no fix: tracker asks geo_url (BeaconDB) for a position, src "net"
     ota.*               firmware download + install
     offline_store.*     flash queue while offline
     reporter.*          what to send and when (+ JSON builders)

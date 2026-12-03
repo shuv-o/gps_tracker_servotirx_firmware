@@ -43,7 +43,8 @@ class AtChannel {
   // Send command, wait for OK *and* a line starting with urcPrefix (copied to urcOut).
   At cmdUrc(uint32_t timeoutMs, const char* urcPrefix, char* urcOut, size_t urcLen, AtResp* resp,
             const char* fmt, ...) __attribute__((format(printf, 7, 8)));
-  // Send command, wait for '>' prompt, write data, wait for final result.
+  // Send command, wait for the "> " prompt (or the "DOWNLOAD" line of AT+HTTPDATA), write
+  // data, wait for the final result.
   At cmdData(uint32_t timeoutMs, const void* data, size_t len, AtResp* resp, const char* fmt, ...)
       __attribute__((format(printf, 6, 7)));
   // Command that returns "<hdrPrefix> <n>" followed by n raw bytes (e.g. AT+HTTPREAD).

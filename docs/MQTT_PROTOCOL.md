@@ -68,8 +68,9 @@ plaintext format documented below.
 | src | meaning |
 |---|---|
 | `gnss` | live satellite fix |
+| `net` | position from the serving cell + Wi-Fi scan, asked **by the tracker** from a geolocation service (default BeaconDB, see below); `acc` = accuracy radius in metres |
 | `lbs` | modem cell-tower location (if the modem firmware supports `AT+CLBS`) |
-| `last` | last known position (stale – check `fix_ts` / `age`) |
+| `last` | last known position (stale – check `fix_ts` / `age`): the last GNSS point, or a `net` position whose place has changed since |
 | `none` | nothing yet – use `cell` / `wifi` with a geolocation database (see below) |
 
 `cell` (serving cell) is always included. Wi-Fi access points seen by the ESP32-S3's own
@@ -106,7 +107,28 @@ opt-out) and locally administered BSSIDs (phone hotspots – they move with thei
 are dropped. BSSIDs are location data: like `cell` they exist only inside the sealed
 envelope and are never logged (the console prints the count only once paired).
 
-Turning `cell` / `wifi` into coordinates happens **in the browser** after decryption
+**Network position by the tracker (`src` = `net`)** – firmware `services/netloc`
+(schedule and parsing in `netloc_core.cpp`, host test `test/netloc_host`). Browsers cannot
+ask BeaconDB (no CORS) and the Servotrix server must never see the hints, so the tracker
+asks itself, over the modem's HTTPS, and seals only the result:
+
+| | rule |
+|---|---|
+| when | after `geo_after_s` (60, 0 = off) without a fix – the Wi-Fi scan (30 s) has run by then |
+| request | `POST geo_url` (default `https://api.beacondb.net/v1/geolocate`, MLS/Ichnaea geolocate API; `""` = off): `considerIp:false`, `fallbacks:{ipf:false,lacf:true}`, the serving cell (`cellTowers`) and the no-fix Wi-Fi scan if ≥ 2 APs (`wifiAccessPoints`). `User-Agent: Servotrix-Tracker/<fw>`, no IMEI or other identifier |
+| answer | `200 {"location":{"lat","lng"},"accuracy"}` → `src:"net"`, `lat`/`lon`/`acc` (≥ 10 m; > 50 km rejected). `404` = not found |
+| one request per place | same serving cell and ≥ half of the APs in common = same place: the answer stands, no new request (a parked car costs one). Returning to an answered place reuses its answer. A new place is asked at most every `geo_every_s` (300 s); not found: same place again after 1 h; failures (no data, TLS, 5xx, garbage) back off `geo_every_s`·2ⁿ up to 1 h |
+| best position | the answer does not replace the last GNSS point when its accuracy circle contains that point (the car has most likely not moved: the point is more precise – stays `last`); LBS never replaces a `net` position |
+| place changed, no answer | the `net` position becomes `last` with `"last_src":"net"` (coordinates kept, `age` grows) – the browser then resolves the hints itself, and never learns Wi-Fi from such a point |
+
+The service sees the cell id, the BSSIDs and the modem's IP address (like the operator's
+LBS server for `AT+CLBS`), not who or which tracker asks. Coordinates and hints are never
+logged; the plaintext `health` only carries `gnss.geo` (enabled), `geo_res`
+(`ok`/`not_found`/`failed`), `geo_http`, `geo_age`, and the counters `geo_ok`,
+`geo_notfound`, `geo_fail`. Console: `gps net` (query now, prints the outcome only).
+
+`cell` / `wifi` are still sent (sealed) with every no-fix `loc`: when the tracker has no
+`net` answer, turning them into coordinates happens **in the browser** after decryption
 (web portal `docs/SYSTEM_DESIGN.md` §10.1): learned Wi-Fi map first, then the optional
 third-party provider, then the self-hosted OpenCellID cell database; the Servotrix server
 never sees them. The SIMCom modem's
@@ -137,7 +159,8 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
  "net":{"ph":"online","rat":"LTE","csq":31,"rsrp":-79,"rsrq":-11,"op":"Robi","band":"EUTRAN-BAND3",
         "fb2g":false,"rl":0,"vbat":"4.21","mtemp":31},
  "mqtt":{"conn":true,"broker":0,"up_s":3600,"fails":0},
- "gnss":{"on":true,"src":"gnss","sat":11,"hdop":"0.9","nofix_s":0,"ttff_s":34,"agnss":false,"lbs":true},
+ "gnss":{"on":true,"src":"gnss","sat":11,"hdop":"0.9","nofix_s":0,"ttff_s":34,"agnss":false,"lbs":true,
+         "wifi_n":0,"geo":true},
  "obd":{"st":"running","kbps":500,"detect":1,"busoff":0,"tec":0,"rec":0},
  "cnt":{"mqtt_connects":2,"mqtt_pub_ok":812,"rat_fallbacks":1,"gnss_fixes":3}}
 ```

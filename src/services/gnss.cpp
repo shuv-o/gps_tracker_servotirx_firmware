@@ -9,6 +9,7 @@
 #include "core/log.h"
 #include "core/privacy.h"
 #include "core/msgbus.h"
+#include "services/netloc.h"
 #include "services/wifiloc.h"
 
 namespace gnss {
@@ -25,6 +26,7 @@ static uint8_t s_errStreak = 0;
 static uint32_t s_nextPollMs = 0;
 static uint32_t s_lastAgnssMs = 0, s_lastLbsMs = 0, s_lastColdMs = 0;
 static bool s_lbsUnsupported = false;
+static bool s_lastFromNet = false;    // src Last holds a dropped network position, not a GNSS point
 static double s_prevLat = 0, s_prevLon = 0;
 static bool s_havePrev = false;
 static double s_odoSaved = 0;
@@ -40,6 +42,7 @@ const char* srcName(LocSrc s) {
     case LocSrc::Gnss: return "gnss";
     case LocSrc::Lbs:  return "lbs";
     case LocSrc::Last: return "last";
+    case LocSrc::Net:  return "net";
     default:           return "none";
   }
 }
@@ -228,7 +231,7 @@ int requestLbs(AtChannel& at) {
     CNT_INC(lbs_ok);
     Lock l;
     uint32_t gnssAgeS = s_lastFixMs ? (millis() - s_lastFixMs) / 1000 : UINT32_MAX;
-    bool keepGnss = s_loc.valid && (s_loc.src == LocSrc::Gnss ||
+    bool keepGnss = s_loc.valid && (s_loc.src == LocSrc::Gnss || s_loc.src == LocSrc::Net ||
                                     (s_loc.src == LocSrc::Last && gnssAgeS < LBS_KEEP_GNSS_S));
     if (!keepGnss) {
       s_loc.valid = true;
@@ -240,8 +243,8 @@ int requestLbs(AtChannel& at) {
       s_loc.fixEpoch = clockx::now();
       s_locMs = millis();
     }
-    if (privacy::active()) LOGI(TAG, "cell location %s +-%dm%s", privacy::REDACTED, acc, keepGnss ? " (recent GNSS kept)" : "");
-    else LOGI(TAG, "cell location %.5f,%.5f +-%dm%s", lat, lon, acc, keepGnss ? " (recent GNSS kept)" : "");
+    if (privacy::active()) LOGI(TAG, "cell location %s +-%dm%s", privacy::REDACTED, acc, keepGnss ? " (better position kept)" : "");
+    else LOGI(TAG, "cell location %.5f,%.5f +-%dm%s", lat, lon, acc, keepGnss ? " (better position kept)" : "");
     return 0;
   }
   CNT_INC(lbs_fail);
@@ -255,6 +258,46 @@ int requestLbs(AtChannel& at) {
 }
 
 static bool tryLbs(AtChannel& at) { return requestLbs(at) == 0; }
+
+// Network position (services/netloc.h). Best-position rule, as in the browser
+// (lib/fleet/position.ts): when the estimate's accuracy circle contains the last GNSS point,
+// the car has most likely not moved since it lost the sky - that point is far more precise,
+// keep it ("last"). Otherwise the estimate replaces it ("net", with "acc").
+// Caller holds no lock.
+static void applyNet(const netloc::Result& r) {
+  Lock l;
+  if (s_loc.valid && s_loc.src == LocSrc::Gnss) return;
+  if (s_loc.valid && s_loc.src == LocSrc::Net && s_loc.lat == r.lat && s_loc.lon == r.lon) return;  // unchanged
+  bool lastInside = s_loc.valid && s_loc.src == LocSrc::Last && !s_lastFromNet &&
+                    haversineKm(s_loc.lat, s_loc.lon, r.lat, r.lon) * 1000.0 <= r.acc;
+  if (lastInside) return;
+  s_loc.valid = true;
+  s_loc.src = LocSrc::Net;
+  s_loc.lat = r.lat;
+  s_loc.lon = r.lon;
+  s_loc.accuracyM = r.acc;
+  s_loc.speedKmh = 0;
+  s_loc.moving = false;
+  s_loc.fixEpoch = clockx::now();
+  s_locMs = millis();
+}
+
+// The place changed and no answer for the new one (yet): the network position no longer
+// describes where the car is. Keep the coordinates as "last" (the browser then resolves
+// the loc's own hints - lib/fleet/position.ts isStaleLast).
+static void dropNet() {
+  Lock l;
+  if (s_loc.src != LocSrc::Net) return;
+  s_loc.src = LocSrc::Last;
+  s_lastFromNet = true;
+}
+
+int requestNet(AtChannel& at) {
+  netloc::Result r{};
+  netloc::Outcome o = netloc::queryNow(at, r);
+  if (o == netloc::Outcome::Answered) { applyNet(r); return 0; }
+  return o == netloc::Outcome::NotFound ? 1 : -1;
+}
 
 void step(AtChannel& at, bool netOnline) {
   if (!due(s_nextPollMs)) return;
@@ -298,6 +341,7 @@ void step(AtChannel& at, bool netOnline) {
     s_havePrev = true;
     s_loc.valid = true;
     s_loc.src = LocSrc::Gnss;
+    s_lastFromNet = false;
     s_loc.lat = f.lat;
     s_loc.lon = f.lon;
     s_loc.alt = f.alt;
@@ -334,6 +378,10 @@ void step(AtChannel& at, bool netOnline) {
     if (netOnline && c.agnss_after_s && noFix >= (uint32_t)c.agnss_after_s &&
         (!s_lastAgnssMs || now - s_lastAgnssMs > 2 * 3600000UL))
       requestAgnss(at);
+    // position from cell + Wi-Fi, asked by the tracker itself (needs the Wi-Fi scan: after it)
+    netloc::Result nr{};
+    if (netloc::step(at, netOnline, noFix, nr)) applyNet(nr);
+    else dropNet();
     if (netOnline && c.lbs_after_s && noFix >= (uint32_t)c.lbs_after_s &&
         (!s_lastLbsMs || now - s_lastLbsMs > 300000UL))  // every 5 min while there is no fix
       tryLbs(at);
@@ -366,6 +414,7 @@ void snapshot(LocInfo& out) {
   out.ageMs = now - s_locMs;
   out.noFixSec = s_hadFix ? 0 : (now - (s_lastFixMs ? s_lastFixMs : s_engineStartMs)) / 1000;
   out.engineOn = s_engineOn;
+  out.lastFromNet = s_loc.src == LocSrc::Last && s_lastFromNet;
 }
 
 void toJson(JsonObject o) {
@@ -380,6 +429,7 @@ void toJson(JsonObject o) {
   o["agnss"] = l.assisted;
   o["lbs"] = !s_lbsUnsupported;
   wifiloc::toJson(o);  // AP count and scan age only - BSSIDs go into the sealed loc
+  netloc::toJson(o);   // enabled, last outcome / HTTP status / age - never the position
   o["ant"] = s_antBias ? "active" : "passive";
 }
 
@@ -400,6 +450,7 @@ void print(Print& out) {
   out.printf("  antenna %s (VAUX bias %s)\n", cfg().gnss_ant_active ? "active" : "passive", s_antBias ? "ON" : "off");
   if (l.valid && !red) out.printf("  https://maps.google.com/?q=%.6f,%.6f\n", l.lat, l.lon);
   wifiloc::print(out);
+  netloc::print(out);
 }
 
 }  // namespace gnss

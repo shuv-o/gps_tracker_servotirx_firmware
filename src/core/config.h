@@ -48,6 +48,9 @@ struct Config {
   int32_t wifi_after_s;      // no fix for N s -> passive Wi-Fi scan for location (0 off)
   int32_t wifi_scan_s;       // repeat the Wi-Fi scan every N s while there is no fix
   int32_t wifi_learn_s;      // with a fix (< 20 km/h): learning scan every N s (0 off)
+  char    geo_url[96];       // tracker-side geolocation (MLS geolocate API), "" = off
+  int32_t geo_after_s;       // no fix for N s -> ask geo_url for a position (0 off)
+  int32_t geo_every_s;       // a new place is asked at most every N s
   char    agnss_cmd[24];     // modem AGNSS command (firmware dependent)
   int32_t gnss_ant_active;   // 0 passive antenna (no DC) | 1 active antenna (VAUX bias on)
   int32_t gnss_ant_mv;       // active antenna supply voltage (mV)

@@ -71,6 +71,8 @@ static bool sendLoc() {
       d["sat"] = l.sats;
     }
     if (l.accuracyM > 0) d["acc"] = (int)l.accuracyM;
+    // a stale network position, not a GNSS point: must never teach the browser's Wi-Fi map
+    if (l.lastFromNet) d["last_src"] = "net";
   }
   bool obdOk;
   float v = obd::speedKmh(&obdOk);

@@ -4,6 +4,8 @@
 // Fallback chain, best available source is reported in "src":
 //   gnss  : live fix with acceptable HDOP
 //   agnss : no fix for agnss_after_s -> assistance data downloaded, still "gnss" when it fixes
+//   net   : no fix for geo_after_s  -> position from cell + Wi-Fi, asked by the tracker
+//           itself over HTTPS (services/netloc.h, default BeaconDB; ~20 m - few km, "acc")
 //   lbs   : no fix for lbs_after_s  -> modem cell-tower location (if firmware supports it)
 //   last  : last known good position from flash, flagged stale
 // Every location message also carries the serving cell (MCC/MNC/TAC/CID) so the
@@ -15,7 +17,7 @@
 #include <ArduinoJson.h>
 #include "drivers/at_channel.h"
 
-enum class LocSrc : uint8_t { None, Gnss, Lbs, Last };
+enum class LocSrc : uint8_t { None, Gnss, Lbs, Last, Net };
 
 struct LocInfo {
   bool     valid;
@@ -31,6 +33,7 @@ struct LocInfo {
   double   odometerKm;        // GNSS-integrated distance
   bool     engineOn;
   bool     assisted;          // AGNSS data was injected
+  bool     lastFromNet;       // src Last holds a network position whose place changed (not GNSS)
 };
 
 namespace gnss {
@@ -46,6 +49,9 @@ bool requestAgnss(AtChannel& at);
 // Cell-tower location now (SIMCom LBS, AT+CLBS=1). Returns the LBS result code
 // (0 = success, see A76XX LBS Application Note §2.2.1), -1 = no answer / unsupported.
 int requestLbs(AtChannel& at);
+// Network position now (console `gps net`): asks geo_url regardless of the schedule.
+// Returns 0 = position updated, 1 = not found, -1 = failed / off / no hints.
+int requestNet(AtChannel& at);
 void toJson(JsonObject o);
 void print(Print& out);
 }  // namespace gnss

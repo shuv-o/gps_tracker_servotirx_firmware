@@ -277,6 +277,7 @@ At AtChannel::cmdData(uint32_t timeoutMs, const void* data, size_t len, AtResp* 
     uint32_t el = millis() - t0;
     ReadKind k = el >= 5000 ? NONE : readLine(5000 - el, true);  // prompt must come within 5 s
     if (k == PROMPT) break;
+    if (k == LINE && !strcmp(_line, "DOWNLOAD")) break;  // AT+HTTPDATA prompts with a line, not "> "
     if (k == NONE) {
       _port->write((uint8_t)0x1B);  // cancel: modem may enter data mode late and eat our next command
       strlcpy(_err, "no prompt", sizeof _err);

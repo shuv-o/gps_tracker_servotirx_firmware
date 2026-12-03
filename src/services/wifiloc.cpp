@@ -147,6 +147,16 @@ void addToLoc(JsonObject loc, bool fix, double lat, double lon) {
   loc["wifi_age"] = age;
 }
 
+uint8_t noFixAps(Ap* out, uint8_t cap) {
+  Lock l;
+  if (!s_scanMs) return 0;
+  ScanMeta m{s_count, (millis() - s_scanMs) / 1000, s_withFix, s_lat, s_lon};
+  if (!includeInLoc(m, false, 0, 0)) return 0;
+  uint8_t n = s_count < cap ? s_count : cap;
+  memcpy(out, s_aps, sizeof(Ap) * n);
+  return n;
+}
+
 void toJson(JsonObject o) {
   Lock l;
   o["wifi_n"] = s_count;

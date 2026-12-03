@@ -10,3 +10,4 @@ test/alerts_host/build/
 test/diag_host/build/
 test/immob_host/build/
 test/wifiloc_host/build/
+test/netloc_host/build/
