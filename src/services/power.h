@@ -10,6 +10,8 @@
 // Policy, evaluated once a second from loop() (supervisor context):
 //   eco (80 MHz) when cfg().pwr_eco = 1 and OBD reports the ignition off for >= 2 min,
 //   GNSS sees no movement and no OTA is running; otherwise full speed (240 MHz) at once.
+// Modem sleep (cellular.cpp, cfg modem_sleep): parked + idle -> DTR released, the A7672
+// sleeps between network events; GNSS polling slows to gnss_park_s.
 // Other parked savings live with their owners: OBD probe backoff (obd.cpp, obd_off_*),
 // Wi-Fi rescan backoff (wifiloc.cpp), parked report interval (rpt_park_s).
 #include <Arduino.h>
@@ -17,5 +19,8 @@
 namespace power {
 void tick();
 bool eco();
+// Vehicle parked (ignition off >= 2 min, no GNSS movement) - read by cellular (modem
+// sleep, slower signal checks) and gnss (slower polling). Thread safe.
+bool parked();
 void print(Print& out);
 }  // namespace power

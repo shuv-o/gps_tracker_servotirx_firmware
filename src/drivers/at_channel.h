@@ -10,6 +10,10 @@
 //  - '>' prompt commands with binary payload (CMQTTTOPIC/PAYLOAD ...)
 //  - unsolicited result codes are routed to a handler even mid-command
 //  - incoming MQTT messages (+CMQTTRX...) are read by exact length
+//  - modem sleep (AT+CSCLK=1): with a DTR control installed, every command first wakes
+//    the modem (DTR low + "AT" until OK) if the owner had released it to sleep
+//    (cellular.cpp decides when: parked and idle). URCs still arrive while it sleeps -
+//    the modem wakes itself to send them (A76XX sleep mode application note).
 #include <Arduino.h>
 
 enum class At : uint8_t { OK, ERROR, TIMEOUT };
@@ -60,10 +64,26 @@ class AtChannel {
   // Quick "AT" check.
   bool ping(uint32_t timeoutMs = 600);
   // Raw passthrough for the debug console (bypasses parsing).
-  void writeRaw(const char* s) { _port->print(s); }
+  void writeRaw(const char* s) { ensureAwake(); _port->print(s); }
+
+  // ---- modem sleep (DTR). dtr(true) = modem awake.
+  void setDtrControl(void (*dtr)(bool awake)) { _dtr = dtr; }
+  // Release DTR: the modem may sleep whenever it is idle. Next command wakes it.
+  void releaseToSleep();
+  // Hold the modem awake (DTR low) without sending anything.
+  void holdAwake();
+  bool released() const { return _released; }
+  // Wake + verify with "AT". false = modem did not answer within ~1.2 s.
+  bool ensureAwake();
+  // Diagnosis: release DTR, wait, send "AT" WITHOUT waking. true = no answer = the modem
+  // really sleeps. Leaves the modem awake again.
+  bool probeSleeps(uint32_t settleMs);
+  uint32_t wakeCount() const { return _wakes; }
+  uint32_t wakeFailCount() const { return _wakeFails; }
 
   const char* lastError() const { return _err; }
   uint32_t lastRxMs() const { return _lastRx; }
+  uint32_t lastTxMs() const { return _lastTx; }
 
  private:
   enum ReadKind : uint8_t { NONE, LINE, PROMPT };
@@ -83,4 +103,10 @@ class AtChannel {
   char _cmdPrefix[24];  // e.g. "+CPIN" for AT+CPIN?
   char _err[64];
   uint32_t _lastRx = 0;
+  uint32_t _lastTx = 0;
+  void (*_dtr)(bool) = nullptr;
+  bool _released = false;
+  bool _waking = false;
+  uint32_t _wakes = 0, _wakeFails = 0;
+  bool rawOk(uint32_t timeoutMs);
 };

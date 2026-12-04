@@ -192,7 +192,71 @@ void AtChannel::poll() {
   }
 }
 
+// "AT\r" written directly; true when OK arrives within timeoutMs. URC lines that arrive
+// meanwhile are dispatched normally (the modem may just have woken up to send one).
+bool AtChannel::rawOk(uint32_t timeoutMs) {
+  _cmdPrefix[0] = 0;
+  _port->print("AT\r");
+  _lastTx = millis();
+  uint32_t t0 = millis();
+  while (millis() - t0 < timeoutMs) {
+    if (readLine(timeoutMs - (millis() - t0), false) != LINE) break;
+    if (!strcmp(_line, "OK")) return true;
+    if (!strcmp(_line, "AT") || !strcmp(_line, "ERROR")) continue;
+    dispatchUrc(_line);
+  }
+  return false;
+}
+
+bool AtChannel::ensureAwake() {
+  if (!_released || _waking || !_dtr) return true;
+  _waking = true;
+  _dtr(true);
+  _released = false;
+  _wakes++;
+  // A76XX: UART usable a few ms after DTR low; retry "AT" to be sure (garbage from the
+  // first byte while the UART wakes is possible).
+  vTaskDelay(pdMS_TO_TICKS(30));
+  bool ok = false;
+  for (int i = 0; i < 6 && !ok; i++) ok = rawOk(200);
+  if (!ok) {
+    _wakeFails++;
+    LOGW(TAG, "modem did not answer after wake (DTR)");
+  }
+  _waking = false;
+  return ok;
+}
+
+void AtChannel::releaseToSleep() {
+  if (_released || !_dtr) return;
+  _dtr(false);
+  _released = true;
+}
+
+void AtChannel::holdAwake() {
+  if (!_released || !_dtr) return;
+  _dtr(true);
+  _released = false;
+}
+
+bool AtChannel::probeSleeps(uint32_t settleMs) {
+  if (!_dtr) return false;
+  poll();
+  _dtr(false);
+  _released = true;
+  uint32_t t0 = millis();
+  while (millis() - t0 < settleMs) {
+    poll();
+    sup::feed();
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+  bool answered = rawOk(800);  // DTR still released: a sleeping modem cannot answer
+  ensureAwake();
+  return !answered;
+}
+
 void AtChannel::sendCmd(const char* fmt, va_list ap) {
+  ensureAwake();  // modem may have been released to sleep (cellular.cpp)
   poll();  // deliver pending URCs first
   char buf[512];
   vsnprintf(buf, sizeof buf, fmt, ap);
@@ -209,6 +273,7 @@ void AtChannel::sendCmd(const char* fmt, va_list ap) {
   LOGV(TAG, ">> %s", buf);
   _port->print(buf);
   _port->print('\r');
+  _lastTx = millis();
 }
 
 At AtChannel::collect(uint32_t timeoutMs, AtResp* resp, const char* urcPrefix, char* urcOut, size_t urcLen) {

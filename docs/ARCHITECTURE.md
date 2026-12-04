@@ -166,8 +166,16 @@ parked control units must not be woken:
   ignition, GNSS sees movement or an OTA starts (`services/power.*`, `status` shows it).
 - **Wi-Fi**: no-fix rescans in a parked car back off from `wifi_scan_s` doubling to 30 min.
 - **Reports**: `rpt_park_s` (5 min) while parked; network geolocation asks once per place.
-- Modem sleep (AT+CSCLK / DTR) is not enabled: it needs a hardware test of URC wake-up
-  on the A7672SA first (missed commands would be worse than the saving).
+- **Modem sleep** (`modem_sleep` = 1, verified on the A7672SA over LTE 2026-12-04):
+  `AT+CSCLK=1`; while parked, MQTT connected, nothing queued and no OTA, the cellular
+  task releases DTR after 2 s without AT traffic and the modem sleeps. It wakes by
+  itself for network data and sends the URC (incoming command, MQTT lost) - commands
+  still arrive (bench: 0.9-1.4 s, occasionally ~8 s with the LTE paging cycle). Every AT
+  command wakes it first (`AtChannel::ensureAwake`: DTR low, "AT" until OK, ≤ 1.2 s);
+  MQTT keep-alive runs in the modem's own stack. While parked the signal check runs every
+  2 min (20 s when active) and GNSS is polled every `gnss_park_s` (30 s; towing is still
+  seen within that). `net` shows releases / wakes / wake failures; `net sleeptest` checks
+  that the modem really sleeps (DTR released → no answer to "AT").
 
 ## Vehicle identity
 `obd` reads mode 09 PID 02 on every ignition on. Accepted: a 17-character VIN, or a

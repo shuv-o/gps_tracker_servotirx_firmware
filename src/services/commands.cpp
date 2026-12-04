@@ -63,7 +63,10 @@ static void cStatus(int, char**, Print& out) {
              (unsigned long)offline::count(), (unsigned long)offline::bytes());
 }
 
-static void cNet(int, char**, Print& out) { cell::print(out); }
+static void cNet(int argc, char** argv, Print& out) {
+  if (argc > 1 && eq(argv[1], "sleeptest")) { cell::sleepTest(out); return; }
+  cell::print(out);
+}
 static void cMqtt(int argc, char** argv, Print& out) {
   if (argc > 1 && eq(argv[1], "reconnect")) { mqtt::reconnectNow(); out.println("reconnecting"); return; }
   mqtt::print(out);
@@ -286,7 +289,7 @@ static void cVer(int, char**, Print& out) {
 static const Command COMMANDS[] = {
   {"help",     "list commands",                                   cHelp},
   {"status",   "everything at a glance",                          cStatus},
-  {"net",      "cellular network details",                        cNet},
+  {"net",      "cellular details | net sleeptest",                  cNet},
   {"mqtt",     "broker connection [reconnect]",                   cMqtt},
   {"gnss",     "location / fix details",                          cGnss},
   {"gps",      "cold|warm|hot|power|agnss|lbs|wifi|net",          cGps},

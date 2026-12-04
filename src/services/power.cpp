@@ -13,19 +13,28 @@ static const uint32_t ECO_MHZ = 80, FULL_MHZ = 240;
 static uint32_t s_offSince = 0;
 static bool s_off = false;  // ignition-off timer running
 static bool s_eco = false;
+static volatile bool s_parked = false;
 
-static bool wantEco() {
-  if (!cfg().pwr_eco || ota::inProgress()) return false;
+// Parked = OBD reports the ignition off for >= 2 min and GNSS sees no movement. While
+// parked GNSS is polled slowly (gnss_park_s), so a GNSS speed up to 60 s old counts.
+static bool computeParked() {
   if (obd::state() != obd::State::IgnOff) { s_off = false; return false; }
   if (!s_off) { s_off = true; s_offSince = millis(); }
   if (millis() - s_offSince < PARKED_FOR_MS) return false;
   LocInfo l;
   gnss::snapshot(l);
-  return !(l.valid && l.src == LocSrc::Gnss && l.ageMs < 10000 && l.speedKmh > 5.0f);
+  return !(l.valid && l.src == LocSrc::Gnss && l.ageMs < 60000 && l.speedKmh > 5.0f);
 }
 
+bool parked() { return s_parked; }
+
 void tick() {
-  bool want = wantEco();
+  bool p = computeParked();
+  if (p != s_parked) {
+    s_parked = p;
+    LOGI(TAG, "%s", p ? "parked: slow polling, modem may sleep" : "active");
+  }
+  bool want = p && cfg().pwr_eco && !ota::inProgress();
   if (want == s_eco) return;
   if (setCpuFrequencyMhz(want ? ECO_MHZ : FULL_MHZ)) {
     s_eco = want;
@@ -36,8 +45,8 @@ void tick() {
 bool eco() { return s_eco; }
 
 void print(Print& out) {
-  out.printf("power: cpu %u MHz, eco %s (pwr_eco=%ld), obd %s\n", (unsigned)getCpuFrequencyMhz(), s_eco ? "on" : "off",
-             (long)cfg().pwr_eco, obd::stateName());
+  out.printf("power: %s, cpu %u MHz, eco %s (pwr_eco=%ld), obd %s\n", s_parked ? "PARKED" : "active",
+             (unsigned)getCpuFrequencyMhz(), s_eco ? "on" : "off", (long)cfg().pwr_eco, obd::stateName());
 }
 
 }  // namespace power

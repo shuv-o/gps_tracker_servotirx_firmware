@@ -63,4 +63,6 @@ void setRatMode(int mode);          // 0 auto, 1 LTE, 2 GSM (persists in config)
 bool online();
 void toJson(JsonObject o);
 void print(Print& out);
+// Diagnosis: does the modem really sleep with DTR released? (console: net sleeptest)
+void sleepTest(Print& out);
 }  // namespace cell

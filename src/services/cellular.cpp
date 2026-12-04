@@ -18,6 +18,7 @@
 #include "services/mqtt_client.h"
 #include "services/offline_store.h"
 #include "services/ota.h"
+#include "services/power.h"
 #include "services/reporter.h"
 
 namespace cell {
@@ -317,7 +318,9 @@ static void initModem() {
   s_at.cmd(1000, nullptr, "AT+CGEREP=2,0");
   s_at.cmd(1000, nullptr, "AT+CMGF=1");
   s_at.cmd(1000, nullptr, "AT+CNMI=2,1,0,0,0");
-  s_at.cmd(1000, nullptr, "AT+CSCLK=0");
+  // CSCLK=1: the modem sleeps only while DTR is released (sleepTick); DTR is held awake
+  // otherwise, so this alone changes nothing. modem_sleep=0 keeps the old behaviour.
+  s_at.cmd(1000, nullptr, "AT+CSCLK=%d", cfg().modem_sleep ? 1 : 0);
   s_at.cmd(1000, nullptr, "AT+COPS=3,0");
   readIdentity();
 }
@@ -578,7 +581,7 @@ static void phaseOnline() {
 
   if (due(s_nextRefresh)) {
     bool slow = due(s_nextSlow);
-    s_nextRefresh = after(20000);
+    s_nextRefresh = after(power::parked() ? 120000 : 20000);  // parked: let the modem sleep
     if (slow) s_nextSlow = after(120000);
     refreshSignal(slow);
     if (s_atFailStreak >= 3) { recover("AT timeouts while online"); return; }
@@ -692,6 +695,24 @@ static void onMqttConnected(AtChannel& at) {
   report::sendVehicleInfo();  // sealed e2e/info via the bus (withheld while unpaired)
 }
 
+// ------------------------------------------------------------------ modem sleep
+// Parked + idle -> release DTR: the A7672 (AT+CSCLK=1) sleeps between network events and
+// wakes by itself to send URCs (incoming MQTT, connection lost, SMS). Every AT command
+// wakes it first (AtChannel::ensureAwake). Never while driving, connecting, during OTA or
+// with undelivered messages; MQTT keep-alive is sent by the modem's own stack.
+static uint32_t s_sleepReleases = 0;
+
+static void sleepTick() {
+  bool allow = cfg().modem_sleep && s_phase == NetPhase::Online && mqtt::connected() && power::parked() &&
+               !ota::inProgress() && bus::pending() == 0;
+  if (!allow) { s_at.holdAwake(); return; }
+  uint32_t now = millis();
+  if (!s_at.released() && now - s_at.lastTxMs() > 2000 && now - s_at.lastRxMs() > 1000) {
+    s_at.releaseToSleep();
+    s_sleepReleases++;
+  }
+}
+
 // ------------------------------------------------------------------ task
 static void task(void*) {
   s_hb = sup::registerTask("cell", 90000);
@@ -699,6 +720,7 @@ static void task(void*) {
   s_at.begin(Serial1, PIN_MODEM_RX, PIN_MODEM_TX, 115200);  // modem default; applyBaud() switches
   s_at.setUrcHandler(onUrc);
   s_at.setMqttRxHandler(onMqttRx);
+  s_at.setDtrControl(modemhw::setAwake);
   mqtt::init();
   mqtt::setConnectedHook(onMqttConnected);
   setPhase(NetPhase::Off);
@@ -734,6 +756,7 @@ static void task(void*) {
     e2ee::tick();  // DEK lifetime (boot / 24 h), IMEI, kept-DEK cleanup
     deliver();
     if (s_phase >= NetPhase::Sim && !sup::safeMode()) gnss::step(s_at, on && mqtt::connected());
+    sleepTick();
     vTaskDelay(pdMS_TO_TICKS(on ? 50 : 20));
   }
 }
@@ -833,6 +856,22 @@ void print(Print& out) {
                n.blockedHttp);
   out.printf("  modem %s fw %s  IMEI %s  ICCID %s  VBAT %.2f V  %d C  RI pulses %lu\n", n.model, n.modemFw, n.imei,
              n.iccid, n.vbat, n.modemTemp, (unsigned long)modemhw::ringCount());
+  out.printf("  modem sleep %s (modem_sleep=%ld, %s)  releases %lu  wakes %lu  wake failures %lu\n",
+             s_at.released() ? "ALLOWED" : "held awake", (long)cfg().modem_sleep,
+             power::parked() ? "parked" : "not parked", (unsigned long)s_sleepReleases,
+             (unsigned long)s_at.wakeCount(), (unsigned long)s_at.wakeFailCount());
+}
+
+void sleepTest(Print& out) {
+  auto res = std::make_shared<int>(-1);
+  exec([res](AtChannel& at) {
+    at.cmd(1000, nullptr, "AT+CSCLK=1");
+    *res = at.probeSleeps(3000) ? 1 : 0;
+    if (!cfg().modem_sleep) at.cmd(1000, nullptr, "AT+CSCLK=0");
+  }, 15000);
+  out.printf("modem sleep test: %s\n", *res == 1   ? "SLEEPS (no answer with DTR released, awake again)"
+                                        : *res == 0 ? "does NOT sleep (answered with DTR released - busy? GNSS?)"
+                                                    : "not run (cellular task busy)");
 }
 
 }  // namespace cell

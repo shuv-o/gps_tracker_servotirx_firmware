@@ -11,6 +11,7 @@
 #include "core/msgbus.h"
 #include "services/netloc.h"
 #include "services/obd/obd.h"
+#include "services/power.h"
 #include "services/wifiloc.h"
 
 namespace gnss {
@@ -302,7 +303,12 @@ int requestNet(AtChannel& at) {
 
 void step(AtChannel& at, bool netOnline) {
   if (!due(s_nextPollMs)) return;
-  s_nextPollMs = after(cfg().gnss_poll_s * 1000UL);
+  {
+    // parked: each poll wakes the modem from sleep - poll slowly (towing still seen)
+    int32_t every = cfg().gnss_poll_s;
+    if (power::parked() && cfg().gnss_park_s > every) every = cfg().gnss_park_s;
+    s_nextPollMs = after(every * 1000UL);
+  }
   if (!ensureEngine(at)) { s_nextPollMs = after(30000); return; }
 
   AtResp r;
