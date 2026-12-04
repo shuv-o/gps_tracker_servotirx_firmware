@@ -10,6 +10,7 @@
 #include "core/privacy.h"
 #include "core/msgbus.h"
 #include "services/netloc.h"
+#include "services/obd/obd.h"
 #include "services/wifiloc.h"
 
 namespace gnss {
@@ -388,7 +389,7 @@ void step(AtChannel& at, bool netOnline) {
     // stuck for 30 min: purge ephemeris once every 6 h
     if (noFix > 1800 && (!s_lastColdMs || now - s_lastColdMs > 6 * 3600000UL)) restart(at, "cold");
     // Wi-Fi access points as a location hint (basements: ~20-100 m, the browser resolves them)
-    wifiloc::step(false, noFix, 0, 0, 0);
+    wifiloc::step(false, noFix, 0, 0, 0, obd::state() == obd::State::IgnOff);
   } else {
     // with a fix: occasional learning scan (teaches the browser's private Wi-Fi map)
     wifiloc::step(true, 0, f.lat, f.lon, f.speedKmh);

@@ -59,7 +59,8 @@ struct Config {
   int32_t obd_enable;
   int32_t obd_bitrate;       // 0 auto | 250 | 500 (kbit/s)
   int32_t obd_idmode;        // 0 auto | 1 11-bit | 2 29-bit
-  int32_t obd_off_probe_s;   // ignition off: probe ECU every N s (keep low to protect battery)
+  int32_t obd_off_probe_s;   // ignition off: first ECU probe interval (doubles while unanswered)
+  int32_t obd_off_max_s;     // ignition off: longest probe interval (battery / ECU wake-ups)
   int32_t obd_sniff;         // 1 = log all CAN frames (debug)
   char    obd_custom[200];   // "7E0:221234:30;7E0:22F190:600" tx:request:every_s (raw hex reported)
 
@@ -71,6 +72,7 @@ struct Config {
   char    dev_name[32];
   int32_t log_level;         // 0..5
   int32_t ota_confirm_s;     // new firmware must reach MQTT within N s or it rolls back
+  int32_t pwr_eco;           // 1 = 80 MHz CPU while parked (services/power.h)
   int32_t safe_resets;       // abnormal resets in 10 min that trigger safe mode
 };
 

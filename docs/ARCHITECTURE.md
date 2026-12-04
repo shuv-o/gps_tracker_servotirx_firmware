@@ -4,7 +4,8 @@
 ```
 include/
   board_pins.h          all GPIO assignments (one place)
-  fw_version.h          bump FW_VERSION on every release
+  fw_version.h          bump FW_VERSION on every release (x.y.z; OTA needs strictly newer)
+  fw_signing_keys.h     public firmware signing keys FS.pub (signed OTA, max 4)
 src/
   app/main.cpp          start-up order, task creation
   core/                 no hardware here
@@ -27,7 +28,9 @@ src/
     gnss.*              location + fallback chain
     wifiloc*.*          passive ESP32-S3 Wi-Fi scan (no-fix hints + learning samples)
     netloc*.*           no fix: tracker asks geo_url (BeaconDB) for a position, src "net"
-    ota.*               firmware download + install
+    ota.*               firmware download + install (signature / version / standstill checks)
+    fw_sig.*            pure C++: signed-image verification, version compare, streaming SHA-256
+    power.*             parked power saving (CPU 80 MHz while the ignition is off)
     offline_store.*     flash queue while offline
     reporter.*          what to send and when (+ JSON builders)
     commands.*          console + remote command table
@@ -51,6 +54,9 @@ test/e2ee_host/         host tests: vectors (test_e2ee) + engine handlers (test_
 test/alerts_host/       host test of the alert engine (test_alerts), run.sh
 test/diag_host/         host test of the diagnosis (simulated 2-ECU vehicle, truncation, gate), run.sh
 test/immob_host/        host test of the immobilizer state machine, run.sh
+test/fwsig_host/        host test of signed OTA (shared vector "firmware") + tools/fw_sign.py cross-check
+test/netloc_host/, test/wifiloc_host/  host tests of the network-location / Wi-Fi filters
+tools/fw_sign.py        release signing: keygen / sign / verify (private key stays offline)
 docs/                   this file, MQTT_PROTOCOL.md
 ```
 
@@ -147,6 +153,27 @@ app task 1 Hz (also safe mode): gnss speed (live fix ≤ 5 s) + obd speed / rpm 
 | Time | GNSS → network NITZ/CCLK → uptime (`up`) |
 | CAN/OBD | passive listen → probe 500/250 k × 11/29-bit → bus-off recovery → re-detect → chip re-init |
 | Firmware | task heartbeat → reboot; 30 s HW watchdog → panic + core dump; crash loop → safe mode (auto-exits after 1 h stable; brownouts from engine cranking do not count); bad OTA → bootloader rollback |
+| OTA | signature + newer version + standstill checked before download → 32 KB Range chunks, 3 tries each → size + SHA-256 checked before the slot becomes bootable → reboot in PENDING_VERIFY → confirmed on first MQTT success, else rollback after `ota_confirm_s` (also on crash loops) |
+
+## Power (parked)
+The tracker sits on the permanent 12 V supply, so a parked car must not be drained and
+parked control units must not be woken:
+- **CAN**: ignition off = listen-only (no transmit). Probes wake ECUs, so they back off:
+  `obd_off_probe_s` (60 s) doubling to `obd_off_max_s` (15 min); bus traffic (doors, key)
+  or GNSS movement probes at once (≥ 20 s apart).
+- **CPU**: `pwr_eco` = 1 → 80 MHz after 2 min ignition off without movement (APB stays
+  80 MHz, so UART / SPI / Wi-Fi are unaffected); 240 MHz again as soon as OBD sees the
+  ignition, GNSS sees movement or an OTA starts (`services/power.*`, `status` shows it).
+- **Wi-Fi**: no-fix rescans in a parked car back off from `wifi_scan_s` doubling to 30 min.
+- **Reports**: `rpt_park_s` (5 min) while parked; network geolocation asks once per place.
+- Modem sleep (AT+CSCLK / DTR) is not enabled: it needs a hardware test of URC wake-up
+  on the A7672SA first (missed commands would be worse than the saving).
+
+## Vehicle identity
+`obd` reads mode 09 PID 02 on every ignition on. Accepted: a 17-character VIN, or a
+Japanese domestic-market frame number (`ZE4-1234567`, no VIN on JDM cars such as a 2019
+Honda Insight). Padding (00 / spaces) is skipped; implausible answers are retried
+60 s → 30 min.
 
 ## Adding things
 - **Setting**: field in `Config` (config.h) + one line in `ITEMS` (config.cpp). Instantly editable via `config set`.

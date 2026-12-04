@@ -62,7 +62,8 @@ static const CfgItem ITEMS[] = {
   I (obd_enable,     1, 0, 1,       "OBD-II polling"),
   I (obd_bitrate,    0, 0, 1000,    "0 auto, 250, 500 kbit/s"),
   I (obd_idmode,     0, 0, 2,       "0 auto 1 11-bit 2 29-bit"),
-  I (obd_off_probe_s, 60, 10, 3600, "ignition off probe interval"),
+  I (obd_off_probe_s, 60, 10, 3600, "ignition off: first probe interval (doubles each silent probe)"),
+  I (obd_off_max_s,  900, 60, 86400, "ignition off: longest probe interval"),
   I (obd_sniff,      0, 0, 1,       "log every CAN frame"),
   S (obd_custom,     "",            "custom requests tx:hexreq:every_s;..."),
   // ---- Immobilizer ---- (set on the USB console only - cmd_class.h; applied after reboot)
@@ -72,6 +73,7 @@ static const CfgItem ITEMS[] = {
   S (dev_name,       "",            "friendly device name"),
   I (log_level,      3, 0, 5,       "0 off 1 err 2 warn 3 info 4 debug 5 verbose"),
   I (ota_confirm_s,  300, 60, 3600, "OTA health-confirm window"),
+  I (pwr_eco,        1, 0, 1,       "parked (ignition off 2 min): CPU 80 MHz to save the car battery"),
   I (safe_resets,    4, 2, 20,      "abnormal resets in 10 min -> safe mode"),
 };
 // clang-format on

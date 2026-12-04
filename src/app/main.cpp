@@ -7,7 +7,7 @@
 //    obd     core1 prio6  TCAN4550 + OBD-II
 //    app     core1 prio3  reporting policy, LED
 //    console core0 prio2  USB serial command line
-//    loop    core1 prio1  supervisor (watchdogs, safe mode, OTA confirm deadline)
+//    loop    core1 prio1  supervisor (watchdogs, safe mode, OTA confirm deadline), parked CPU clock
 //
 //  See docs/ARCHITECTURE.md and docs/MQTT_PROTOCOL.md
 // =============================================================================
@@ -28,6 +28,7 @@
 #include "services/immob/immob.h"
 #include "services/obd/obd.h"
 #include "services/offline_store.h"
+#include "services/power.h"
 #include "services/reporter.h"
 
 Counters g_cnt;
@@ -67,5 +68,6 @@ void setup() {
 
 void loop() {
   sup::tick();
+  power::tick();
   delay(1000);
 }

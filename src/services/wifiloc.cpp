@@ -99,7 +99,10 @@ static void collect(int16_t n) {
        count);  // counts only: BSSIDs are location data
 }
 
-void step(bool fix, uint32_t noFixSec, double lat, double lon, float speedKmh) {
+static const uint32_t PARKED_MAX_S = 1800;  // parked rescans at most this far apart
+static uint32_t s_parkedEveryS = 0;         // current parked interval (0 = not parked)
+
+void step(bool fix, uint32_t noFixSec, double lat, double lon, float speedKmh, bool parked) {
   if (s_startedMs) {  // a scan is running: collect or abort
     int16_t r = WiFi.scanComplete();
     if (r >= 0 || r == WIFI_SCAN_FAILED) {
@@ -122,9 +125,17 @@ void step(bool fix, uint32_t noFixSec, double lat, double lon, float speedKmh) {
     return;
   }
   if (!c.wifi_after_s || noFixSec < (uint32_t)c.wifi_after_s) return;
+  // Parked (OBD reports the ignition off) in a basement: the place does not change, so
+  // the rescan interval doubles up to PARKED_MAX_S to save power; any drive resets it.
+  if (!parked) s_parkedEveryS = 0;
+  uint32_t every = (uint32_t)c.wifi_scan_s;
+  if (parked && s_parkedEveryS) every = s_parkedEveryS;
   // a learning scan does not count: the car may have driven into the basement since
-  if (s_scanMs && !s_withFix && now - s_scanMs < (uint32_t)c.wifi_scan_s * 1000UL) return;
-  start();
+  if (s_scanMs && !s_withFix && now - s_scanMs < every * 1000UL) return;
+  if (start() && parked) {
+    uint32_t next = s_parkedEveryS ? s_parkedEveryS * 2 : (uint32_t)c.wifi_scan_s * 2;
+    s_parkedEveryS = next > PARKED_MAX_S ? (PARKED_MAX_S > (uint32_t)c.wifi_scan_s ? PARKED_MAX_S : (uint32_t)c.wifi_scan_s) : next;
+  }
 }
 
 bool scanNow() { return start(); }

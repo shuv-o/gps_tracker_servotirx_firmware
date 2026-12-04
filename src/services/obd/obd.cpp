@@ -11,10 +11,12 @@
 #include "core/supervisor.h"
 #include "drivers/tcan4550.h"
 #include "services/e2ee/e2ee_engine.h"
+#include "services/gnss.h"
 #include "services/obd/diag_engine.h"
 #include "services/obd/isotp.h"
 #include "services/obd/pid_table.h"
 
+#include <ctype.h>
 #include <algorithm>
 #include <memory>
 #include <new>
@@ -40,6 +42,7 @@ static Val s_vals[256];
 static uint8_t s_supported[32];    // mode 01 bitmap
 static uint32_t s_tierNext[4];
 static char s_vin[18] = "";
+static uint32_t s_nextVinMs = 0, s_vinBackoffMs = 60000;  // VIN retry backoff (Running)
 static uint8_t s_timeoutStreak = 0;
 static uint32_t s_lastOkMs = 0;
 
@@ -185,21 +188,48 @@ static void discoverPids() {
   LOGI(TAG, "vehicle supports %d of %u decoded PIDs", n, (unsigned)tn);
 }
 
-static void readVin() {
+// VIN from mode 09 PID 02. Standard vehicles answer 17 characters (ISO 3779). Japanese
+// domestic-market cars (e.g. a JDM 2019 Honda Insight, ZE4) have no VIN, only a chassis
+// "frame number" like ZE4-1234567, which their ECUs return padded with 00 or spaces.
+// Accepted: exactly 17 of [A-Z0-9], or a frame number [A-Z0-9]{2,6}-[0-9]{4,8}. Anything
+// else (a truncated multi-frame answer, garbage) is ignored and retried later.
+static bool plausibleVin(const char* v) {
+  size_t n = strlen(v);
+  const char* dash = strchr(v, '-');
+  if (!dash) {
+    if (n != 17) return false;
+    for (size_t i = 0; i < n; i++)
+      if (!isupper((unsigned char)v[i]) && !isdigit((unsigned char)v[i])) return false;
+    return true;
+  }
+  size_t pre = dash - v, post = n - pre - 1;
+  if (pre < 2 || pre > 6 || post < 4 || post > 8 || strchr(dash + 1, '-')) return false;
+  for (size_t i = 0; i < pre; i++)
+    if (!isupper((unsigned char)v[i]) && !isdigit((unsigned char)v[i])) return false;
+  for (size_t i = pre + 1; i < n; i++)
+    if (!isdigit((unsigned char)v[i])) return false;
+  return true;
+}
+
+static bool readVin() {
   uint8_t r[2] = {0x09, 0x02}, resp[40];
   int k = req(primaryTx(), r, 2, resp, sizeof resp, s_primaryRx, 1500);
-  if (k < 19) return;
-  // 49 02 01 <17 chars>  (some ECUs pad with 00 before the VIN)
+  if (k < 3 + 7) return false;
+  // 49 02 01 <chars>; padding (00, space) skipped, lower case folded
   char vin[18];
   int j = 0;
-  for (int i = 3; i < k && j < 17; i++)
-    if (resp[i] >= 0x20 && resp[i] < 0x7F) vin[j++] = resp[i];
-  vin[j] = 0;
-  if (j == 17) {
-    Lock l;
-    if (strcmp(vin, s_vin)) LOGI(TAG, "VIN %s", privacy::active() ? privacy::REDACTED : vin);
-    strlcpy(s_vin, vin, sizeof s_vin);
+  for (int i = 3; i < k; i++) {
+    char ch = (char)resp[i];
+    if (ch == 0 || ch == ' ') continue;
+    if (j >= 17) return false;  // longer than any VIN / frame number
+    vin[j++] = (char)toupper((unsigned char)ch);
   }
+  vin[j] = 0;
+  if (!plausibleVin(vin)) return false;
+  Lock l;
+  if (strcmp(vin, s_vin)) LOGI(TAG, "VIN %s", privacy::active() ? privacy::REDACTED : vin);
+  strlcpy(s_vin, vin, sizeof s_vin);
+  return true;
 }
 
 static void dtcStr(uint8_t a, uint8_t b, char* out) {
@@ -458,7 +488,10 @@ static void onIgnitionOn() {
   s_lastOkMs = millis();
   for (auto& t : s_tierNext) t = 0;
   discoverPids();
-  readVin();
+  if (!readVin() && !s_vin[0]) {  // re-read every drive: the tracker may move to another car
+    s_vinBackoffMs = 60000;  // each drive starts the retry ladder again
+    s_nextVinMs = after(s_vinBackoffMs);
+  }
   s_nextDtcMs = after(3000);
   tripStart();
   char d[96];
@@ -648,6 +681,7 @@ static void task(void*) {
   s_hb = sup::registerTask("obd", 60000);
   isotp::setHook(sniffHook);
   uint32_t nextProbe = 0, nextChipTry = 0;
+  int32_t probeEveryS = cfg().obd_off_probe_s;  // ignition-off probe interval, grows while silent
   for (;;) {
     sup::beat(s_hb);
     if (!cfg().obd_enable) {
@@ -687,7 +721,8 @@ static void task(void*) {
           LOGI(TAG, "no ECU answered (ignition off or non-CAN vehicle)");
           setState(State::IgnOff);
           s_can.configure(s_kbps ? s_kbps : 500, true, true, false);
-          nextProbe = after(cfg().obd_off_probe_s * 1000UL);
+          probeEveryS = cfg().obd_off_probe_s;
+          nextProbe = after(probeEveryS * 1000UL);
         }
         break;
 
@@ -697,14 +732,31 @@ static void task(void*) {
         CanFrame f;
         int seen = 0;
         while (s_can.receive(f)) { seen++; sniffHook(f); }
-        static uint32_t lastActivityProbe = 0;
-        bool activity = seen > 3 && millis() - lastActivityProbe > 20000;
-        if (r_rescan || activity || due(nextProbe)) {
-          if (activity) lastActivityProbe = millis();
+        // Probing transmits on the bus and can wake parked control units (and drain the
+        // 12 V battery), so the interval doubles after every unanswered probe, from
+        // obd_off_probe_s up to obd_off_max_s. Listening is passive: bus traffic (doors,
+        // key, ignition) or GNSS movement triggers a probe at once (rate limited).
+        static uint32_t lastWakeProbe = 0;
+        bool wakeOk = millis() - lastWakeProbe > 20000;
+        bool activity = seen > 3 && wakeOk;
+        bool moving = false;
+        if (wakeOk && !activity) {
+          LocInfo li;
+          gnss::snapshot(li);
+          moving = li.valid && li.src == LocSrc::Gnss && li.ageMs < 10000 && li.speedKmh > 10.0f;
+        }
+        if (r_rescan || activity || moving || due(nextProbe)) {
+          bool timed = !(r_rescan || activity || moving);
+          if (!timed) lastWakeProbe = millis();
           r_rescan = false;
-          nextProbe = after(cfg().obd_off_probe_s * 1000UL);
           if (detect(true) || (s_kbps == 0 && detect(false))) onIgnitionOn();
-          else s_can.configure(s_kbps ? s_kbps : 500, true, true, false);
+          else {
+            s_can.configure(s_kbps ? s_kbps : 500, true, true, false);
+            if (timed) probeEveryS = probeEveryS * 2 > cfg().obd_off_max_s ? cfg().obd_off_max_s : probeEveryS * 2;
+            if (probeEveryS < cfg().obd_off_probe_s) probeEveryS = cfg().obd_off_probe_s;
+            nextProbe = after(probeEveryS * 1000UL);
+            sup::setNote(s_hb, "ign off");
+          }
         }
         vTaskDelay(pdMS_TO_TICKS(50));
         break;
@@ -721,8 +773,13 @@ static void task(void*) {
           s_nextDtcMs = after(300000UL);
           readDtcs();
         }
-        static uint32_t nextVin = 0;
-        if (!s_vin[0] && due(nextVin)) { nextVin = after(60000); readVin(); }
+        // VIN: retry 60 s, 2, 4 ... 30 min (some ECUs never answer mode 09; don't nag them)
+        if (!s_vin[0] && due(s_nextVinMs)) {
+          if (!readVin()) {
+            s_nextVinMs = after(s_vinBackoffMs);
+            s_vinBackoffMs = s_vinBackoffMs >= 1800000UL ? 1800000UL : s_vinBackoffMs * 2;
+          }
+        }
         runCustom();
         if (r_diag) runDiag();  // on-demand full diagnosis (one sealed e2e/diag)
         checkBus();
@@ -731,6 +788,7 @@ static void task(void*) {
           LOGI(TAG, "ECU silent -> ignition off");
           onIgnitionOff();
           nextProbe = after(10000);  // quick re-check in case it was a glitch
+          probeEveryS = cfg().obd_off_probe_s;
         }
         if (s_sniff) { CanFrame f; while (s_can.receive(f)) sniffHook(f); }
         vTaskDelay(pdMS_TO_TICKS(20));

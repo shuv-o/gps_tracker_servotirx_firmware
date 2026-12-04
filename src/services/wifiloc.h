@@ -25,7 +25,9 @@ namespace wifiloc {
 void begin();  // once at boot, before any other call (creates the result lock)
 // Drive the scanner. fix = live GNSS fix now (lat/lon/speed valid), else noFixSec = seconds
 // without one. Non-blocking: starts an async scan or collects a finished one. Cellular task.
-void step(bool fix, uint32_t noFixSec, double lat, double lon, float speedKmh);
+// parked: OBD reports the ignition off - no-fix rescans back off (wifi_scan_s doubling,
+// at most 30 min) because a parked car does not change place.
+void step(bool fix, uint32_t noFixSec, double lat, double lon, float speedKmh, bool parked = false);
 // Start a scan now regardless of the schedule (console `gps wifi`). False if busy/disabled.
 bool scanNow();
 // Add "wifi" + "wifi_age" to a loc message when includeInLoc() allows it (fix = the loc is a
