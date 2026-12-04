@@ -5,8 +5,11 @@
 #include "core/msgbus.h"
 #include "core/supervisor.h"
 #include "drivers/status_led.h"
+#include "fw_signing_keys.h"
 #include "fw_version.h"
+#include "services/gnss.h"
 #include "services/mqtt_client.h"
+#include "services/obd/obd.h"
 
 namespace ota {
 
@@ -20,7 +23,7 @@ bool inProgress() { return s_busy; }
 uint8_t progress() { return s_pct; }
 
 static void notify(AtChannel& at, const char* state, const char* extra) {
-  char buf[200];
+  char buf[320];
   snprintf(buf, sizeof buf, "{\"ev\":\"ota\",\"state\":\"%s\",\"pct\":%u%s%s}", state, s_pct, extra ? "," : "",
            extra ? extra : "");
   // publish directly: the delivery loop is blocked while we download
@@ -60,17 +63,65 @@ static int fetchRange(AtChannel& at, const char* url, size_t from, size_t to, lo
   return status;
 }
 
+static const float STILL_KMH = 5.0f;  // same threshold as the immobilizer
+
+// Moving by GNSS (live fix) or by the OBD speed PID. Unknown speed counts as stationary:
+// the vehicle may simply have no GNSS antenna / OBD; the reboot only interrupts tracking.
+static bool vehicleMoving() {
+  LocInfo l;
+  gnss::snapshot(l);
+  if (l.valid && l.src == LocSrc::Gnss && l.ageMs < 10000 && l.speedKmh >= STILL_KMH) return true;
+  bool ok = false;
+  float kmh = obd::speedKmh(&ok);
+  return ok && kmh >= STILL_KMH;
+}
+
+bool check(const Request& req, String& err) {
+  const size_t nKeys = sizeof(FW_SIGNING_KEYS) / sizeof(FW_SIGNING_KEYS[0]);
+  if (req.remote && !req.hasSig) { err = "remote update needs a signed image (version, size, sha256, sig)"; return false; }
+  if (req.hasSig) {
+    if (!fwsig::verifySignature(FW_NAME, HW_REVISION, req.sig, FW_SIGNING_KEYS, nKeys)) {
+      err = "signature invalid (not a " FW_NAME " " HW_REVISION " release)";
+      return false;
+    }
+    if (req.sig.size == 0) { err = "bad size"; return false; }
+  }
+  const char* v = req.sig.version;
+  if (v[0]) {
+    bool ok = false;
+    int c = fwsig::compareVersion(v, FW_VERSION, &ok);
+    if (!ok) { err = "bad version (x.y.z)"; return false; }
+    if (c == 0 && !req.force) { err = "already on version " FW_VERSION; return false; }
+    if (c < 0 && !req.force) { err = "downgrade refused (running " FW_VERSION ")"; return false; }
+    if (c <= 0 && req.remote) { err = "remote update must be newer than " FW_VERSION; return false; }
+  } else if (req.remote) {
+    err = "version missing";
+    return false;
+  }
+  if (req.remote && vehicleMoving()) { err = "vehicle is moving - retry when parked"; return false; }
+  return true;
+}
+
 bool run(AtChannel& at, const Request& req, String& err) {
   if (s_busy) { err = "already running"; return false; }
-  if (!req.force && req.version[0] && !strcmp(req.version, FW_VERSION)) {
-    err = "already on version " FW_VERSION;
+  if (!check(req, err)) {
+    char e[160];
+    snprintf(e, sizeof e, "\"err\":\"%s\"", err.c_str());
+    notify(at, "refused", e);
+    LOGW(TAG, "refused: %s", err.c_str());
     return false;
   }
   s_busy = true;
   s_pct = 0;
   led::set(led::OTA);
-  LOGI(TAG, "start %s", req.url);
-  notify(at, "start", nullptr);
+  LOGI(TAG, "start %s (%s)", req.url, req.hasSig ? "signed" : "unsigned, console");
+  {
+    char e[64];
+    snprintf(e, sizeof e, "\"version\":\"%s\",\"signed\":%s", req.sig.version, req.hasSig ? "true" : "false");
+    notify(at, "start", e);
+  }
+  static fwsig::Sha256Stream hash;  // static: the mbedTLS context stays off the task stack
+  hash.reset();
 
   static uint8_t buf[READ_BLOCK];
   size_t done = 0;
@@ -96,6 +147,11 @@ bool run(AtChannel& at, const Request& req, String& err) {
       total = t;
       wholeFileMode = status == 200;
       if (total <= 0) { err = "unknown file size"; ok = false; break; }
+      if (req.hasSig && (size_t)total != req.sig.size) {
+        err = "file size " + String(total) + " differs from the signed size " + String(req.sig.size);
+        ok = false;
+        break;
+      }
       if (!Update.begin(total)) { err = "image too large / Update.begin failed"; ok = false; break; }
       if (req.md5[0] && !Update.setMD5(req.md5)) { err = "bad md5 string"; ok = false; break; }
       LOGI(TAG, "image %ld bytes%s", total, wholeFileMode ? " (no Range support, single download)" : "");
@@ -112,6 +168,8 @@ bool run(AtChannel& at, const Request& req, String& err) {
       for (int attempt = 0; attempt < 3 && r != At::OK; attempt++)
         r = at.cmdReadBlock(10000, "+HTTPREAD:", buf, want, &got, "AT+HTTPREAD=%u,%u", (unsigned)ofs, (unsigned)want);
       if (r != At::OK || got == 0) { err = "HTTPREAD failed at " + String(done + ofs); ok = false; break; }
+      if (done + ofs + got > (size_t)total) { err = "server sent more than the file size"; ok = false; break; }
+      hash.update(buf, got);
       if (Update.write(buf, got) != got) { err = String("flash write: ") + Update.errorString(); ok = false; break; }
       ofs += got;
       uint8_t pct = (uint8_t)(((done + ofs) * 100ULL) / total);
@@ -125,12 +183,19 @@ bool run(AtChannel& at, const Request& req, String& err) {
   at.cmd(3000, nullptr, "AT+HTTPTERM");
 
   if (ok && done != (size_t)total) { err = "incomplete " + String(done) + "/" + String(total); ok = false; }
+  if (ok && req.hasSig) {
+    // the image must be exactly the signed one before it may become bootable
+    uint8_t digest[fwsig::HASH_LEN];
+    hash.finish(digest);
+    if (!hash.ok()) { err = "sha256 failed"; ok = false; }
+    else if (memcmp(digest, req.sig.sha256, sizeof digest) != 0) { err = "sha256 mismatch - image differs from the signed one"; ok = false; }
+  }
   if (ok && !Update.end(true)) { err = String("verify failed: ") + Update.errorString(); ok = false; }
   if (!ok) {
     Update.abort();
     CNT_INC(ota_fail);
     LOGE(TAG, "failed: %s", err.c_str());
-    char e[120];
+    char e[200];
     snprintf(e, sizeof e, "\"err\":\"%s\"", err.c_str());
     notify(at, "failed", e);
     s_busy = false;
@@ -138,7 +203,11 @@ bool run(AtChannel& at, const Request& req, String& err) {
   }
   s_pct = 100;
   LOGI(TAG, "image written and verified, rebooting into new firmware");
-  notify(at, "installed", "\"reboot\":true");
+  {
+    char e[64];
+    snprintf(e, sizeof e, "\"reboot\":true,\"version\":\"%s\"", req.sig.version);
+    notify(at, "installed", e);
+  }
   delay(1500);
   sup::reboot("ota installed");
   return true;

@@ -154,7 +154,7 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
 
 ### `health` (device telemetry)
 ```json
-{"ts":...,"fw":"1.0.0","boot":17,"rst":"power_on","safe":false,"heap":201344,"heap_min":187220,
+{"ts":...,"fw":"1.1.0","boot":17,"rst":"power_on","safe":false,"heap":201344,"heap_min":187220,
  "psram":8100000,"mcu_temp":"41.3","clk":"gnss","q_flash":0,"q_ram":0,"log_e":0,"log_w":3,
  "net":{"ph":"online","rat":"LTE","csq":31,"rsrp":-79,"rsrq":-11,"op":"Robi","band":"EUTRAN-BAND3",
         "fb2g":false,"rl":0,"vbat":"4.21","mtemp":31},
@@ -292,7 +292,7 @@ releases the relay and erases the state. Every change → sealed `e2e/event`
 
 ### `info` (plaintext, retained)
 ```json
-{"ts":...,"fw":"1.0.0","fw_build":"...","hw":"Nabil-V0.3","name":"","imei":"860710056784732",
+{"ts":...,"fw":"1.1.0","fw_build":"...","hw":"Nabil-V0.3","name":"","imei":"860710056784732",
  "iccid":"...","imsi":"...","modem":"A7672SA-FASE","modem_fw":"...","boot":17,"rst":"power_on",
  "safe":false,"ota_pending":false,
  "obd":{"state":"running","proto":"CAN11/500","ecus":["7E8","7E9"]},
@@ -334,7 +334,7 @@ The command set is the same as the USB console – send `help`. The most useful 
 | `gps cold\|hot\|agnss` | GNSS control |
 | `dtc read` / `dtc clear confirm` | fault codes |
 | `can sniff on` / `can rescan` | CAN bus debugging |
-| `ota <url> <md5> [force] [version=x.y.z]` | firmware update |
+| `ota <url> version=x.y.z size=<n> sha256=<hex> sig=<b64u>` | signed firmware update (USB console also: unsigned / `force`) |
 | `safemode on\|off`, `reboot` | |
 
 **Command classes** (`src/services/cmd_class.h`, E2EE_PROTOCOL §8.2):
@@ -461,10 +461,22 @@ diagnosis / immobilizer: `diag_sent diag_fail diag_refused immob_changes`.
 
 ## OTA
 
-1. Build: `pio run -e fleet_tracker` → `.pio/build/fleet_tracker/firmware.bin`
-2. Host it on HTTP(S) **with Range support** (nginx, S3, most CDNs).
-3. `md5 -q firmware.bin` (macOS) / `md5sum firmware.bin`
-4. Send: `ota https://example.com/fw/1.0.1.bin <md5> version=1.0.1`
-5. Watch `event` for `ota` progress → device reboots → `ota_confirmed` once it reconnects to MQTT.
-   If the new image can't reach MQTT within `ota_confirm_s` (or crashes), the bootloader
-   **rolls back automatically** to the previous firmware.
+Images must be **signed** with the offline firmware signing key (web portal
+`docs/E2EE_PROTOCOL.md` §8.4). Release flow:
+
+1. Bump `FW_VERSION` in `include/fw_version.h`, build: `pio run -e fleet_tracker` →
+   `.pio/build/fleet_tracker/firmware.bin`.
+2. Sign (offline, release manager's machine):
+   `python3 tools/fw_sign.py sign .pio/build/fleet_tracker/firmware.bin --key ~/.servotrix/fw-signing-key.pem`
+   → `firmware.bin.sig.json` (version, size, sha256, sig).
+3. Upload `.bin` + `.sig.json` in the portal console (**Firmware**); it verifies the
+   signature and serves the image with HTTP Range support. Roll it out to one tracker, then
+   to the fleet. The portal sends the plaintext command
+   `ota <url> version=<x.y.z> size=<bytes> sha256=<hex> sig=<b64u>`.
+4. The tracker refuses: bad / missing signature, version not newer than the running one,
+   a vehicle that is moving (`err` "vehicle is moving - retry when parked"), wrong size or
+   hash after download. The command answer (`cmd/resp`) says `OTA refused: <reason>` at
+   once; otherwise it reports `event` `ota` (`state` refused/start/progress/installed/failed,
+   `pct`, `version`, `signed`, `err`), reboots into the new image and confirms it (`ota_confirmed`)
+   once MQTT works. If the new image cannot reach MQTT within `ota_confirm_s` (or crashes
+   / resets before that), the bootloader **rolls back automatically** to the previous firmware.

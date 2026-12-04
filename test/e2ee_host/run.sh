@@ -28,7 +28,12 @@ BUILD="$HERE/build"
 CC="${CC:-cc}"
 CXX="${CXX:-c++}"
 
-[ -d "$MBEDTLS_DIR/library" ] || { echo "mbedTLS sources not found at $MBEDTLS_DIR"; exit 2; }
+[ -d "$MBEDTLS_DIR/library" ] || {
+  echo "mbedTLS sources not found at $MBEDTLS_DIR"
+  echo "get them once (no ESP-IDF needed): git clone --depth 1 --branch v3.6.2 https://github.com/Mbed-TLS/mbedtls.git <dir>"
+  echo "then run with MBEDTLS_DIR=<dir>"
+  exit 2
+}
 [ -f "$ARDUINOJSON_DIR/ArduinoJson.h" ] || { echo "ArduinoJson not found at $ARDUINOJSON_DIR (run 'pio run -e fleet_tracker' once)"; exit 2; }
 mkdir -p "$BUILD/mbedtls"
 

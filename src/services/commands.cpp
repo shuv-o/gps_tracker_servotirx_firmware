@@ -14,6 +14,8 @@
 #include "services/cellular.h"
 #include "services/cmd_class.h"
 #include "services/e2ee/e2ee.h"
+#include "services/e2ee/e2ee_crypto.h"
+#include "services/fw_sig.h"
 #include "services/gnss.h"
 #include "services/wifiloc.h"
 #include "services/immob/immob.h"
@@ -21,6 +23,7 @@
 #include "services/obd/obd.h"
 #include "services/offline_store.h"
 #include "services/ota.h"
+#include "services/power.h"
 #include "services/reporter.h"
 
 namespace cmd {
@@ -55,6 +58,7 @@ static void cStatus(int, char**, Print& out) {
   mqtt::print(out);
   gnss::print(out);
   obd::print(out);
+  power::print(out);
   out.printf("queue: RAM %u  flash %lu records (%lu bytes used)\n", (unsigned)bus::pending(),
              (unsigned long)offline::count(), (unsigned long)offline::bytes());
 }
@@ -210,18 +214,40 @@ static void cGps(int argc, char** argv, Print& out) {
   out.printf("gps %s -> %s\n", how.c_str(), *ok ? "ok" : "failed");
 }
 
+// ota: signed firmware update (docs/MQTT_PROTOCOL.md "OTA"). Remote = anything not typed on
+// the USB console (plaintext MQTT, e2e/cmd): it must carry a valid signature for a newer
+// version. The checks run here first so a refusal is answered at once.
 static void cOta(int argc, char** argv, Print& out) {
-  if (argc < 2) { out.println("ota <url> [md5] [force] [version=x.y.z]"); return; }
+  if (argc < 2) {
+    out.println("ota <url> version=x.y.z size=<n> sha256=<hex> sig=<b64u>   (console also: [md5] [force])");
+    return;
+  }
   auto req = std::make_shared<ota::Request>();
   memset(req.get(), 0, sizeof(ota::Request));
+  req->remote = &out != &Serial;
+  if (strlen(argv[1]) >= sizeof req->url || strncmp(argv[1], "http", 4)) { out.println("OTA refused: bad url"); return; }
   strlcpy(req->url, argv[1], sizeof req->url);
+  bool haveSize = false, haveHash = false, haveSig = false, bad = false;
   for (int i = 2; i < argc; i++) {
-    if (eq(argv[i], "force")) req->force = true;
-    else if (!strncmp(argv[i], "version=", 8)) strlcpy(req->version, argv[i] + 8, sizeof req->version);
-    else if (strlen(argv[i]) == 32) strlcpy(req->md5, argv[i], sizeof req->md5);
+    const char* a = argv[i];
+    if (eq(a, "force")) req->force = true;
+    else if (!strncmp(a, "version=", 8)) bad |= strlcpy(req->sig.version, a + 8, sizeof req->sig.version) >= sizeof req->sig.version;
+    else if (!strncmp(a, "size=", 5)) { char* e; unsigned long v = strtoul(a + 5, &e, 10); bad |= *e != 0 || !v; req->sig.size = v; haveSize = true; }
+    else if (!strncmp(a, "sha256=", 7)) { bad |= !fwsig::parseHex32(a + 7, req->sig.sha256); haveHash = true; }
+    else if (!strncmp(a, "sig=", 4)) { bad |= !e2ee::crypto::b64uDecodeFixed(a + 4, req->sig.sig, fwsig::SIG_LEN); haveSig = true; }
+    else if (strlen(a) == 32) strlcpy(req->md5, a, sizeof req->md5);
+    else bad = true;
   }
+  if (bad) { out.println("OTA refused: malformed argument"); return; }
+  if (haveSize || haveHash || haveSig) {
+    if (!(haveSize && haveHash && haveSig && req->sig.version[0])) { out.println("OTA refused: signed update needs version, size, sha256 and sig"); return; }
+    req->hasSig = true;
+  }
+  if (req->remote) req->force = false;  // never from the network
+  String why;
+  if (!ota::check(*req, why)) { out.printf("OTA refused: %s\n", why.c_str()); return; }
   auto err = std::make_shared<String>();
-  out.println("OTA started (progress in log / events)");
+  out.printf("OTA started: %s %s\n", req->sig.version[0] ? req->sig.version : "(no version)", req->hasSig ? "signed" : "UNSIGNED (console)");
   cell::exec([req, err](AtChannel& at) { ota::run(at, *req, *err); }, 30 * 60000UL);
   out.printf("OTA failed: %s\n", err->c_str());  // on success the device reboots before this
 }
@@ -281,7 +307,7 @@ static const Command COMMANDS[] = {
   {"modem",    "modem info | recover <1-5>",                      cModem},
   {"rat",      "auto | lte | gsm",                                cRat},
   {"report",   "send now: loc|obd|dtc|health|info",               cReport},
-  {"ota",      "<url> [md5] [force] firmware update",             cOta},
+  {"ota",      "<url> version= size= sha256= sig= signed update",  cOta},
   {"safemode", "on | off",                                        cSafe},
   {"reboot",   "restart the device",                              cReboot},
   {"ver",      "firmware version",                                cVer},
@@ -293,8 +319,10 @@ static void cHelp(int, char**, Print& out) {
   for (auto& c : COMMANDS) out.printf("  %-9s %s\n", c.name, c.usage);
 }
 
+// Lines up to 639 chars: a signed `ota` line (url + sha256 + sig) is ~350.
 bool runLine(const char* line, Print& out) {
-  char buf[256];
+  if (strlen(line) >= 640) { out.println("line too long"); return false; }
+  char buf[640];
   strlcpy(buf, line, sizeof buf);
   char* argv[12];
   int argc = 0;
@@ -367,7 +395,7 @@ void handleRemote(const char* payload) {
 // ------------------------------------------------------------------ console
 static void consoleTask(void*) {
   int hb = sup::registerTask("console", 3600000UL, false);  // may block on long commands (OTA)
-  char line[256];
+  char line[640];
   size_t n = 0;
   Serial.println("\nconsole ready - type 'help'");
   for (;;) {
