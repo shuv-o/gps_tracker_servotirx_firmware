@@ -1,0 +1,428 @@
+// Local link service - see local_link.h (flow) and local_proto.h (protocol core).
+#include "services/local/local_link.h"
+
+#include <ArduinoJson.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+
+#include "core/clock.h"
+#include "core/counters.h"
+#include "core/log.h"
+#include "core/msgbus.h"
+#include "core/supervisor.h"
+#include "fw_version.h"
+#include "services/cmd_class.h"
+#include "services/e2ee/e2ee.h"
+#include "services/immob/immob.h"
+#include "services/local/ble_link.h"
+#include "services/local/local_proto.h"
+#include "services/local/wifi_link.h"
+#include "services/obd/obd.h"
+#include "services/reporter.h"
+
+namespace local {
+
+static const char* TAG = "LOCAL";
+static constexpr uint32_t HANDSHAKE_MS = 10000;
+static constexpr uint32_t IDLE_MS = 60000;
+static constexpr int EVT_DEPTH = 96;          // transport events (BLE writes are <= 244 B each)
+static constexpr int TAP_DEPTH = 24;
+static constexpr uint32_t BACKOFF_MIN_MS = 2000, BACKOFF_MAX_MS = 60000;
+static constexpr uint32_t OBD_MIN_MS = 250, OBD_MAX_MS = 10000, LOC_MIN_MS = 1000, LOC_MAX_MS = 60000;
+
+// Item copied by the bus tap (any task) for the local task.
+struct TapItem {
+  char type[12];
+  uint16_t len;
+  char* payload;
+};
+
+// Transport events in arrival order (up, bytes, down) - one queue, so a quick reconnect can
+// never mix bytes of two connections.
+struct Event {
+  uint8_t slot, kind;  // kind 0 up, 1 data, 2 down
+  uint16_t len;
+  uint8_t* data;
+};
+
+struct Slot {
+  explicit Slot(Transport tt) : t(tt) {}  // (C++11 build: no aggregate with member initializers)
+  Transport t;
+  Session* s = nullptr;
+  Identity* id = nullptr;
+  uint32_t openedMs = 0, lastRxMs = 0;
+  uint32_t obdMs = 0, locMs = 0, lastObd = 0, lastLoc = 0;
+};
+
+class DevIdentity : public Identity {
+ public:
+  bool pins(Pins& out) override { return e2ee::localPins(out); }
+  bool signDs(const uint8_t* m, size_t n, uint8_t sig[64]) override { return e2ee::signDs(m, n, sig); }
+};
+
+static DevIdentity s_ident;
+static Slot s_slots[2] = {Slot(Transport::Ble), Slot(Transport::Tcp)};
+static QueueHandle_t s_tapQ = nullptr;
+static QueueHandle_t s_evtQ = nullptr;
+static volatile bool s_evtOverflow[2] = {false, false};
+static volatile bool s_anyReady = false;
+static uint32_t s_refuseUntil = 0, s_backoffMs = 0;
+static int s_hb = -1;
+static uint32_t s_ready = 0, s_failed = 0;
+
+static bool transportSend(Transport t, const uint8_t* p, size_t n) {
+  return t == Transport::Ble ? blelink::send(p, n) : wifilink::send(p, n);
+}
+static void transportDrop(Transport t) {
+  if (t == Transport::Ble) blelink::disconnect();
+  else wifilink::dropClient();
+}
+
+// ------------------------------------------------------------------ bus tap
+static bool forwarded(const char* type) {
+  static const char* const T[] = {"loc", "obd", "dtc", "event", "info", "alert", "diag", "status", "health"};
+  for (const char* x : T)
+    if (!strcmp(type, x)) return true;
+  return false;
+}
+
+static void tap(const char* type, const char* payload, size_t len) {
+  if (!s_anyReady || !s_tapQ || !forwarded(type) || len > MAX_SEALED_PLAINTEXT - 40) return;
+  TapItem it{};
+  strlcpy(it.type, type, sizeof it.type);
+  it.len = (uint16_t)len;
+  it.payload = (char*)(psramFound() ? ps_malloc(len + 1) : malloc(len + 1));
+  if (!it.payload) {
+    CNT_INC(local_drop);
+    return;
+  }
+  memcpy(it.payload, payload, len);
+  it.payload[len] = 0;
+  if (xQueueSend(s_tapQ, &it, 0) != pdTRUE) {
+    free(it.payload);
+    CNT_INC(local_drop);
+  }
+}
+
+// ------------------------------------------------------------------ transport events
+static void post(Transport t, uint8_t kind, const uint8_t* p, size_t n) {
+  if (!s_evtQ) return;
+  Event e{(uint8_t)t, kind, (uint16_t)n, nullptr};
+  if (n) {
+    e.data = (uint8_t*)(psramFound() ? ps_malloc(n) : malloc(n));
+    if (!e.data) {
+      s_evtOverflow[(int)t] = true;
+      return;
+    }
+    memcpy(e.data, p, n);
+  }
+  // up/down must not get lost: wait a little for space; data overflow closes the session
+  if (xQueueSend(s_evtQ, &e, kind == 1 ? 0 : pdMS_TO_TICKS(200)) != pdTRUE) {
+    free(e.data);
+    s_evtOverflow[(int)t] = true;
+  }
+}
+
+void transportUp(Transport t) { post(t, 0, nullptr, 0); }
+void transportDown(Transport t) { post(t, 2, nullptr, 0); }
+
+void rx(Transport t, const uint8_t* p, size_t n) {
+  while (n) {  // TCP reads can be larger than one event
+    size_t k = n > 1024 ? 1024 : n;
+    post(t, 1, p, k);
+    p += k;
+    n -= k;
+  }
+}
+
+// ------------------------------------------------------------------ sessions
+static void refreshReady() {
+  bool any = false;
+  for (Slot& s : s_slots) any = any || (s.s && s.s->state() == Session::St::Ready);
+  s_anyReady = any;
+}
+
+static void endSession(Slot& s, bool dropTransport) {
+  if (s.s) {
+    const char* why = s.s->closeReason();
+    Session::St st = s.s->state();
+    if (st != Session::St::Ready && *why && strcmp(why, "io") && strcmp(why, "rate") && strcmp(why, "closed") &&
+        strcmp(why, "transport")) {
+      // failed handshake: back off (2 s doubling to 60 s)
+      s_failed++;
+      if (!strcmp(why, "auth")) CNT_INC(local_auth_fail);
+      s_backoffMs = s_backoffMs ? (s_backoffMs * 2 > BACKOFF_MAX_MS ? BACKOFF_MAX_MS : s_backoffMs * 2) : BACKOFF_MIN_MS;
+      s_refuseUntil = millis() + s_backoffMs;
+      LOGW(TAG, "%s handshake failed (%s), back off %lu ms", s.t == Transport::Ble ? "BLE" : "TCP", why,
+           (unsigned long)s_backoffMs);
+    }
+    delete s.s;
+    s.s = nullptr;
+  }
+  s_evtOverflow[(int)s.t] = false;
+  s.obdMs = s.locMs = 0;
+  if (dropTransport) transportDrop(s.t);
+  refreshReady();
+}
+
+static void openSession(Slot& s) {
+  endSession(s, false);
+  Transport t = s.t;
+  s.s = new (std::nothrow) Session(s_ident, [t](const uint8_t* p, size_t n) { return transportSend(t, p, n); });
+  if (!s.s) {
+    transportDrop(t);
+    return;
+  }
+  s.openedMs = s.lastRxMs = millis();
+}
+
+static void sendJson(Slot& s, JsonDocument& d) {
+  std::string out;
+  serializeJson(d, out);
+  if (!s.s->send(out)) LOGW(TAG, "send failed (%u B)", (unsigned)out.size());
+}
+
+static void sendData(Slot& s, const char* type, const char* payload, size_t len) {
+  // {"t":"data","type":"<type>","p":<payload JSON>} without re-parsing the payload
+  std::string m;
+  m.reserve(len + 40);
+  m += "{\"t\":\"data\",\"type\":\"";
+  m += type;
+  m += "\",\"p\":";
+  m.append(payload, len);
+  m += "}";
+  if (m.size() <= MAX_SEALED_PLAINTEXT) s.s->send(m);
+}
+
+static void sendBuilt(Slot& s, const char* what, const char* type) {
+  String p;
+  if (report::build(what, p)) sendData(s, type, p.c_str(), p.length());
+}
+
+static void onReady(Slot& s) {
+  s_ready++;
+  s_backoffMs = 0;
+  s_refuseUntil = 0;
+  CNT_INC(local_sessions);
+  JsonDocument d;
+  d["t"] = "ready";
+  d["role"] = roleName(s.s->role());
+  d["fw"] = FW_VERSION;
+  JsonObject caps = d["caps"].to<JsonObject>();
+  caps["wifi"] = true;
+  obd::State st = obd::state();
+  caps["obd"] = st != obd::State::Disabled && st != obd::State::NoChip;
+  JsonObject live = d["live"].to<JsonObject>();
+  live["obd_ms_min"] = OBD_MIN_MS;
+  live["loc_ms_min"] = LOC_MIN_MS;
+  sendJson(s, d);
+  // snapshot: plaintext info, vehicle info (sealed part), position, live data, codes
+  String info;
+  report::buildInfo(info);
+  sendData(s, "info", info.c_str(), info.length());
+  sendBuilt(s, "vehicle", "info");
+  sendBuilt(s, "loc", "loc");
+  if (obd::ignitionOn()) sendBuilt(s, "obd", "obd");
+  sendBuilt(s, "dtc", "dtc");
+  LOGI(TAG, "%s session ready (%s)", s.t == Transport::Ble ? "BLE" : "TCP", roleName(s.s->role()));
+  refreshReady();
+}
+
+static uint32_t clampMs(JsonVariantConst v, uint32_t lo, uint32_t hi) {
+  if (!v.is<uint32_t>()) return 0;
+  uint32_t x = v.as<uint32_t>();
+  if (x == 0) return 0;
+  return x < lo ? lo : (x > hi ? hi : x);
+}
+
+static void onCommand(Slot& s, JsonObjectConst o) {
+  const char* id = o["id"] | "";
+  const char* line = o["cmd"] | "";
+  JsonDocument r;
+  r["t"] = "cmdresp";
+  r["id"] = id;
+  if (!*id || strlen(id) > 40 || !*line || strlen(line) > 600) {
+    r["ok"] = false;
+    r["out"] = "bad command";
+    sendJson(s, r);
+    return;
+  }
+  cmdclass::Cls cls = cmdclass::classify(line);
+  if (!cmdclass::allowedE2e(cls, s.s->role() == Role::Admin)) {
+    CNT_INC(cmd_refused);
+    r["ok"] = false;
+    r["out"] = cls == cmdclass::LOCAL ? "USB console only" : "needs an organization admin";
+    sendJson(s, r);
+    return;
+  }
+  std::string args, out;
+  if (o["args"].is<JsonObjectConst>() && o["args"].size()) serializeJson(o["args"], args);
+  CNT_INC(local_cmds);
+  bool ok = e2ee::execCommand(id, line, args, out);
+  if (out.size() > 4096) out.resize(4096);
+  r["ok"] = ok;
+  r["out"] = out;
+  sendJson(s, r);
+}
+
+static void onWifi(Slot& s, JsonObjectConst o) {
+  const char* op = o["op"] | "";
+  JsonDocument r;
+  r["t"] = "wifi";
+  if (!strcmp(op, "on")) {
+    wifilink::Info i;
+    if (wifilink::on(i)) {
+      r["on"] = true;
+      r["ssid"] = i.ssid;
+      r["psk"] = i.psk;
+      r["ip"] = i.ip;
+      r["port"] = i.port;
+      r["ttl"] = i.ttl;
+      e2ee::crypto::wipe(i.psk, sizeof i.psk);
+    } else {
+      r["on"] = false;
+      r["error"] = "access point failed";
+    }
+  } else {
+    if (s.t != Transport::Tcp) wifilink::off();  // a TCP session keeps its own link alive
+    r["on"] = wifilink::active();
+  }
+  sendJson(s, r);
+}
+
+static void onMessage(Slot& s, const std::string& json) {
+  JsonDocument d;
+  if (deserializeJson(d, json) || !d.is<JsonObjectConst>()) return;  // ignored (sealed, so it was the app)
+  JsonObjectConst o = d.as<JsonObjectConst>();
+  const char* t = o["t"] | "";
+  if (!strcmp(t, "ping")) {
+    JsonDocument r;
+    r["t"] = "pong";
+    sendJson(s, r);
+  } else if (!strcmp(t, "live")) {
+    s.obdMs = clampMs(o["obd_ms"], OBD_MIN_MS, OBD_MAX_MS);
+    s.locMs = clampMs(o["loc_ms"], LOC_MIN_MS, LOC_MAX_MS);
+    s.lastObd = s.lastLoc = 0;
+  } else if (!strcmp(t, "cmd")) {
+    onCommand(s, o);
+  } else if (!strcmp(t, "wifi")) {
+    onWifi(s, o);
+  }
+  // unknown t: ignored (forward compatible, §14.3)
+}
+
+static void onBytes(Slot& s, const uint8_t* p, size_t n) {
+  if (!s.s) return;  // bytes after a close: ignored until the next "up"
+  s.lastRxMs = millis();
+  if (s.s->state() == Session::St::WaitHello && s_refuseUntil && (int32_t)(s_refuseUntil - millis()) > 0) {
+    s.s->refuse("rate");  // still backing off after failed handshakes
+    endSession(s, true);
+    return;
+  }
+  bool alive = s.s->feed(p, n, [&](const std::string& m) { onMessage(s, m); });
+  if (s.s && s.s->takeJustReady()) onReady(s);
+  if (!alive) endSession(s, true);
+}
+
+static void drainEvents() {
+  Event e;
+  int guard = 64;  // bounded work per loop
+  while (guard-- && xQueueReceive(s_evtQ, &e, 0) == pdTRUE) {
+    Slot& s = s_slots[e.slot & 1];
+    if (e.kind == 0) {
+      openSession(s);
+    } else if (e.kind == 2) {
+      if (s.s) {
+        s.s->close("transport");
+        endSession(s, false);
+      }
+    } else {
+      onBytes(s, e.data, e.len);
+    }
+    free(e.data);
+  }
+}
+
+static void serviceSlot(Slot& s) {
+  if (!s.s) return;
+  uint32_t now = millis();
+  if (s_evtOverflow[(int)s.t]) {
+    s.s->close("overflow");
+    endSession(s, true);
+    return;
+  }
+  bool ready = s.s->state() == Session::St::Ready;
+  if (!ready && now - s.openedMs > HANDSHAKE_MS) {
+    s.s->close("timeout");
+    endSession(s, true);
+    return;
+  }
+  if (now - s.lastRxMs > IDLE_MS) {
+    s.s->close("idle");
+    endSession(s, true);
+    return;
+  }
+  if (!ready) return;
+  if (s.obdMs && now - s.lastObd >= s.obdMs) {
+    s.lastObd = now;
+    if (obd::ignitionOn()) sendBuilt(s, "obd", "obd");
+  }
+  if (s.locMs && now - s.lastLoc >= s.locMs) {
+    s.lastLoc = now;
+    sendBuilt(s, "loc", "loc");
+  }
+}
+
+static void drainTap() {
+  TapItem it;
+  while (xQueueReceive(s_tapQ, &it, 0) == pdTRUE) {
+    for (Slot& s : s_slots)
+      if (s.s && s.s->state() == Session::St::Ready) sendData(s, it.type, it.payload, it.len);
+    free(it.payload);
+  }
+}
+
+static void task(void*) {
+  s_hb = sup::registerTask("local", 30000);
+  bool ble = blelink::begin();
+  uint32_t lastTick = 0;
+  for (;;) {
+    sup::beat(s_hb);
+    wifilink::poll();
+    drainEvents();
+    for (Slot& s : s_slots) serviceSlot(s);
+    drainTap();
+    if (ble && millis() - lastTick >= 1000) {
+      lastTick = millis();
+      blelink::tick();
+    }
+    vTaskDelay(pdMS_TO_TICKS(s_anyReady ? 10 : 50));
+  }
+}
+
+void begin() {
+  s_evtQ = xQueueCreate(EVT_DEPTH, sizeof(Event));
+  s_tapQ = xQueueCreate(TAP_DEPTH, sizeof(TapItem));
+  bus::setTap(tap);
+  // ECDH / ECDSA (mbedTLS) and JSON need a roomy stack
+  xTaskCreatePinnedToCore(task, "local", 12288, nullptr, 3, nullptr, 0);
+}
+
+void print(Print& out) {
+  blelink::print(out);
+  wifilink::print(out);
+  for (Slot& s : s_slots) {
+    const char* st = !s.s ? "none"
+                     : s.s->state() == Session::St::Ready ? "ready"
+                     : s.s->state() == Session::St::Closed ? "closed"
+                                                          : "handshake";
+    out.printf("session %s: %s%s%s, live obd %lu ms loc %lu ms\n", s.t == Transport::Ble ? "ble" : "tcp", st,
+               s.s && s.s->state() == Session::St::Ready ? " as " : "",
+               s.s && s.s->state() == Session::St::Ready ? roleName(s.s->role()) : "", (unsigned long)s.obdMs,
+               (unsigned long)s.locMs);
+  }
+  out.printf("sessions ready %lu, failed handshakes %lu, back-off %lu ms\n", (unsigned long)s_ready,
+             (unsigned long)s_failed, (unsigned long)s_backoffMs);
+}
+
+}  // namespace local

@@ -19,6 +19,7 @@
 #include "services/gnss.h"
 #include "services/wifiloc.h"
 #include "services/immob/immob.h"
+#include "services/local/local_link.h"
 #include "services/mqtt_client.h"
 #include "services/obd/obd.h"
 #include "services/offline_store.h"
@@ -75,6 +76,7 @@ static void cGnss(int, char**, Print& out) { gnss::print(out); }
 static void cObd(int, char**, Print& out) { obd::print(out); }
 static void cPids(int, char**, Print& out) { obd::printPids(out); }
 static void cTasks(int, char**, Print& out) { sup::printTasks(out); }
+static void cLocal(int, char**, Print& out) { local::print(out); }
 
 static void cCounters(int, char**, Print& out) {
   forEachCounter([&](const char* n, uint32_t v) { out.printf("%-20s %lu\n", n, (unsigned long)v); });
@@ -301,6 +303,7 @@ static const Command COMMANDS[] = {
   {"alerts",   "alert rules summary (set|get|clear: E2EE only)",  alerts::console},
   {"can",      "sniff on|off | rescan | send <id> <hex>",         cCan},
   {"tasks",    "task stacks, heartbeats, heap",                   cTasks},
+  {"local",    "app local link: BLE / Wi-Fi sessions",            cLocal},
   {"counters", "telemetry counters",                              cCounters},
   {"queue",    "offline message queue [clear]",                   cQueue},
   {"logs",     "recent log lines [bytes]",                        cLogs},

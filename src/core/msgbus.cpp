@@ -11,10 +11,13 @@ namespace bus {
 
 static QueueHandle_t s_q;
 static PrivateSink s_sink = nullptr;
+static volatile Tap s_tap = nullptr;
 
 void setPrivateSink(PrivateSink sink) { s_sink = sink; }
+void setTap(Tap tap) { s_tap = tap; }
 
 bool publishPrivate(const char* type, const char* payload, uint8_t qos, bool retain, bool persist) {
+  if (Tap t = s_tap) t(type, payload, strlen(payload));
   if (s_sink) return s_sink(type, payload, strlen(payload), qos, retain, persist);
   CNT_INC(e2ee_withheld);
   return false;
@@ -46,6 +49,7 @@ void release(OutMsg* m) {
 bool publish(const char* suffix, const char* payload, uint8_t qos, bool retain, bool persist) {
   if (dataclass::isPrivateSuffix(suffix)) return publishPrivate(suffix, payload, qos, retain, persist);
   size_t len = strlen(payload);
+  if (Tap t = s_tap) t(suffix, payload, len);
   if (len > MAX_PAYLOAD) { LOGE("BUS", "payload too large (%u) for %s", (unsigned)len, suffix); return false; }
   OutMsg* m = make(suffix, payload, len, qos, retain, persist);
   if (!m) { CNT_INC(msg_dropped); return false; }

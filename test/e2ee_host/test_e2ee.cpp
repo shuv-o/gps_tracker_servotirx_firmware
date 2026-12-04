@@ -420,13 +420,23 @@ static void testMustFail() {
     } else if (op == "verify") {
       Bytes m = hex(c["msg_hex"].as<const char*>()), s = b64(c["sig"]);
       accepted = verify(key(c["public"]).pub, m.data(), m.size(), s.data());
+    } else if (op == "local_open") {  // local link frame (E2EE_PROTOCOL §14.1): wrong counter / direction
+      Bytes k = hex(V["local"][std::string("expect_") + c["key"].as<std::string>() + "_hex"].as<const char*>());
+      Bytes body = hex(c["body_hex"].as<const char*>()), pt;
+      uint64_t ctr = c["counter"].as<uint64_t>();
+      uint8_t nonce[12] = {0};
+      for (int i = 0; i < 8; i++) nonce[4 + i] = (uint8_t)(ctr >> (56 - 8 * i));
+      Tlv aad("svx-local-frame-v1");
+      aad.str(c["dir"].as<const char*>());
+      accepted = body.size() > 17 && body[0] == 1 &&
+                 aeadDecrypt(k.data(), nonce, body.data() + 1, body.size() - 1, aad.data(), aad.size(), pt);
     } else {
       printf("unknown must_fail op %s\n", op.c_str());
     }
     CHECK(!accepted, name.c_str());
     n++;
   }
-  CHECK(n == 5, "all 5 must_fail cases ran");
+  CHECK(n == (int)V["must_fail"].size() && n >= 8, "all must_fail cases ran");
 }
 
 int main(int argc, char** argv) {

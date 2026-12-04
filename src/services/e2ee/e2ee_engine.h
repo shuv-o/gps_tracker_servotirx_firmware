@@ -53,6 +53,7 @@
 #include <string>
 
 #include "services/e2ee/e2ee_proto.h"
+#include "services/local/local_proto.h"
 
 namespace e2ee {
 
@@ -150,6 +151,10 @@ class Engine {
   void tick();
 
   bool paired();
+  // Local link (E2EE_PROTOCOL §14, services/local): the pinned trust anchors (imei, group,
+  // epoch, gks_pub, OS key + version) and a signature with the device key DS.
+  bool localPins(local::Pins& out);
+  bool signDs(const uint8_t* msg, size_t len, uint8_t sig[64]);
   void infoJson(JsonObject o);  // info.e2ee {"v":1,"dk","ds","paired","grp","ep"}
   bool pairingCode(std::string& out);
   std::string describe();       // console "e2ee info"

@@ -17,4 +17,7 @@ const char* fwVersion();
 void buildInfo(String& out);     // plaintext info: device, bus state, info.e2ee (no VIN/PIDs)
 bool sendVehicleInfo();          // VIN + PIDs, sealed e2e/info (withheld while unpaired)
 bool send(const char* what);    // "loc" | "obd" | "dtc" | "health" | "info"
+// Builds a payload WITHOUT publishing it - for the local link (services/local): "loc" (no
+// Wi-Fi scan), "obd", "dtc", "vehicle" (VIN + PIDs + immobilizer, the sealed e2e/info part).
+bool build(const char* what, String& out);
 }  // namespace report

@@ -7,6 +7,7 @@
 //    obd     core1 prio6  TCAN4550 + OBD-II
 //    app     core1 prio3  reporting policy, LED
 //    console core0 prio2  USB serial command line
+//    local   core0 prio3  app local link: BLE / Wi-Fi sessions, live stream (services/local)
 //    loop    core1 prio1  supervisor (watchdogs, safe mode, OTA confirm deadline), parked CPU clock
 //
 //  See docs/ARCHITECTURE.md and docs/MQTT_PROTOCOL.md
@@ -26,6 +27,7 @@
 #include "services/e2ee/e2ee.h"
 #include "services/gnss.h"
 #include "services/immob/immob.h"
+#include "services/local/local_link.h"
 #include "services/obd/obd.h"
 #include "services/offline_store.h"
 #include "services/power.h"
@@ -52,6 +54,7 @@ void setup() {
   gnss::begin();
   obd::begin();
   alerts::begin();  // after e2ee + obd: NVS "alerts", on-device alert rules (docs/ALERTS.md)
+  local::begin();   // after e2ee: app local link over BLE / Wi-Fi (E2EE_PROTOCOL §14)
 
   cell::start();
   if (!sup::safeMode()) obd::start();

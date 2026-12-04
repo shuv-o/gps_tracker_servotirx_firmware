@@ -112,28 +112,38 @@ void onPair(const char* json, size_t len) {
   if (err) LOGW(TAG, "PairRequest rejected: %s", err);
 }
 
+// Executor of authenticated, class-checked commands - E2EE commands (e2e/cmd) and local
+// link sessions (services/local) share it, so both behave exactly alike.
+bool execCommand(const std::string& id, const std::string& line, const std::string& args, std::string& out) {
+  // Commands with their own executor (class already checked by the caller):
+  //   alerts set|get|clear  needs the args object (the config) - not a console line
+  //   diag read             needs the command id (echoed as "req" in the e2e/diag report)
+  //   immobilize ...        needs the handler's own ok ("immobilizer not fitted" is ok:false)
+  auto first = [&](const char* w) {
+    size_t n = strlen(w);
+    return line.size() >= n && !strncasecmp(line.c_str(), w, n) &&
+           (line.size() == n || line[n] == ' ' || line[n] == '\t');
+  };
+  if (first("alerts")) return alerts::command(line, args, out);
+  if (first("diag")) return obd::diagCommand(id, line, out);
+  if (first("immobilize")) return immob::command(line, out);
+  String o;
+  bool ok = cmd::runCaptured(line.c_str(), o);
+  out.assign(o.c_str(), o.length());
+  return ok;
+}
+
 void onCmd(const char* json, size_t len) {
   if (!s_ok) return;
-  s_eng.onCmdEnvelope(json, len, [](const std::string& id, const std::string& line, const std::string& args,
-                                    std::string& out) {
-    // Commands with their own executor (class already checked by the engine):
-    //   alerts set|get|clear  needs the args object (the config) - not a console line
-    //   diag read             needs the command id (echoed as "req" in the e2e/diag report)
-    //   immobilize ...        needs the handler's own ok ("immobilizer not fitted" is ok:false)
-    auto first = [&](const char* w) {
-      size_t n = strlen(w);
-      return line.size() >= n && !strncasecmp(line.c_str(), w, n) &&
-             (line.size() == n || line[n] == ' ' || line[n] == '\t');
-    };
-    if (first("alerts")) return alerts::command(line, args, out);
-    if (first("diag")) return obd::diagCommand(id, line, out);
-    if (first("immobilize")) return immob::command(line, out);
-    String o;
-    bool ok = cmd::runCaptured(line.c_str(), o);
-    out.assign(o.c_str(), o.length());
-    return ok;
-  });
+  s_eng.onCmdEnvelope(json, len, execCommand);
 }
+
+bool localPins(local::Pins& out) {
+  out = local::Pins();
+  return s_ok && s_eng.localPins(out);
+}
+
+bool signDs(const uint8_t* msg, size_t len, uint8_t sig[64]) { return s_ok && s_eng.signDs(msg, len, sig); }
 
 bool keyUpdate(const char* bundleJson, String& out) {
   std::string o;

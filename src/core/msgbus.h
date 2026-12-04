@@ -39,6 +39,11 @@ bool publishPrivate(const char* type, const char* payload, uint8_t qos = 1, bool
 typedef bool (*PrivateSink)(const char* type, const char* payload, size_t len, uint8_t qos, bool retain,
                             bool persist);
 void setPrivateSink(PrivateSink sink);
+// Local link tap (services/local, E2EE_PROTOCOL §14): sees every message published here -
+// plaintext ops types and E2EE-class payloads BEFORE sealing - so the tracker can forward it
+// to an authenticated app session. Must copy and return at once (called from any task).
+typedef void (*Tap)(const char* type, const char* payload, size_t len);
+void setTap(Tap tap);
 // Consumer side (cellular task)
 OutMsg* take(uint32_t waitMs);
 void release(OutMsg* m);

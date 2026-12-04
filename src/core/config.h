@@ -75,6 +75,9 @@ struct Config {
   int32_t pwr_eco;           // 1 = 80 MHz CPU while parked (services/power.h)
   int32_t modem_sleep;       // 1 = A7672 sleeps (AT+CSCLK=1, DTR) while parked and idle
   int32_t gnss_park_s;       // GNSS poll interval while parked
+  int32_t ble_en;            // 1 = local link over Bluetooth LE for the app (E2EE_PROTOCOL §14)
+  int32_t ble_adv_ms;        // BLE advertising interval (doubled while parked)
+  int32_t wifi_ap_ttl_s;     // local Wi-Fi access point: off after N s without a session
   int32_t safe_resets;       // abnormal resets in 10 min that trigger safe mode
 };
 

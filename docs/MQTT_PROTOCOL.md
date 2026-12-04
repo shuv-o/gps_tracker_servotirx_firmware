@@ -455,9 +455,15 @@ ciphertext limit 6144 B).
 | `e2ee pairing-code` | `SVX1:<IMEI>:<base32>` for the label |
 | `e2ee factory-reset confirm` | erase keys, pins, DEKs, replay ring; generate a new identity → new label needed (unpair / transfer) |
 
+Local link (app <-> tracker over BLE / Wi-Fi, not MQTT): web portal
+`docs/E2EE_PROTOCOL.md` §14, firmware `docs/ARCHITECTURE.md` "Local link". It carries the
+same payloads as the topics above (`{"t":"data","type":"loc","p":{...}}`), sealed per session;
+console `local` shows its state.
+
 Counters (`health.cnt`): `e2ee_sealed e2ee_withheld e2ee_keyx e2ee_pair_ok e2ee_pair_fail
 e2ee_bundle_ok e2ee_bundle_rej e2ee_cmd_ok e2ee_cmd_rej`; alerts: `alert_raised alert_drop`;
-diagnosis / immobilizer: `diag_sent diag_fail diag_refused immob_changes`.
+diagnosis / immobilizer: `diag_sent diag_fail diag_refused immob_changes`; local link:
+`local_sessions local_auth_fail local_drop local_cmds local_wifi_on`.
 
 ## OTA
 

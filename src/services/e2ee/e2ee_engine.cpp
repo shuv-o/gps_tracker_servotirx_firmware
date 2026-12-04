@@ -168,6 +168,30 @@ bool Engine::paired() {
   return _paired;
 }
 
+// ------------------------------------------------------------------ local link (§14)
+bool Engine::localPins(local::Pins& out) {
+  Guard g(_mtx);
+  out = local::Pins();
+  if (!_ready || !_paired) return true;  // valid answer: not paired
+  out.paired = true;
+  out.imei = _pinImei;
+  out.grp = _pin.grp;
+  out.epoch = _pin.epoch;
+  out.osv = _pin.osv;
+  memcpy(out.gks, _pin.gks, 65);
+  memcpy(out.os, _pin.os, 65);
+  return true;
+}
+
+bool Engine::signDs(const uint8_t* msg, size_t len, uint8_t sig[64]) {
+  Guard g(_mtx);
+  KeyPair ds;
+  if (!_ready || !loadIdentity(nullptr, &ds, nullptr)) return false;
+  bool ok = crypto::sign(ds.d, msg, len, sig);
+  ds.wipe();
+  return ok;
+}
+
 // ------------------------------------------------------------------ DEKs (§7.1)
 void Engine::saveDeks() { _p.save("deks", &_deks, sizeof _deks); }
 

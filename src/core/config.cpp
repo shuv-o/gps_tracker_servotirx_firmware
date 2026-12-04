@@ -76,6 +76,9 @@ static const CfgItem ITEMS[] = {
   I (pwr_eco,        1, 0, 1,       "parked (ignition off 2 min): CPU 80 MHz to save the car battery"),
   I (modem_sleep,    1, 0, 1,       "parked + idle: modem sleeps (CSCLK/DTR), wakes for network data"),
   I (gnss_park_s,    30, 2, 600,    "GNSS poll interval while parked (towing detected within this)"),
+  I (ble_en,         1, 0, 1,       "app local link over Bluetooth LE (group members only; reboot to apply)"),
+  I (ble_adv_ms,     1000, 100, 10000, "BLE advertising interval (ms), doubled while parked"),
+  I (wifi_ap_ttl_s,  300, 30, 3600,  "app Wi-Fi access point turns off after N s without a session"),
   I (safe_resets,    4, 2, 20,      "abnormal resets in 10 min -> safe mode"),
 };
 // clang-format on

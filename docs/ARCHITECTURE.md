@@ -22,6 +22,7 @@ src/
     modem_hw.*          PWRKEY / RESET / DTR / STATUS / RI
     tcan4550.*          CAN controller (SPI, M_CAN)
     status_led.*        RGB LED patterns
+    wifi_radio.*        Wi-Fi arbiter: STA scans (wifiloc) and the SoftAP (local link) share the radio
   services/             behaviour
     cellular.*          network state machine, recovery, 4G→2G failover, delivery
     mqtt_client.*       A7672 native MQTT
@@ -46,6 +47,11 @@ src/
     immob/              immobilizer relay (web portal docs/DIAGNOSTICS.md §2)
       immob_engine.*    pure C++: off/pending/on state machine + safety rules (host-testable)
       immob.*           glue: config pin, GPIO, NVS "immob", 1 Hz samples, sealed event + info
+    local/              local link app <-> tracker over BLE / Wi-Fi AP (E2EE_PROTOCOL.md §14)
+      local_proto.*     pure C++: frames, handshake state machine, sealed session, adv tag (host-testable)
+      local_link.*      glue: event queue, sessions per transport, bus tap, snapshot, live, cmd, wifi
+      ble_link.*        NimBLE GATT server, rotating advertising tag + random address
+      wifi_link.*       on-request SoftAP SVX-xxxx + TCP 7300 (TTL wifi_ap_ttl_s)
     alerts/             on-device alert rules (web portal docs/ALERTS.md)
       alert_engine.*    pure C++: config validation, geofences, rules, rate limits (host-testable)
       alerts.*          glue: NVS "alerts", 1 Hz samples from gnss/obd, sealed e2e/alert
@@ -55,6 +61,7 @@ test/alerts_host/       host test of the alert engine (test_alerts), run.sh
 test/diag_host/         host test of the diagnosis (simulated 2-ECU vehicle, truncation, gate), run.sh
 test/immob_host/        host test of the immobilizer state machine, run.sh
 test/fwsig_host/        host test of signed OTA (shared vector "firmware") + tools/fw_sign.py cross-check
+test/local_host/        host test of the local link (shared vector "local", handshake, roles, tamper)
 test/netloc_host/, test/wifiloc_host/  host tests of the network-location / Wi-Fi filters
 tools/fw_sign.py        release signing: keygen / sign / verify (private key stays offline)
 docs/                   this file, MQTT_PROTOCOL.md
@@ -66,6 +73,7 @@ docs/                   this file, MQTT_PROTOCOL.md
 | cell | 0 | 5 | modem UART (exclusively): network, MQTT, GNSS, OTA, delivery, remote commands | 90 s |
 | obd | 1 | 6 | TCAN4550 SPI | 60 s |
 | app | 1 | 3 | reporting policy, LED | 30 s |
+| local | 0 | 3 | local link sessions (BLE + TCP), live stream | – |
 | console | 0 | 2 | USB serial | – |
 | loop | 1 | 1 | supervisor tick | – |
 
@@ -141,6 +149,27 @@ app task 1 Hz (also safe mode): gnss speed (live fix ≤ 5 s) + obd speed / rpm 
   read once at boot; pins outside `immob::pinAllowed` are refused (treated as not fitted).
 - Fail closed: no valid speed source = not stationary; `off` releases before saving and a
   failed save is retried every second; a `pending` that cannot be saved is refused.
+
+## Local link (data path)
+Near the vehicle the app talks to the tracker directly (web portal `docs/E2EE_PROTOCOL.md`
+§14) - no cloud round trip, same E2EE guarantees:
+```
+app ── BLE (always, while paired) ─┐
+app ── Wi-Fi AP + TCP 7300 (on request) ┴─> local::rx -> event queue -> task "local"
+   -> Session: H1 hello -> H2 signed with DS -> H3 auth with GKs (current epoch, member)
+      or OS (pinned version, admin) -> sealed frames (AES-GCM, per direction, counters)
+   -> ready + snapshot (info, vehicle, loc, obd, dtc)
+bus::publish / publishPrivate ── tap ──> {"t":"data"} to ready sessions (local only)
+"cmd" -> cmdclass::allowedE2e(role) -> e2ee::execCommand (immobilizer rules unchanged)
+```
+- Unpaired = no advertising, no link. Adverts carry no name, only a tag that rotates every
+  15 min with a random static address; only key-group members can recognise the car.
+- Failed handshakes back off (2 s doubling to 60 s, `rate`); handshake 10 s, idle 60 s.
+- One BLE and one TCP session at a time; frames ≤ 8192 B; queues bounded (events 96,
+  tap 24 - a full queue drops and counts `local_drop`).
+- Settings: `ble_en` (1), `ble_adv_ms` (1000; doubled while parked), `wifi_ap_ttl_s`
+  (300). Wi-Fi scans pause while the AP is up. Console `local` shows sessions, roles,
+  back-off and counters `local_sessions local_auth_fail local_drop local_cmds local_wifi_on`.
 
 ## Failover chains
 | area | chain |

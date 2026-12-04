@@ -52,10 +52,11 @@ static void addCell(JsonObject c) {
   if (n.rsrp) c["rsrp"] = n.rsrp;
 }
 
-static bool sendLoc() {
+// loc payload. forCloud adds the Wi-Fi scan (basement hints / learning samples for the
+// browser's Wi-Fi map); the local link's live stream (forCloud=false) leaves it out.
+static void locDoc(JsonDocument& d, bool forCloud) {
   LocInfo l;
   gnss::snapshot(l);
-  JsonDocument d;
   stamp(d);
   d["src"] = gnss::srcName(l.src);
   if (l.valid) {
@@ -81,9 +82,15 @@ static bool sendLoc() {
   d["ign"] = obd::ignitionOn();
   d["odo"] = serialized(String(l.odometerKm, 2));
   addCell(d["cell"].to<JsonObject>());
+  if (!forCloud) return;
   // no fix: basement hints; with a fix: an occasional learning sample (wifiloc.h)
   bool fix = l.valid && l.src == LocSrc::Gnss;
   wifiloc::addToLoc(d.as<JsonObject>(), fix, l.lat, l.lon);
+}
+
+static bool sendLoc() {
+  JsonDocument d;
+  locDoc(d, true);
   return publishDoc("loc", d);
 }
 
@@ -99,6 +106,28 @@ static bool sendDtc() {
   stamp(d);
   obd::dtcJson(d.as<JsonObject>());
   return publishDoc("dtc", d);
+}
+
+bool build(const char* what, String& out) {
+  JsonDocument d;
+  if (!strcmp(what, "loc")) {
+    locDoc(d, false);
+  } else if (!strcmp(what, "obd")) {
+    stamp(d);
+    obd::toJson(d.as<JsonObject>());
+  } else if (!strcmp(what, "dtc")) {
+    stamp(d);
+    obd::dtcJson(d.as<JsonObject>());
+  } else if (!strcmp(what, "vehicle")) {
+    stamp(d);
+    obd::vehicleJson(d["obd"].to<JsonObject>());
+    immob::infoJson(d["immob"].to<JsonObject>());
+  } else {
+    return false;
+  }
+  out = "";
+  serializeJson(d, out);
+  return true;
 }
 
 static bool sendHealth() {

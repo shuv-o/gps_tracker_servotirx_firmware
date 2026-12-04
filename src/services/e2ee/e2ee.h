@@ -14,6 +14,10 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 
+#include <string>
+
+#include "services/local/local_proto.h"
+
 namespace e2ee {
 bool begin();                                    // setup(): after offline::begin() + bus::begin()
 void tick();                                     // cellular task loop (self-throttled)
@@ -24,4 +28,9 @@ void onCmd(const char* json, size_t len);        // <root>/<id>/e2e/cmd
 bool keyUpdate(const char* bundleJson, String& out);
 bool osRotate(const char* json, String& out);
 void console(int argc, char** argv, Print& out);
+// Runs an authenticated, class-checked command (E2EE command or local link session).
+bool execCommand(const std::string& id, const std::string& line, const std::string& args, std::string& out);
+// Local link (services/local, E2EE_PROTOCOL §14)
+bool localPins(local::Pins& out);
+bool signDs(const uint8_t* msg, size_t len, uint8_t sig[64]);
 }  // namespace e2ee
