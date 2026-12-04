@@ -11,12 +11,13 @@ static const char* TAG = "PWR";
 static const uint32_t PARKED_FOR_MS = 120000;
 static const uint32_t ECO_MHZ = 80, FULL_MHZ = 240;
 static uint32_t s_offSince = 0;
+static bool s_off = false;  // ignition-off timer running
 static bool s_eco = false;
 
 static bool wantEco() {
   if (!cfg().pwr_eco || ota::inProgress()) return false;
-  if (obd::state() != obd::State::IgnOff) { s_offSince = 0; return false; }
-  if (!s_offSince) s_offSince = millis() | 1;
+  if (obd::state() != obd::State::IgnOff) { s_off = false; return false; }
+  if (!s_off) { s_off = true; s_offSince = millis(); }
   if (millis() - s_offSince < PARKED_FOR_MS) return false;
   LocInfo l;
   gnss::snapshot(l);
