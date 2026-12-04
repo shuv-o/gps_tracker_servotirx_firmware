@@ -8,6 +8,7 @@
 #include "core/deadline.h"
 #include "core/log.h"
 #include "core/privacy.h"
+#include "drivers/wifi_radio.h"
 
 namespace wifiloc {
 
@@ -35,11 +36,12 @@ struct Lock {
 
 void begin() {
   if (!s_mtx) s_mtx = xSemaphoreCreateMutex();
+  radio::begin();
 }
 
 static void radioOff() {
   WiFi.scanDelete();
-  WiFi.mode(WIFI_OFF);  // frees the Wi-Fi driver's RAM and stops the RF
+  radio::staOff();  // radio fully off (RAM freed, RF stopped) unless the app's access point is up
   s_radioOn = false;
   s_startedMs = 0;
 }
@@ -49,10 +51,9 @@ static bool start(bool withFix = false, double lat = 0, double lon = 0) {
   s_runWithFix = withFix;
   s_runLat = lat;
   s_runLon = lon;
+  if (radio::apActive()) return false;  // the app's local link uses the radio (wifi_radio.h)
   if (!s_radioOn) {
-    WiFi.persistent(false);         // never write Wi-Fi settings to flash
-    WiFi.setAutoReconnect(false);   // scan only: the tracker never joins a network
-    if (!WiFi.mode(WIFI_STA)) {
+    if (!radio::staOn()) {  // scan only: the tracker never joins a network
       CNT_INC(wifi_fail);
       LOGW(TAG, "radio start failed");
       return false;
