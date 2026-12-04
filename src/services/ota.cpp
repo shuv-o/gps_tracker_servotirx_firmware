@@ -1,5 +1,6 @@
 #include "services/ota.h"
 #include <Update.h>
+#include "core/clock.h"
 #include "core/counters.h"
 #include "core/log.h"
 #include "core/msgbus.h"
@@ -22,9 +23,11 @@ static volatile uint8_t s_pct = 0;
 bool inProgress() { return s_busy; }
 uint8_t progress() { return s_pct; }
 
+// Same shape as every other event (bus::event): {"ts","up","ev":"ota","d":{state,pct,...}}.
 static void notify(AtChannel& at, const char* state, const char* extra) {
   char buf[320];
-  snprintf(buf, sizeof buf, "{\"ev\":\"ota\",\"state\":\"%s\",\"pct\":%u%s%s}", state, s_pct, extra ? "," : "",
+  snprintf(buf, sizeof buf, "{\"ts\":%lu,\"up\":%lu,\"ev\":\"ota\",\"d\":{\"state\":\"%s\",\"pct\":%u%s%s}}",
+           (unsigned long)clockx::now(), (unsigned long)(millis() / 1000), state, s_pct, extra ? "," : "",
            extra ? extra : "");
   // publish directly: the delivery loop is blocked while we download
   mqtt::publish(at, "event", buf, strlen(buf), 0, false);
