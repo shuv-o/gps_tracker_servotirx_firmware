@@ -13,3 +13,6 @@ test/wifiloc_host/build/
 test/netloc_host/build/
 test/fwsig_host/build/
 __pycache__/
+
+# macOS Finder metadata
+.DS_Store
