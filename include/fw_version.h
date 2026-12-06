@@ -3,5 +3,5 @@
 // with a strictly newer version (services/ota.h); the USB console may force same/older.
 // tools/fw_sign.py reads these three values and checks they are inside the built image.
 #define FW_NAME     "fleet-tracker"
-#define FW_VERSION  "1.1.4"
+#define FW_VERSION  "1.1.5"
 #define HW_REVISION "Nabil-V0.3"

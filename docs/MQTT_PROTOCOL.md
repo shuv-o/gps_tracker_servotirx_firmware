@@ -105,6 +105,10 @@ plaintext format documented below.
  "obd_spd":43,"mv":true,"ign":true,"odo":1234.56,
  "cell":{"mcc":"470","mnc":"02","tac":"0xC1EE","cid":33440526,"rat":"LTE","csq":31,"rsrp":-79}}
 ```
+`mv` = vehicle moving, **debounced** (10 s of movement to start, 60 s still to stop; GNSS
+speed ≥ `move_kmh` or OBD speed). `spd` = GNSS speed, reported as 0 while not moving and below
+`move_kmh` (a standing receiver jitters by a few km/h). Raw OBD speed is in `obd_spd`.
+Firmware ≤ 1.1.4 sent the raw per-fix flag and speed.
 `src` = location source, best first:
 
 | src | meaning |

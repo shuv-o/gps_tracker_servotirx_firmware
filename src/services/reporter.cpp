@@ -55,6 +55,11 @@ static void addCell(JsonObject c) {
 
 // loc payload. forCloud adds the Wi-Fi scan (basement hints / learning samples for the
 // browser's Wi-Fi map); the local link's live stream (forCloud=false) leaves it out.
+// Vehicle moving, debounced in schedule() (10 s to start, 60 s to stop). Sent as loc.mv: a
+// standing GNSS jitters by a few km/h, and the raw per-fix flag would flip Driving/Parked
+// in the apps every second in live mode.
+static bool s_moving = false;
+
 static void locDoc(JsonDocument& d, bool forCloud) {
   LocInfo l;
   gnss::snapshot(l);
@@ -67,7 +72,9 @@ static void locDoc(JsonDocument& d, bool forCloud) {
     d["fix_ts"] = l.fixEpoch;
     d["age"] = l.ageMs / 1000;
     if (l.src == LocSrc::Gnss) {
-      d["spd"] = serialized(String(l.speedKmh, 1));
+      // stationary filter: a parked vehicle reports 0, not the GNSS jitter below move_kmh
+      const float spd = !s_moving && l.speedKmh < cfg().move_kmh ? 0.0f : l.speedKmh;
+      d["spd"] = serialized(String(spd, 1));
       d["crs"] = (int)l.course;
       d["hdop"] = serialized(String(l.hdop, 1));
       d["sat"] = l.sats;
@@ -79,7 +86,7 @@ static void locDoc(JsonDocument& d, bool forCloud) {
   bool obdOk;
   float v = obd::speedKmh(&obdOk);
   if (obdOk) d["obd_spd"] = (int)v;
-  d["mv"] = l.moving || (obdOk && v >= cfg().move_kmh);
+  d["mv"] = s_moving;  // debounced (see s_moving); raw speed is in spd / obd_spd
   d["ign"] = obd::ignitionOn();
   d["odo"] = serialized(String(l.odometerKm, 2));
   addCell(d["cell"].to<JsonObject>());
@@ -257,7 +264,6 @@ bool send(const char* what) {
 static double s_lastLat = 0, s_lastLon = 0;
 static float s_lastCourse = -1;
 static uint32_t s_lastLocMs = 0, s_lastObdMs = 0, s_lastHealthMs = 0;
-static bool s_moving = false;
 static uint32_t s_moveChangeMs = 0;
 static bool s_prevIgn = false, s_prevFix = false;
 
