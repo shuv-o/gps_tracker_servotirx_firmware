@@ -823,6 +823,7 @@ static void testClassifier() {
   CHECK(classify("status") == OPS_READ && classify("STATUS") == OPS_READ && classify("") == OPS_READ, "ops read");
   CHECK(classify("led") == MEMBER && classify("LED") == MEMBER && classify("led test") == OPS_ADMIN,
         "led: shows immobilizer state -> member; lamp test -> ops admin");
+  CHECK(classify("live 60") == OPS_ADMIN && classify("live") == OPS_READ, "live: server may raise the loc rate");
   CHECK(classify("report loc") == OPS_READ && classify("logs 2000") == OPS_READ && classify("config get x") == OPS_READ,
         "ops read 2");
   CHECK(classify("reboot") == OPS_ADMIN && classify("ota http://x") == OPS_ADMIN &&

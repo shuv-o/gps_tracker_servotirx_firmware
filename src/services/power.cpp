@@ -26,7 +26,16 @@ static bool computeParked() {
   return !(l.valid && l.src == LocSrc::Gnss && l.ageMs < 60000 && l.speedKmh > 5.0f);
 }
 
-bool parked() { return s_parked; }
+static volatile uint32_t s_liveUntil = 0;
+static volatile bool s_liveOn = false;
+
+void setLiveUntil(uint32_t untilMs) {
+  s_liveUntil = untilMs;
+  s_liveOn = untilMs != 0;
+}
+bool live() { return s_liveOn && (int32_t)(s_liveUntil - millis()) > 0; }
+
+bool parked() { return s_parked && !live(); }
 
 void tick() {
   bool p = computeParked();
@@ -34,7 +43,8 @@ void tick() {
     s_parked = p;
     LOGI(TAG, "%s", p ? "parked: slow polling, modem may sleep" : "active");
   }
-  bool want = p && cfg().pwr_eco && !ota::inProgress();
+  if (s_liveOn && !live()) s_liveOn = false;
+  bool want = parked() && cfg().pwr_eco && !ota::inProgress();
   if (want == s_eco) return;
   if (setCpuFrequencyMhz(want ? ECO_MHZ : FULL_MHZ)) {
     s_eco = want;

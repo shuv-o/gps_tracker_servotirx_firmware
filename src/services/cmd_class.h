@@ -67,6 +67,8 @@ inline Cls classify(const char* line) {
   if (is("immobilize")) return !strcmp(w1, "status") ? MEMBER : ADMIN;
   // `led` shows the immobilizer state (E2EE-class) -> member; `led test` is a harmless lamp test
   if (is("led")) return arg ? OPS_ADMIN : MEMBER;
+  // live map: "live <s>" only raises the loc rate (sealed loc stays E2EE) - the portal sends it
+  if (is("live")) return arg ? OPS_ADMIN : OPS_READ;
   if (is("gps")) return arg ? OPS_ADMIN : MEMBER;
   if (is("dtc")) return !strcmp(w1, "clear") ? ADMIN : MEMBER;
   if (is("at") || is("mobilize") || is("geofence")) return ADMIN;

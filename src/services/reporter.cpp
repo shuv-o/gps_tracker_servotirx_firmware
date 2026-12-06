@@ -89,10 +89,44 @@ static void locDoc(JsonDocument& d, bool forCloud) {
   wifiloc::addToLoc(d.as<JsonObject>(), fix, l.lat, l.lon);
 }
 
-static bool sendLoc() {
+static bool sendLoc(bool persist = true) {
   JsonDocument d;
   locDoc(d, true);
-  return publishDoc("loc", d);
+  return publishDoc("loc", d, persist);
+}
+
+// ------------------------------------------------------------------ live mode
+static const char* TAG = "RPT";
+static volatile uint32_t s_liveUntilMs = 0;  // 0 = off
+
+void live(uint32_t seconds) {
+  if (seconds > LIVE_MAX_S) seconds = LIVE_MAX_S;
+  uint32_t until = seconds ? millis() + seconds * 1000UL : 0;
+  if (seconds && !until) until = 1;
+  s_liveUntilMs = until;
+  power::setLiveUntil(until);
+}
+
+uint32_t liveRemainingS() {
+  const uint32_t until = s_liveUntilMs;
+  if (!until) return 0;
+  const int32_t left = (int32_t)(until - millis());
+  return left > 0 ? (uint32_t)left / 1000 + 1 : 0;
+}
+
+static bool liveActive() {
+  if (!s_liveUntilMs) return false;
+  if (liveRemainingS()) return true;
+  s_liveUntilMs = 0;
+  LOGI(TAG, "live mode ended");
+  return false;
+}
+
+// Interval in live mode: rpt_live_s, at least 3 s on 2G (a publish takes 1-3 s there).
+static uint32_t liveIntervalMs() {
+  uint32_t s = (uint32_t)cfg().rpt_live_s;
+  if (cell::onGsm() && s < 3) s = 3;
+  return (s ? s : 1) * 1000UL;
 }
 
 static bool sendObd() {
@@ -264,24 +298,34 @@ static void schedule() {
     bus::event(fix ? "gnss_fix" : "gnss_lost", d);
   }
 
-  // location
-  uint32_t interval = (s_moving ? c.rpt_move_s : c.rpt_park_s) * 1000UL;
-  bool due = now - s_lastLocMs >= interval || !s_lastLocMs;
-  if (!due && s_moving && fix) {
-    if (c.rpt_dist_m && distM(s_lastLat, s_lastLon, l.lat, l.lon) >= c.rpt_dist_m) due = true;
-    if (c.rpt_head_deg && s_lastCourse >= 0 && l.speedKmh > 15) {
-      float dh = fabsf(l.course - s_lastCourse);
-      if (dh > 180) dh = 360 - dh;
-      if (dh >= c.rpt_head_deg) due = true;
+  // location - live mode first: someone watches the live map (not stored when offline)
+  if (liveActive() && mqtt::connected()) {
+    if (now - s_lastLocMs + 150 >= liveIntervalMs()) {  // schedule() runs ~1 Hz: allow jitter
+      sendLoc(false);
+      s_lastLocMs = now;
+      s_lastLat = l.lat;
+      s_lastLon = l.lon;
+      s_lastCourse = fix ? l.course : -1;
     }
-  }
-  if (due && now - s_lastLocMs >= 1000) {
-    sendLoc();
-    s_lastLocMs = now;
-    s_lastLat = l.lat;
-    s_lastLon = l.lon;
-    s_lastCourse = fix ? l.course : -1;
-  }
+  } else {
+    uint32_t interval = (s_moving ? c.rpt_move_s : c.rpt_park_s) * 1000UL;
+    bool due = now - s_lastLocMs >= interval || !s_lastLocMs;
+    if (!due && s_moving && fix) {
+      if (c.rpt_dist_m && distM(s_lastLat, s_lastLon, l.lat, l.lon) >= c.rpt_dist_m) due = true;
+      if (c.rpt_head_deg && s_lastCourse >= 0 && l.speedKmh > 15) {
+        float dh = fabsf(l.course - s_lastCourse);
+        if (dh > 180) dh = 360 - dh;
+        if (dh >= c.rpt_head_deg) due = true;
+      }
+    }
+    if (due && now - s_lastLocMs >= 1000) {
+      sendLoc();
+      s_lastLocMs = now;
+      s_lastLat = l.lat;
+      s_lastLon = l.lon;
+      s_lastCourse = fix ? l.course : -1;
+    }
+  }  // not live
 
   // vehicle data
   bool ign = obd::ignitionOn();

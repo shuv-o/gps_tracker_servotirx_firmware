@@ -18,6 +18,21 @@ Until then `status` / `health` show `err: "no MQTT credentials (mqtt_user/mqtt_p
 A missing configuration is *not* treated as a network failure (no modem recovery).
 `mqtt_tls 0` is for lab brokers only and logs a warning.
 
+### Live mode (`live <seconds>`)
+While someone has the portal's live map open, the portal sends the plaintext ops-admin
+command `{"id":"live-<ts>","cmd":"live 60"}` to each online tracker on the page, and sends it
+again every 30 s while the page stays visible (web portal `docs/SYSTEM_DESIGN.md` §10.2).
+For `seconds` (max 300, `live 0` = stop) the tracker:
+- sends `loc` (sealed `e2e/loc` once paired, as always) every `rpt_live_s` (default **1 s**,
+  at least 3 s on 2G), moving or parked. Only while MQTT is connected: live points are
+  **not** stored offline, because a late live point is useless.
+- never counts as parked. GNSS polls every second, the modem does not sleep, and the CPU is not
+  slowed. When live mode ends, the normal policy (`rpt_move_s` / `rpt_park_s`) resumes.
+Answer: `"live 60s, loc every 1s"` / `"live off"`. `live` alone = status (ops read).
+Privacy: the command carries no data; the content stays E2EE. The server learns only that
+someone watches the map, which it knows anyway from the HTTP requests.
+Cost: about 0.4-1 KB per second per watched tracker (≈ 1.5-3.5 MB per hour of watching).
+
 ### Remote password change (`mqtt newpass`)
 
 The device password can be changed without physical access. The design rule: **no step
@@ -363,6 +378,7 @@ The command set is the same as the USB console – send `help`. The most useful 
 | command | |
 |---|---|
 | `status` | everything at a glance |
+| `live <s>` / `live 0` | live map mode: loc every `rpt_live_s` for s seconds (max 300), see "Live mode" |
 | `led` / `led test` | status LED meaning (member class: it can show the immobilizer) / lamp test (ops admin); `docs/STATUS_LED.md` |
 | `config list` / `config set <key> <value>` | change any setting remotely (saved in flash) |
 | `report loc\|obd\|dtc\|health\|info` | send a message now |

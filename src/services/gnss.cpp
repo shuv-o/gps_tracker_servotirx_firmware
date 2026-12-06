@@ -307,6 +307,7 @@ void step(AtChannel& at, bool netOnline) {
     // parked: each poll wakes the modem from sleep - poll slowly (towing still seen)
     int32_t every = cfg().gnss_poll_s;
     if (power::parked() && cfg().gnss_park_s > every) every = cfg().gnss_park_s;
+    if (power::live()) every = 1;  // live map watched: fresh fix every report (report::live)
     s_nextPollMs = after(every * 1000UL);
   }
   if (!ensureEngine(at)) { s_nextPollMs = after(30000); return; }

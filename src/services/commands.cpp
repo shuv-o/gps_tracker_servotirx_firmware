@@ -307,6 +307,24 @@ static void cReport(int argc, char** argv, Print& out) {
   out.printf("report %s -> %s\n", w, report::send(w) ? "queued" : "unknown (loc|obd|dtc|health|info)");
 }
 
+// Live mode (docs/MQTT_PROTOCOL.md "Live mode"): `live <seconds>` (0 = stop), `live` = status.
+static void cLive(int argc, char** argv, Print& out) {
+  if (argc > 1) {
+    char* end = nullptr;
+    const long s = strtol(argv[1], &end, 10);
+    if (!end || *end || s < 0) {
+      out.printf("error: usage: live <0-%lu seconds>\n", (unsigned long)report::LIVE_MAX_S);
+      return;
+    }
+    report::live((uint32_t)s);
+  }
+  const uint32_t left = report::liveRemainingS();
+  if (left)
+    out.printf("live %lus, loc every %lds\n", (unsigned long)left, (long)cfg().rpt_live_s);
+  else
+    out.println("live off");
+}
+
 static void cVer(int, char**, Print& out) {
   out.printf("%s %s built %s %s, hw %s\n", FW_NAME, FW_VERSION, __DATE__, __TIME__, HW_REVISION);
 }
@@ -338,6 +356,7 @@ static const Command COMMANDS[] = {
   {"modem",    "modem info | recover <1-5>",                      cModem},
   {"rat",      "auto | lte | gsm",                                cRat},
   {"report",   "send now: loc|obd|dtc|health|info",               cReport},
+  {"live",     "live map mode: live <seconds> (0 = stop)",         cLive},
   {"ota",      "<url> version= size= sha256= sig= signed update",  cOta},
   {"safemode", "on | off",                                        cSafe},
   {"reboot",   "restart the device",                              cReboot},

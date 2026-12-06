@@ -75,6 +75,7 @@ static const CfgItem ITEMS[] = {
   I (log_level,      3, 0, 5,       "0 off 1 err 2 warn 3 info 4 debug 5 verbose"),
   I (ota_confirm_s,  300, 60, 3600, "OTA health-confirm window"),
   I (pwr_eco,        1, 0, 1,       "parked (ignition off 2 min): CPU 80 MHz to save the car battery"),
+  I (rpt_live_s,     1, 1, 30,      "location interval in live mode (portal live map open; 2G: at least 3 s)"),
   I (led_bright,     40, 0, 255,    "status LED brightness (0 = off, hidden install; docs/STATUS_LED.md)"),
   I (modem_sleep,    1, 0, 1,       "parked + idle: modem sleeps (CSCLK/DTR), wakes for network data"),
   I (gnss_park_s,    30, 2, 600,    "GNSS poll interval while parked (towing detected within this)"),

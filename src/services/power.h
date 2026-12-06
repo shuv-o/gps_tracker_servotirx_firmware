@@ -22,5 +22,9 @@ bool eco();
 // Vehicle parked (ignition off >= 2 min, no GNSS movement) - read by cellular (modem
 // sleep, slower signal checks) and gnss (slower polling). Thread safe.
 bool parked();
+// Live mode (report::live, someone watches the live map): until `untilMs` (millis) the
+// vehicle never counts as parked - GNSS polls fast, the modem stays awake.
+void setLiveUntil(uint32_t untilMs);
+bool live();
 void print(Print& out);
 }  // namespace power
