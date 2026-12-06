@@ -1,5 +1,0 @@
----
-triple:          'x86_64-apple-darwin'
-binary-path:     '/Users/shuvo/Developments/Servotrix/servotrix_tracker/servotrix_gps_tracker_firmware/test/local_host/build/test_local'
-relocations:     []
-...

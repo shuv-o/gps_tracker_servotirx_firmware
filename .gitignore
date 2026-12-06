@@ -12,6 +12,8 @@ test/immob_host/build/
 test/wifiloc_host/build/
 test/netloc_host/build/
 test/fwsig_host/build/
+test/led_host/build/
+test/local_host/build/
 __pycache__/
 
 # macOS Finder metadata
