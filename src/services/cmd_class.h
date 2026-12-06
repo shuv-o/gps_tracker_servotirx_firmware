@@ -24,6 +24,7 @@
 // installer only: a wrong level or pin applied by a remote "config set" + "reboot" could
 // energize the relay of a moving car.
 #include <ctype.h>
+#include <stdio.h>
 #include <string.h>
 
 namespace cmdclass {
@@ -82,6 +83,28 @@ inline bool e2eOnly(const char* line) {
   words3(line, w0, w1, w2);
   if (!strcmp(w0, "diag")) return true;
   return !strcmp(w0, "immobilize") && strcmp(w1, "status") != 0;
+}
+
+// Secret-bearing lines are never echoed (cmd/resp) or logged: "mqtt newpass <pw>" and
+// "config set <key> <value>" for password / PIN keys (apn_pass, sim_pin, mqtt_pass,
+// mqtt_pass_old, ...). Writes the safe form ("mqtt newpass ***") to `out` and returns
+// true; returns false (out untouched) for every other line.
+inline bool redact(const char* line, char* out, size_t n) {
+  char w0[16] = "", w1[16] = "", w2[16] = "";
+  words3(line, w0, w1, w2);
+  if (!strcmp(w0, "mqtt") && !strcmp(w1, "newpass")) {
+    snprintf(out, n, "mqtt newpass ***");
+    return true;
+  }
+  if (!strcmp(w0, "config") && !strcmp(w1, "set") && w2[0]) {
+    size_t k = strlen(w2);
+    bool secret = strstr(w2, "pass") != nullptr || (k >= 4 && !strcmp(w2 + k - 4, "_pin"));
+    if (secret) {
+      snprintf(out, n, "config set %s ***", w2);
+      return true;
+    }
+  }
+  return false;
 }
 
 // Plaintext MQTT command (<root>/<id>/cmd).

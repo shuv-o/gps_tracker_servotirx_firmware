@@ -29,6 +29,13 @@ uint32_t session();
 bool publish(AtChannel& at, const char* suffix, const char* payload, size_t len, uint8_t qos, bool retain);
 void disconnect(AtChannel& at);
 void reconnectNow();
+// Remote password change (docs/MQTT_PROTOCOL.md "Remote password change"): keeps the
+// password of the current (connected = proven) session as mqtt_pass_old and stores `pw`
+// as mqtt_pass. The next connects use the new one; after 3 CONNECT failures in a row the
+// old one is tried; whichever is accepted first wins for good (event mqtt_cred).
+// Refuses (err set, nothing changed) when not connected or `pw` is not 8-63 chars of
+// A-Z a-z 0-9 - _ . ~ (it is quoted inside AT+CMQTTCONNECT).
+bool setNewPassword(const char* pw, String& err);
 // Incoming messages on the subscribed topics (exact match), heap copies.
 enum class InKind : uint8_t { Cmd, Pair, E2eCmd };
 struct Inbound {

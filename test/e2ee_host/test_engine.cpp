@@ -856,6 +856,22 @@ static void testClassifier() {
   CHECK(allowedE2e(MEMBER, false) && allowedE2e(OPS_READ, false) && !allowedE2e(ADMIN, false) &&
             !allowedE2e(OPS_ADMIN, false) && allowedE2e(ADMIN, true) && !allowedE2e(LOCAL, true),
         "e2e gate");
+  // remote password change: the password is never echoed or logged
+  char safe[48];
+  CHECK(classify("mqtt newpass abcdefgh") == OPS_ADMIN && classify("mqtt reconnect") == OPS_ADMIN && classify("mqtt") == OPS_READ,
+        "mqtt newpass/reconnect are ops-admin");
+  CHECK(redact("mqtt newpass Sup3r-Secret_pw", safe, sizeof safe) && !strcmp(safe, "mqtt newpass ***"), "newpass redacted");
+  CHECK(redact("MQTT NEWPASS x", safe, sizeof safe) && !strcmp(safe, "mqtt newpass ***"), "newpass redacted, any case");
+  CHECK(redact("config set mqtt_pass hunter22", safe, sizeof safe) && !strcmp(safe, "config set mqtt_pass ***"),
+        "config set mqtt_pass redacted");
+  CHECK(redact("config set mqtt_pass_old x", safe, sizeof safe) && redact("config set apn_pass x", safe, sizeof safe) &&
+            redact("config set sim_pin 1234", safe, sizeof safe) && !strcmp(safe, "config set sim_pin ***"),
+        "all secret keys redacted");
+  strcpy(safe, "untouched");
+  CHECK(!redact("config set rpt_move_s 5", safe, sizeof safe) && !redact("mqtt reconnect", safe, sizeof safe) &&
+            !redact("config get mqtt_pass", safe, sizeof safe) && !redact("status", safe, sizeof safe) &&
+            !strcmp(safe, "untouched"),
+        "other lines not redacted");
 }
 
 static void testSanitizer() {

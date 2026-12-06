@@ -18,6 +18,33 @@ Until then `status` / `health` show `err: "no MQTT credentials (mqtt_user/mqtt_p
 A missing configuration is *not* treated as a network failure (no modem recovery).
 `mqtt_tls 0` is for lab brokers only and logs a warning.
 
+### Remote password change (`mqtt newpass`)
+
+The device password can be changed without physical access. The design rule: **no step
+may lock the tracker out** - at every moment it holds a password the portal accepts.
+
+1. Portal (console → device → *Change password remotely*, tracker online): generates a
+   new password and keeps it as **pending**; the current password stays valid.
+2. Portal → `cmd` (plaintext, ops-admin, QoS 1), in this order:
+   `{"id":"cred-<n>","cmd":"mqtt newpass <new>"}` then `{"id":"cred-<n>-rc","cmd":"mqtt reconnect"}`.
+3. Tracker: `mqtt newpass` keeps the password it is **connected with right now** (proven
+   good) as `mqtt_pass_old`, stores the new one as `mqtt_pass` (NVS), replies `ok`.
+   `mqtt reconnect` reconnects with the new password.
+4. Portal: the first login with the pending password promotes it (the old one stops
+   working at that moment). Until then both passwords are accepted.
+5. Tracker after the reconnect, event `mqtt_cred` (ops):
+   * `{"state":"confirmed"}` - the new password was accepted; `mqtt_pass_old` is erased;
+   * `{"state":"rolled_back"}` - 3 consecutive CONNECT failures with the new password,
+     then a successful login with `mqtt_pass_old`: the tracker goes back to the old
+     password for good (`mqtt_pass` = old, `mqtt_pass_old` erased). The portal still shows
+     the change as pending; the operator cancels or retries it.
+
+Rules: the password is 8-63 characters of `A-Z a-z 0-9 - _ . ~` (it is placed in quotes
+in `AT+CMQTTCONNECT`); anything else is refused and nothing changes. The new password is
+**never echoed**: the reply, the device log and `config get` show `***`
+(`cmdclass::redact`, also for `config set <secret key>`). The portal keeps only hashes;
+the outbox row with the password is blanked once it has been published or has failed.
+
 Topic layout: `<topic_root>/<device_id>/<suffix>`
 
 - `topic_root` – config `topic_root` (default `fleet`)
@@ -186,6 +213,7 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
 | `net_blocked` | http - the operator intercepts data although DNS works (captive portal: no data package / blocked SIM); the plain-HTTP connectivity check answered this status instead of 204. No modem reset; instead the tracker refreshes its data session (LTE: radio re-registration - the default bearer cannot be renewed otherwise; 2G: new PDP context, every 3rd time a re-registration) after 2, 4, 6 … up to 15 min until data flows - operators apply a recharge only to a new session. |
 | `rat_fallback` / `rat_restore` | LTE→GSM failover and back |
 | `mqtt_lost` | – |
+| `mqtt_cred` | state `confirmed` / `rolled_back` (remote password change, see *Provisioning*) |
 | `ota` | state start/progress/installed/failed, pct, err |
 | `ota_confirmed` | new firmware passed its health check (rollback cancelled) |
 | `dtc_clear`, `reboot` | – |
@@ -336,13 +364,14 @@ The command set is the same as the USB console – send `help`. The most useful 
 | `can sniff on` / `can rescan` | CAN bus debugging |
 | `ota <url> version=x.y.z size=<n> sha256=<hex> sig=<b64u>` | signed firmware update (USB console also: unsigned / `force`) |
 | `safemode on\|off`, `reboot` | |
+| `mqtt newpass <password>` / `mqtt reconnect` | remote password change with fallback (see *Provisioning*) |
 
 **Command classes** (`src/services/cmd_class.h`, E2EE_PROTOCOL §8.2):
 
 | class | commands | plaintext `cmd` | E2EE `e2e/cmd` |
 |---|---|---|---|
 | ops | `status net obd mqtt tasks counters queue logs log config list/get modem rat report ver can help` | yes – once paired, positions / cell ids / VIN / trip in the output are replaced by `<e2ee>` | signer group or org |
-| ops-admin | `reboot ota config set/reset queue clear log <n> mqtt reconnect modem recover rat <m> safemode <x> gps <restart>` | yes | signer **org** |
+| ops-admin | `reboot ota config set/reset queue clear log <n> mqtt reconnect/newpass modem recover rat <m> safemode <x> gps <restart>` | yes | signer **org** |
 | member | `gnss gps pids dtc dtc read alerts diag immobilize status` | only while unpaired (`diag`: never ³) | signer group or org |
 | admin | `dtc clear at can <args> immobilize on/off geofence` | only while unpaired (`immobilize`: never ³) | signer **org** |
 | local | `e2ee ...`, `config set immob_*` | never | never (USB console only) |

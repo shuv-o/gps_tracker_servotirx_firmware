@@ -74,6 +74,76 @@ void release(Inbound& in) {
   in.data = nullptr;
 }
 
+// ---- remote password change (docs/MQTT_PROTOCOL.md "Remote password change") ----
+// Rule: the tracker must never lock itself out. mqtt_pass_old (NVS) is the password of
+// the session that received `mqtt newpass` - proven good. Until a login succeeds, the
+// new password is tried first; after NEWPASS_TRIES CONNECT failures in a row the old one
+// is tried, then they alternate (a network outage must not pin the wrong one).
+static const uint8_t NEWPASS_TRIES = 3;
+static volatile bool s_usingOld = false;  // current/next CONNECT uses mqtt_pass_old
+static uint8_t s_newPassFails = 0;
+
+static bool validPassword(const char* p) {
+  size_t n = strlen(p);
+  if (n < 8 || n > 63) return false;
+  for (size_t i = 0; i < n; i++) {
+    char ch = p[i];
+    if (!(isalnum((unsigned char)ch) || ch == '-' || ch == '_' || ch == '.' || ch == '~')) return false;
+  }
+  return true;
+}
+
+bool setNewPassword(const char* pw, String& err) {
+  if (!pw || !validPassword(pw)) {
+    err = "password must be 8-63 characters of A-Z a-z 0-9 - _ . ~";
+    return false;
+  }
+  if (!connected()) {
+    err = "not connected - only a connected session proves the current password";
+    return false;
+  }
+  Config& c = config::mut();
+  char good[sizeof c.mqtt_pass_old];
+  strlcpy(good, s_usingOld && c.mqtt_pass_old[0] ? c.mqtt_pass_old : c.mqtt_pass, sizeof good);
+  strlcpy(c.mqtt_pass_old, good, sizeof c.mqtt_pass_old);
+  strlcpy(c.mqtt_pass, pw, sizeof c.mqtt_pass);
+  memset(good, 0, sizeof good);
+  config::save();
+  s_usingOld = false;
+  s_newPassFails = 0;
+  LOGI(TAG, "new MQTT password stored; the previous one stays as fallback until a login succeeds");
+  return true;
+}
+
+// After a successful CONNECT: finish a pending change (keep the accepted password only).
+static void credentialAccepted() {
+  Config& c = config::mut();
+  if (!c.mqtt_pass_old[0]) { s_usingOld = false; return; }
+  const bool rolledBack = s_usingOld;
+  if (rolledBack) strlcpy(c.mqtt_pass, c.mqtt_pass_old, sizeof c.mqtt_pass);
+  memset(c.mqtt_pass_old, 0, sizeof c.mqtt_pass_old);
+  config::save();
+  s_usingOld = false;
+  s_newPassFails = 0;
+  if (rolledBack) LOGW(TAG, "new MQTT password was refused; back on the previous password");
+  else LOGI(TAG, "new MQTT password accepted; previous password erased");
+  bus::event("mqtt_cred", rolledBack ? "{\"state\":\"rolled_back\"}" : "{\"state\":\"confirmed\"}");
+}
+
+// After a failed CONNECT while a change is pending: decide which password to try next.
+static void credentialFailed() {
+  if (!cfg().mqtt_pass_old[0]) return;
+  if (!s_usingOld) {
+    if (++s_newPassFails >= NEWPASS_TRIES) {
+      s_usingOld = true;
+      LOGW(TAG, "login with the new password failed %u times - trying the previous one", (unsigned)s_newPassFails);
+    }
+  } else {
+    s_usingOld = false;  // old failed too (network?): alternate, give the new one another round
+    s_newPassFails = 0;
+  }
+}
+
 static uint32_t s_session = 0, s_sessionsThisBoot = 0;
 uint32_t session() { return s_session; }
 
@@ -200,9 +270,11 @@ static bool connectNow(AtChannel& at) {
   const bool gsm = cell::onGsm();
   const uint32_t connectWait = c.mqtt_tls ? (gsm ? 320000 : 120000) : (gsm ? 90000 : 45000);
   LOGI(TAG, "connecting %s:%d (%s, %s)", host, port, c.mqtt_tls ? "tls" : "tcp", gsm ? "2G" : "LTE");
+  if (s_usingOld && !c.mqtt_pass_old[0]) s_usingOld = false;
+  const char* pass = s_usingOld ? c.mqtt_pass_old : c.mqtt_pass;
   if (c.mqtt_user[0])
     r = at.cmdUrc(connectWait, "+CMQTTCONNECT:", urc, sizeof urc, nullptr, "AT+CMQTTCONNECT=0,\"tcp://%s:%d\",%ld,1,\"%s\",\"%s\"",
-                  host, port, (long)c.mqtt_keepalive, c.mqtt_user, c.mqtt_pass);
+                  host, port, (long)c.mqtt_keepalive, c.mqtt_user, pass);
   else
     r = at.cmdUrc(connectWait, "+CMQTTCONNECT:", urc, sizeof urc, nullptr, "AT+CMQTTCONNECT=0,\"tcp://%s:%d\",%ld,1", host,
                   port, (long)c.mqtt_keepalive);
@@ -211,6 +283,7 @@ static bool connectNow(AtChannel& at) {
   if (r != At::OK || err != 0) {
     char why[96];
     snprintf(why, sizeof why, "CONNECT err %d (%s)", err, at.lastError());
+    credentialFailed();
     onConnectFail(why);
     return false;
   }
@@ -240,6 +313,7 @@ static bool connectNow(AtChannel& at) {
   s_lastError[0] = 0;
   CNT_INC(mqtt_connects);
   LOGI(TAG, "connected to %s broker", s_broker ? "fallback" : "primary");
+  credentialAccepted();
   cell::dataSuccess();
   if (s_hook) s_hook(at);
   return true;

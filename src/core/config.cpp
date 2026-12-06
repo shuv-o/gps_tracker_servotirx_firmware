@@ -30,6 +30,7 @@ static const CfgItem ITEMS[] = {
   I (mqtt_port,      1883, 1, 65535, "primary broker port"),
   S (mqtt_user,      "",            "broker user (= IMEI); required to connect"),
   SS(mqtt_pass,      "",            "broker password; required to connect"),
+  SS(mqtt_pass_old,  "",            "previous password, kept only during a remote change (mqtt newpass)"),
   I (mqtt_tls,       1, 0, 1,       "1 = TLS (default); 0 only for lab brokers"),
   S (mqtt_host2,     "",            "fallback broker host"),
   I (mqtt_port2,     1883, 1, 65535, "fallback broker port"),

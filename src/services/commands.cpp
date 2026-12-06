@@ -70,6 +70,15 @@ static void cNet(int argc, char** argv, Print& out) {
 }
 static void cMqtt(int argc, char** argv, Print& out) {
   if (argc > 1 && eq(argv[1], "reconnect")) { mqtt::reconnectNow(); out.println("reconnecting"); return; }
+  if (argc > 1 && eq(argv[1], "newpass")) {
+    // remote password change (docs/MQTT_PROTOCOL.md): never print the password
+    String err;
+    if (argc == 3 && mqtt::setNewPassword(argv[2], err))
+      out.println("new password stored (previous kept as fallback) - 'mqtt reconnect' to use it");
+    else
+      out.printf("error: %s\n", argc == 3 ? err.c_str() : "usage: mqtt newpass <password>");
+    return;
+  }
   mqtt::print(out);
 }
 static void cGnss(int, char**, Print& out) { gnss::print(out); }
@@ -292,7 +301,7 @@ static const Command COMMANDS[] = {
   {"help",     "list commands",                                   cHelp},
   {"status",   "everything at a glance",                          cStatus},
   {"net",      "cellular details | net sleeptest",                  cNet},
-  {"mqtt",     "broker connection [reconnect]",                   cMqtt},
+  {"mqtt",     "broker connection [reconnect|newpass <pw>]",     cMqtt},
   {"gnss",     "location / fix details",                          cGnss},
   {"gps",      "cold|warm|hot|power|agnss|lbs|wifi|net",          cGps},
   {"obd",      "vehicle bus state",                               cObd},
@@ -374,7 +383,10 @@ void handleRemote(const char* payload) {
     ok = ku ? e2ee::keyUpdate(line.c_str() + 10, o) : e2ee::osRotate(line.c_str() + 9, o);
     out.print(o);
   } else {
-    LOGI("CMD", "remote: %s", line.c_str());
+    // never echo / log a password (mqtt newpass, config set *pass*/*_pin)
+    char safe[48];
+    if (cmdclass::redact(line.c_str(), safe, sizeof safe)) echo = safe;
+    LOGI("CMD", "remote: %s", echo.c_str());
     cmdclass::Cls cls = cmdclass::classify(line.c_str());
     // e2eOnly: immobilize on/off and diag never run from plaintext MQTT, even unpaired
     if (!cmdclass::allowedPlain(cls, e2ee::paired()) || cmdclass::e2eOnly(line.c_str())) {

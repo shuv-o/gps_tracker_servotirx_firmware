@@ -24,6 +24,7 @@ struct Config {
   int32_t mqtt_port;
   char    mqtt_user[64];
   char    mqtt_pass[64];
+  char    mqtt_pass_old[64];  // previous password during a remote change (fallback), else ""
   int32_t mqtt_tls;          // 0 tcp | 1 TLS (no cert check)
   char    mqtt_host2[96];    // fallback broker ("" = none)
   int32_t mqtt_port2;
