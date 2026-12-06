@@ -9,6 +9,7 @@
 #include "core/counters.h"
 #include "core/log.h"
 #include "core/msgbus.h"
+#include "core/watch_logic.h"
 
 static const char* TAG = "SUP";
 
@@ -22,6 +23,7 @@ struct RtcInfo {
   uint32_t abnormalResets;
   bool     pendingAbnormal;      // we rebooted on purpose because something was stuck
   char     stalledTask[16];
+  char     stalledNote[32];      // the task's breadcrumb (setNote) when it stalled
 };
 RTC_NOINIT_ATTR static RtcInfo s_rtc;
 static const uint32_t RTC_MAGIC = 0x5AFE0001;
@@ -32,6 +34,7 @@ struct TaskSlot {
   uint32_t     maxSilence;
   volatile uint32_t lastBeat;
   const char*  note;
+  bool         hw;               // subscribed to the hardware task watchdog
 };
 static TaskSlot s_tasks[10];
 static int s_nTasks = 0;
@@ -42,7 +45,8 @@ static bool s_otaPending = false;
 static uint32_t s_bootCount = 0;
 static char s_reason[24];
 static char s_crash[200];
-static char s_stall[16];
+static char s_stall[52];  // task (15) + " @ " + note (31) + NUL
+static int s_mainId = -1;  // Arduino loop task: setup() + supervisor loop (hardware watchdog only)
 static bool s_stableMarked = false;
 static bool s_forcedSafe = false;
 
@@ -79,6 +83,22 @@ static void readCoreDump() {
 
 namespace sup {
 
+void startWatchdog() {
+  // Hardware task watchdog: 30 s, panic (-> reboot + core dump) on expiry. The idle tasks
+  // are not watched (idle_core_mask 0): long flash / modem operations would starve them
+  // legitimately; every working task is subscribed instead.
+#if ESP_IDF_VERSION_MAJOR >= 5
+  esp_task_wdt_config_t wdt = {.timeout_ms = 30000, .idle_core_mask = 0, .trigger_panic = true};
+  if (esp_task_wdt_reconfigure(&wdt) != ESP_OK) esp_task_wdt_init(&wdt);
+#else
+  esp_task_wdt_init(30, true);  // IDF 4.4: re-configures the already running watchdog
+#endif
+  // setup() and loop() run in the Arduino loop task: from here on a hang in start-up
+  // (flash, NVS, key generation) or in the supervisor loop reboots instead of leaving a
+  // dead tracker until someone cuts the power. tick() feeds it every second.
+  esp_task_wdt_add(nullptr);
+}
+
 void begin() {
   esp_reset_reason_t rr = esp_reset_reason();
   strlcpy(s_reason, reasonStr(rr), sizeof s_reason);
@@ -91,8 +111,16 @@ void begin() {
                rr == ESP_RST_WDT || rr == ESP_RST_BROWNOUT || s_rtc.pendingAbnormal;
   // brownouts (engine cranking) are reported but are not firmware faults
   bool firmwareFault = s_abnormal && rr != ESP_RST_BROWNOUT;
-  strlcpy(s_stall, s_rtc.stalledTask, sizeof s_stall);
+  if (s_rtc.stalledTask[0]) {
+    s_rtc.stalledTask[sizeof s_rtc.stalledTask - 1] = 0;  // RTC memory: never trust termination
+    s_rtc.stalledNote[sizeof s_rtc.stalledNote - 1] = 0;
+    snprintf(s_stall, sizeof s_stall, "%s%s%s", s_rtc.stalledTask, s_rtc.stalledNote[0] ? " @ " : "",
+             s_rtc.stalledNote);
+  } else {
+    s_stall[0] = 0;
+  }
   s_rtc.stalledTask[0] = 0;
+  s_rtc.stalledNote[0] = 0;
   s_rtc.pendingAbnormal = false;
   if (firmwareFault) s_rtc.abnormalResets++;
 
@@ -112,13 +140,9 @@ void begin() {
   esp_ota_img_states_t st;
   if (esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) s_otaPending = true;
 
-  // Hardware task watchdog: 30 s, panic (-> reboot + core dump) on expiry
-#if ESP_IDF_VERSION_MAJOR >= 5
-  esp_task_wdt_config_t wdt = {.timeout_ms = 30000, .idle_core_mask = 0, .trigger_panic = true};
-  if (esp_task_wdt_reconfigure(&wdt) != ESP_OK) esp_task_wdt_init(&wdt);
-#else
-  esp_task_wdt_init(30, true);  // IDF 4.4: re-configures the already running watchdog
-#endif
+  // the loop task was subscribed in startWatchdog(); give it a slot so feed() works
+  s_mainId = registerTask("main", 0, false);
+  if (s_mainId >= 0) s_tasks[s_mainId].hw = true;
 
   LOGI(TAG, "boot #%lu reason=%s abnormal=%d (streak %lu)%s%s", (unsigned long)s_bootCount, s_reason,
        s_abnormal, (unsigned long)s_rtc.abnormalResets, s_safe ? " SAFE MODE" : "",
@@ -133,23 +157,29 @@ int registerTask(const char* name, uint32_t maxSilenceMs, bool hwWatchdog) {
   portENTER_CRITICAL(&s_regMux);
   if (s_nTasks >= (int)(sizeof s_tasks / sizeof s_tasks[0])) { portEXIT_CRITICAL(&s_regMux); return -1; }
   int id = s_nTasks;
-  s_tasks[id] = {name, xTaskGetCurrentTaskHandle(), maxSilenceMs, millis(), ""};
+  s_tasks[id] = {name, xTaskGetCurrentTaskHandle(), maxSilenceMs, millis(), "", hwWatchdog};
   s_nTasks++;
   portEXIT_CRITICAL(&s_regMux);
   if (hwWatchdog) esp_task_wdt_add(nullptr);
   return id;
 }
 
+// Only subscribed tasks reset the hardware watchdog: on ESP-IDF 5 a reset from an
+// unsubscribed task fails and logs "task not found" - the console beats every 20 ms.
 void beat(int id) {
-  if (id >= 0 && id < s_nTasks) s_tasks[id].lastBeat = millis();
-  esp_task_wdt_reset();
+  if (id < 0 || id >= s_nTasks) return;
+  s_tasks[id].lastBeat = millis();
+  if (s_tasks[id].hw) esp_task_wdt_reset();
 }
 
 void feed() {
   TaskHandle_t me = xTaskGetCurrentTaskHandle();
   for (int i = 0; i < s_nTasks; i++)
-    if (s_tasks[i].handle == me) { s_tasks[i].lastBeat = millis(); break; }
-  esp_task_wdt_reset();  // harmless error if this task is not subscribed
+    if (s_tasks[i].handle == me) {
+      s_tasks[i].lastBeat = millis();
+      if (s_tasks[i].hw) esp_task_wdt_reset();
+      return;
+    }
 }
 
 void setNote(int id, const char* note) {
@@ -165,15 +195,23 @@ void reboot(const char* why, bool abnormal) {
 }
 
 void tick() {
+  beat(s_mainId);  // the supervisor loop itself is alive (hardware watchdog)
   uint32_t now = millis();
   for (int i = 0; i < s_nTasks; i++) {
     TaskSlot& t = s_tasks[i];
-    if (now - t.lastBeat > t.maxSilence) {
+    if (watch::stalled(now, t.lastBeat, t.maxSilence)) {
       CNT_INC(task_stalls);
-      LOGE(TAG, "task '%s' stalled %lu ms (note: %s) -> reboot", t.name, (unsigned long)(now - t.lastBeat),
-           t.note ? t.note : "");
+      LOGE(TAG, "task '%s' stalled %lu ms (note: %s) -> reboot with core dump", t.name,
+           (unsigned long)(now - t.lastBeat), t.note ? t.note : "");
       strlcpy(s_rtc.stalledTask, t.name, sizeof s_rtc.stalledTask);
-      reboot("task stall", true);
+      strlcpy(s_rtc.stalledNote, t.note ? t.note : "", sizeof s_rtc.stalledNote);
+      s_rtc.pendingAbnormal = true;
+      delay(300);
+      Serial.flush();
+      // abort() instead of esp_restart(): the panic handler writes the core dump with
+      // every task's stack, so the stuck task's position can be read afterwards
+      // (reset reason "panic"; boot event: stall = task @ note)
+      abort();
     }
   }
 

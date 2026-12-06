@@ -447,7 +447,9 @@ void handleRemote(const char* payload) {
 
 // ------------------------------------------------------------------ console
 static void consoleTask(void*) {
-  int hb = sup::registerTask("console", 3600000UL, false);  // may block on long commands (OTA)
+  // No hardware watchdog: a console command may wait for the cell task, up to 30 min for
+  // an OTA (cmd "ota", cell::exec timeout) - the heartbeat limit is just above that.
+  int hb = sup::registerTask("console", 35 * 60000UL, false);
   char line[640];
   size_t n = 0;
   Serial.println("\nconsole ready - type 'help'");

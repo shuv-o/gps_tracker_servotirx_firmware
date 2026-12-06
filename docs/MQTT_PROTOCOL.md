@@ -231,7 +231,7 @@ server_connecting unpaired parked online_fix online_net_pos online_no_fix boot`)
 
 | ev | d |
 |---|---|
-| `boot` | fw, rst (reset reason), boot count, safe, ota_pending, crash (core-dump summary), stall |
+| `boot` | fw, rst (reset reason), boot count, safe, ota_pending, crash (core-dump summary), stall (task that stopped making progress before this reboot, `task @ breadcrumb`, e.g. `cell @ mqtt connect`; since 1.1.6 such a reboot goes through a panic, so `rst` is `panic` and the core dump holds every task's stack) |
 | `ignition_on` / `ignition_off` ¹ | proto, ecus, vin |
 | `trip_end` ¹ | start, dur_s, km, max_kmh, idle_s, fuel_l, harsh_accel, harsh_brake, over_rev |
 | `harsh_accel` / `harsh_brake` ¹ | kmh_s, kmh |

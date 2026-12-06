@@ -1,6 +1,10 @@
 #pragma once
 // Supervisor: keeps the device alive and diagnosable.
-//  - Hardware task watchdog (30 s) + per-task logical heartbeats
+//  - Hardware task watchdog (30 s) + per-task logical heartbeats. Watched from the first
+//    line of setup(): startWatchdog() subscribes the Arduino loop task, so a hang during
+//    start-up or in the supervisor loop itself panics and reboots (it used to be unwatched)
+//  - A task stall reboots through abort(): the core dump (ELF, flash partition "coredump")
+//    then holds every task's stack - read it over USB to see where the task was stuck
 //  - Reset reason, boot counter, last crash (core dump summary)
 //  - Crash-loop detection -> SAFE MODE (only connectivity + OTA + commands run)
 //  - OTA rollback: new firmware must call markHealthy() (MQTT connected)
@@ -8,12 +12,14 @@
 #include <Arduino.h>
 
 namespace sup {
-void begin();                                     // call first in setup()
-int  registerTask(const char* name, uint32_t maxSilenceMs, bool hwWatchdog = true);  // from inside the task
+void startWatchdog();                             // very first call in setup()
+void begin();                                     // after config::begin()
+// From inside the task. maxSilenceMs 0 = hardware watchdog only (no heartbeat check).
+int  registerTask(const char* name, uint32_t maxSilenceMs, bool hwWatchdog = true);
 void beat(int id);                                // task is alive and making progress
 void feed();                                      // keep-alive during long blocking waits
 void setNote(int id, const char* note);           // breadcrumb, e.g. "mqtt connect"
-void tick();                                      // run every ~1 s from the supervisor loop
+void tick();                                      // run every ~1 s from the supervisor loop (feeds it)
 
 bool safeMode();
 void clearSafeMode();

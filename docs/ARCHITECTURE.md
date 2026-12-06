@@ -74,9 +74,9 @@ docs/                   this file, MQTT_PROTOCOL.md
 | cell | 0 | 5 | modem UART (exclusively): network, MQTT, GNSS, OTA, delivery, remote commands | 90 s |
 | obd | 1 | 6 | TCAN4550 SPI | 60 s |
 | app | 1 | 3 | reporting policy, LED | 30 s |
-| local | 0 | 3 | local link sessions (BLE + TCP), live stream | – |
-| console | 0 | 2 | USB serial | – |
-| loop | 1 | 1 | supervisor tick | – |
+| local | 0 | 3 | local link sessions (BLE + TCP), live stream | 30 s |
+| console | 0 | 2 | USB serial | 35 min heartbeat only (waits up to 30 min for an OTA) |
+| loop | 1 | 1 | setup(), supervisor tick | HW watchdog from the first line of setup() |
 
 Rules that keep it stable:
 - **Only the cell task touches the modem.** Other tasks use `cell::exec(job)`; it runs inline when already on the cell task.
@@ -182,7 +182,7 @@ bus::publish / publishPrivate ── tap ──> {"t":"data"} to ready sessions 
 | Location | GNSS → AGNSS assist → cell-tower LBS → last known (flash) + cell IDs in every message |
 | Time | GNSS → network NITZ/CCLK → uptime (`up`) |
 | CAN/OBD | passive listen → probe 500/250 k × 11/29-bit → bus-off recovery → re-detect → chip re-init |
-| Firmware | task heartbeat → reboot; 30 s HW watchdog → panic + core dump; crash loop → safe mode (auto-exits after 1 h stable; brownouts from engine cranking do not count); bad OTA → bootloader rollback |
+| Firmware | task heartbeat → panic + core dump (every task's stack; boot event `stall` = task @ breadcrumb); 30 s HW watchdog on every working task, start-up and the supervisor loop → panic + core dump; crash loop → safe mode (auto-exits after 1 h stable; brownouts from engine cranking do not count); bad OTA → bootloader rollback |
 | OTA | signature + newer version + standstill checked before download → 32 KB Range chunks, 3 tries each → size + SHA-256 checked before the slot becomes bootable → reboot in PENDING_VERIFY → confirmed on first MQTT success, else rollback after `ota_confirm_s` (also on crash loops) |
 
 ## Power (parked)

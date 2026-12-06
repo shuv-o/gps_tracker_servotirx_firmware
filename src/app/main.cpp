@@ -37,6 +37,7 @@ Counters g_cnt;
 
 void setup() {
   Serial.begin(115200);
+  sup::startWatchdog();  // first: start-up itself is watched (30 s)
   uint32_t t0 = millis();
   while (!Serial && millis() - t0 < 1500) delay(10);  // don't block if no USB host
 
@@ -49,8 +50,10 @@ void setup() {
   sup::begin();
   led::begin();
   offline::begin();
+  sup::feed();  // start-up is watched (30 s): mark progress after the slow steps
   bus::begin(48);
   e2ee::begin();  // keys / pins from NVS (first boot: generate), private sink, log privacy
+  sup::feed();
   gnss::begin();
   obd::begin();
   alerts::begin();  // after e2ee + obd: NVS "alerts", on-device alert rules (docs/ALERTS.md)
