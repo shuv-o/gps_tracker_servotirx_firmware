@@ -382,6 +382,7 @@ bool publish(AtChannel& at, const char* suffix, const char* payload, size_t len,
 void toJson(JsonObject o) {
   o["conn"] = connected();
   o["broker"] = s_broker;
+  o["host"] = s_broker ? cfg().mqtt_host2 : cfg().mqtt_host;
   o["up_s"] = connected() ? (millis() - s_connectedSince) / 1000 : 0;
   o["fails"] = s_fails;
   if (s_lastError[0]) o["err"] = s_lastError;

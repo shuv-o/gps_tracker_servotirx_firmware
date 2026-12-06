@@ -181,17 +181,24 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
 
 ### `health` (device telemetry)
 ```json
-{"ts":...,"fw":"1.1.0","boot":17,"rst":"power_on","safe":false,"heap":201344,"heap_min":187220,
- "psram":8100000,"mcu_temp":"41.3","clk":"gnss","q_flash":0,"q_ram":0,"log_e":0,"log_w":3,
- "net":{"ph":"online","rat":"LTE","csq":31,"rsrp":-79,"rsrq":-11,"op":"Robi","band":"EUTRAN-BAND3",
-        "fb2g":false,"rl":0,"vbat":"4.21","mtemp":31},
- "mqtt":{"conn":true,"broker":0,"up_s":3600,"fails":0},
- "gnss":{"on":true,"src":"gnss","sat":11,"hdop":"0.9","nofix_s":0,"ttff_s":34,"agnss":false,"lbs":true,
-         "wifi_n":0,"geo":true},
+{"ts":...,"up":2821,"fw":"1.1.0","boot":17,"rst":"power_on","safe":false,"heap":201344,"heap_min":187220,
+ "psram":8100000,"mcu_temp":"41.3","clk":"gnss","q_flash":0,"q_ram":0,"q_bytes":36864,
+ "pwr":"parked","eco":true,"cpu":80,"log_e":0,"log_w":3,
+ "net":{"ph":"online","rat":"LTE","csq":31,"rsrp":-79,"rsrq":-11,"op":"Robi","mccmnc":"470-02",
+        "band":"EUTRAN-BAND3","on_s":2819,"fb2g":false,"rl":0,"vbat":"4.21","mtemp":31,"fail":"..."},
+ "mqtt":{"conn":true,"broker":0,"host":"mqtt.tracker.shuvoo.com","up_s":3600,"fails":0,"err":"..."},
+ "gnss":{"on":true,"src":"gnss","sat":11,"fix":3,"fix_age_s":2,"hdop":"0.9","nofix_s":0,"ttff_s":34,
+         "agnss":false,"lbs":true,"wifi_n":0,"geo":true,"ant":"active"},
  "obd":{"st":"running","kbps":500,"detect":1,"busoff":0,"tec":0,"rec":0},
  "cnt":{"mqtt_connects":2,"mqtt_pub_ok":812,"rat_fallbacks":1,"gnss_fixes":3}}
 ```
 `cnt` only lists non-zero counters (all names in `src/core/counters.h`).
+Ops only - the console shows these (web portal Console → device). **Never** in `health`:
+coordinates, altitude, speed, course, odometer, TAC, cell id, Wi-Fi BSSIDs (all E2EE, in
+`e2e/loc`). `pwr` = `parked` / `active` (power.cpp), `eco` = 80 MHz core, `cpu` = MHz,
+`q_bytes` = flash queue bytes used, `net.mccmnc` = operator code, `net.on_s` = seconds
+online, `net.fail` / `mqtt.err` = last failure text (only when set), `gnss.fix` = 0 / 2 (2D)
+/ 3 (3D) of a live GNSS fix, `gnss.fix_age_s` its age, `gnss.ant` = active / passive.
 `net.rl` = current recovery level (0 healthy … 5 power cycling), `fb2g` = forced 2G fallback.
 `net.blk` (only when set) = HTTP status of the operator's captive portal: data is blocked by the operator
 (recharge / activate the SIM's data package); cleared on the next successful data connection.

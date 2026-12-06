@@ -430,6 +430,10 @@ void toJson(JsonObject o) {
   o["on"] = l.engineOn;
   o["src"] = srcName(l.src);
   o["sat"] = l.sats;
+  // fix quality only (ops): 0 none, 2 = 2D, 3 = 3D, and its age - never the position
+  const bool live = l.valid && l.src == LocSrc::Gnss;
+  o["fix"] = live ? l.fixMode : 0;
+  if (live) o["fix_age_s"] = l.ageMs / 1000;
   o["hdop"] = serialized(String(l.hdop, 1));
   o["nofix_s"] = l.noFixSec;
   o["ttff_s"] = l.ttffMs / 1000;

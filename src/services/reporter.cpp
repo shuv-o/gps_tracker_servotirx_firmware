@@ -18,6 +18,7 @@
 #include "services/obd/obd.h"
 #include "services/offline_store.h"
 #include "services/ota.h"
+#include "services/power.h"
 #include "services/wifiloc.h"
 
 namespace report {
@@ -144,6 +145,11 @@ static bool sendHealth() {
   d["clk"] = clockx::sourceName();
   d["q_flash"] = offline::count();
   d["q_ram"] = bus::pending();
+  d["q_bytes"] = offline::bytes();
+  // power (ops): parked state drives modem sleep / slower polling, eco = 80 MHz core
+  d["pwr"] = power::parked() ? "parked" : "active";
+  d["eco"] = power::eco();
+  d["cpu"] = getCpuFrequencyMhz();
   d["log_e"] = logx::errorCount();
   d["log_w"] = logx::warnCount();
   cell::toJson(d["net"].to<JsonObject>());

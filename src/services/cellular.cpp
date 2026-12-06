@@ -830,7 +830,9 @@ void toJson(JsonObject o) {
   if (n.rsrp) o["rsrp"] = n.rsrp;
   if (n.rsrq) o["rsrq"] = n.rsrq;
   o["op"] = n.op;
+  o["mccmnc"] = n.mccmnc;  // operator code (country + network) - NOT tac / cell id (E2EE)
   o["band"] = n.band;
+  o["on_s"] = n.phase == NetPhase::Online ? (millis() - n.onlineSinceMs) / 1000 : 0;
   o["fb2g"] = n.forced2G;
   o["rl"] = n.recoveryLevel;
   o["vbat"] = serialized(String(n.vbat, 2));
