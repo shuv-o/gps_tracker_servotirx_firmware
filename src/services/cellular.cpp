@@ -95,6 +95,7 @@ static void setPhase(NetPhase p) {
   Lock l;
   s_info.phase = p;
   s_info.dataUp = p == NetPhase::Online;
+  s_info.phaseSinceMs = millis();
   if (p == NetPhase::Online) s_info.onlineSinceMs = millis();
 }
 

@@ -114,6 +114,8 @@ void console(int argc, char** argv, Print& out) {
   out.println(o.c_str());
 }
 
+uint8_t level() { return s_eng && s_eng->fitted() ? (uint8_t)s_eng->state() : 0; }
+
 void infoJson(JsonObject o) {
   o["fitted"] = s_eng && s_eng->fitted();
   o["state"] = stateName(s_eng ? s_eng->state() : State::Off);

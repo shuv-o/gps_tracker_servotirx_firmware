@@ -65,6 +65,8 @@ inline Cls classify(const char* line) {
   if (is("e2ee")) return LOCAL;
   if (is("gnss") || is("pids") || is("alerts") || is("diag")) return MEMBER;
   if (is("immobilize")) return !strcmp(w1, "status") ? MEMBER : ADMIN;
+  // `led` shows the immobilizer state (E2EE-class) -> member; `led test` is a harmless lamp test
+  if (is("led")) return arg ? OPS_ADMIN : MEMBER;
   if (is("gps")) return arg ? OPS_ADMIN : MEMBER;
   if (is("dtc")) return !strcmp(w1, "clear") ? ADMIN : MEMBER;
   if (is("at") || is("mobilize") || is("geofence")) return ADMIN;

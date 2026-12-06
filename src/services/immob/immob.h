@@ -26,6 +26,8 @@ void tick();                                       // app task, ~1 Hz
 // E2EE executor for "immobilize <sub>" (class already checked); ok + "state <name>".
 bool command(const std::string& line, std::string& out);
 void console(int argc, char** argv, Print& out);   // command table "immobilize" (USB console)
+// 0 off / not fitted, 1 pending, 2 engaged (status LED; E2EE-class - never in plaintext)
+uint8_t level();
 void infoJson(JsonObject o);                       // {"fitted":true,"state":"off"} (sealed info)
 void factoryReset();                               // e2ee factory-reset: release + erase
 }  // namespace immob

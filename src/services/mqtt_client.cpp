@@ -144,6 +144,8 @@ static void credentialFailed() {
   }
 }
 
+uint32_t failStreak() { return s_fails; }
+
 static uint32_t s_session = 0, s_sessionsThisBoot = 0;
 uint32_t session() { return s_session; }
 

@@ -22,6 +22,8 @@ void onRx(const char* topic, const char* payload, size_t len);
 void step(AtChannel& at);                           // call when the network is online
 void networkLost();                                 // network went down
 bool connected();
+// Failed CONNECT attempts in a row since the last successful one (status LED).
+uint32_t failStreak();
 // Session number of the current/last CONNECT: boot count * 1000 + connects this boot.
 // Monotonic across reconnects and reboots; carried in the online status and the last will
 // so the portal can ignore a stale will of an older session (it may arrive late).

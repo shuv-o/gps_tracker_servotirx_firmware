@@ -150,6 +150,7 @@ static bool sendHealth() {
   d["pwr"] = power::parked() ? "parked" : "active";
   d["eco"] = power::eco();
   d["cpu"] = getCpuFrequencyMhz();
+  d["led"] = ledlogic::name(led::opsCode());  // what the LED shows, immobilizer left out (E2EE)
   d["log_e"] = logx::errorCount();
   d["log_w"] = logx::warnCount();
   cell::toJson(d["net"].to<JsonObject>());
@@ -301,16 +302,43 @@ static void schedule() {
   }
 }
 
+// Status LED inputs (drivers/led_logic.h decides the pattern, docs/STATUS_LED.md).
+static ledlogic::Net ledNet(NetPhase p) {
+  switch (p) {
+    case NetPhase::Off:      return ledlogic::Net::Off;
+    case NetPhase::PowerOn:
+    case NetPhase::Sync:     return ledlogic::Net::Starting;
+    case NetPhase::Sim:      return ledlogic::Net::Sim;
+    case NetPhase::Register: return ledlogic::Net::Searching;
+    case NetPhase::Attach:   return ledlogic::Net::Attach;
+    case NetPhase::Online:   return ledlogic::Net::Online;
+    case NetPhase::Recover:  return ledlogic::Net::Recover;
+  }
+  return ledlogic::Net::Starting;
+}
+
 static void updateLed() {
-  if (ota::inProgress()) { led::set(led::OTA); return; }
-  if (sup::safeMode()) { led::set(led::FAULT); return; }
   NetInfo n;
   cell::snapshot(n);
   LocInfo l;
   gnss::snapshot(l);
-  if (n.phase != NetPhase::Online) led::set(n.phase == NetPhase::Off && n.recoveryLevel >= 5 ? led::OFFLINE : led::NET_START);
-  else if (!mqtt::connected()) led::set(led::MQTT_CONNECTING);
-  else led::set(l.valid && l.src == LocSrc::Gnss ? led::ONLINE_FIX : led::ONLINE_NOFIX);
+  ledlogic::Inputs in;
+  in.ota = ota::inProgress();
+  in.safeMode = sup::safeMode();
+  in.immob = immob::level();
+  in.net = ledNet(n.phase);
+  in.netPhaseMs = millis() - n.phaseSinceMs;
+  in.recoveryLevel = n.recoveryLevel;
+  in.blockedHttp = n.blockedHttp;
+  in.mqttConnected = mqtt::connected();
+  in.mqttFailStreak = mqtt::failStreak();
+  in.paired = e2ee::paired();
+  in.parked = power::parked();
+  const bool fresh = l.valid && l.ageMs < 120000UL;
+  in.pos = fresh && l.src == LocSrc::Gnss                              ? ledlogic::Pos::Gnss
+           : fresh && (l.src == LocSrc::Net || l.src == LocSrc::Lbs) ? ledlogic::Pos::Network
+                                                                       : ledlogic::Pos::None;
+  led::update(in);
 }
 
 static void task(void*) {

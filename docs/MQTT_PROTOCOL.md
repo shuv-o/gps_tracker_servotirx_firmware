@@ -183,7 +183,7 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
 ```json
 {"ts":...,"up":2821,"fw":"1.1.0","boot":17,"rst":"power_on","safe":false,"heap":201344,"heap_min":187220,
  "psram":8100000,"mcu_temp":"41.3","clk":"gnss","q_flash":0,"q_ram":0,"q_bytes":36864,
- "pwr":"parked","eco":true,"cpu":80,"log_e":0,"log_w":3,
+ "pwr":"parked","eco":true,"cpu":80,"led":"parked","log_e":0,"log_w":3,
  "net":{"ph":"online","rat":"LTE","csq":31,"rsrp":-79,"rsrq":-11,"op":"Robi","mccmnc":"470-02",
         "band":"EUTRAN-BAND3","on_s":2819,"fb2g":false,"rl":0,"vbat":"4.21","mtemp":31,"fail":"..."},
  "mqtt":{"conn":true,"broker":0,"host":"mqtt.tracker.shuvoo.com","up_s":3600,"fails":0,"err":"..."},
@@ -199,6 +199,10 @@ coordinates, altitude, speed, course, odometer, TAC, cell id, Wi-Fi BSSIDs (all 
 `q_bytes` = flash queue bytes used, `net.mccmnc` = operator code, `net.on_s` = seconds
 online, `net.fail` / `mqtt.err` = last failure text (only when set), `gnss.fix` = 0 / 2 (2D)
 / 3 (3D) of a live GNSS fix, `gnss.fix_age_s` its age, `gnss.ant` = active / passive.
+`led` = what the status LED shows (`docs/STATUS_LED.md`; ids from `src/drivers/led_logic.cpp`:
+`ota safe_mode sim_problem data_blocked net_recover net_search net_attach server_refused
+server_connecting unpaired parked online_fix online_net_pos online_no_fix boot`) - computed
+**without** the immobilizer (`immob_on` / `immob_pending` are E2EE-class and never appear here).
 `net.rl` = current recovery level (0 healthy … 5 power cycling), `fb2g` = forced 2G fallback.
 `net.blk` (only when set) = HTTP status of the operator's captive portal: data is blocked by the operator
 (recharge / activate the SIM's data package); cleared on the next successful data connection.
@@ -359,6 +363,7 @@ The command set is the same as the USB console – send `help`. The most useful 
 | command | |
 |---|---|
 | `status` | everything at a glance |
+| `led` / `led test` | status LED meaning (member class: it can show the immobilizer) / lamp test (ops admin); `docs/STATUS_LED.md` |
 | `config list` / `config set <key> <value>` | change any setting remotely (saved in flash) |
 | `report loc\|obd\|dtc\|health\|info` | send a message now |
 | `logs 4000` | last 4 KB of the device log |

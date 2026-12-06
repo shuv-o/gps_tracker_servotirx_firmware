@@ -34,6 +34,7 @@ struct NetInfo {
   float    vbat;
   int      modemTemp;
   uint32_t onlineSinceMs;
+  uint32_t phaseSinceMs;     // millis() when the current phase started (status LED)
   char     lastFailure[64];
   // Operator blocks data although DNS works (captive portal / no data package): the HTTP
   // status the connectivity probe got instead of 204, 0 = not blocked / not probed.

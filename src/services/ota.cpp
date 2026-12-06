@@ -116,7 +116,7 @@ bool run(AtChannel& at, const Request& req, String& err) {
   }
   s_busy = true;
   s_pct = 0;
-  led::set(led::OTA);
+  led::forceOta();
   LOGI(TAG, "start %s (%s)", req.url, req.hasSig ? "signed" : "unsigned, console");
   {
     char e[64];

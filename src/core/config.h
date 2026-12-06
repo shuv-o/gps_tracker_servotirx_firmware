@@ -74,6 +74,7 @@ struct Config {
   int32_t log_level;         // 0..5
   int32_t ota_confirm_s;     // new firmware must reach MQTT within N s or it rolls back
   int32_t pwr_eco;           // 1 = 80 MHz CPU while parked (services/power.h)
+  int32_t led_bright;        // status LED brightness 0..255, 0 = off (drivers/status_led.h)
   int32_t modem_sleep;       // 1 = A7672 sleeps (AT+CSCLK=1, DTR) while parked and idle
   int32_t gnss_park_s;       // GNSS poll interval while parked
   int32_t ble_en;            // 1 = local link over Bluetooth LE for the app (E2EE_PROTOCOL §14)

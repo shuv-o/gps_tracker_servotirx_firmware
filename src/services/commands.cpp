@@ -10,6 +10,7 @@
 #include "core/supervisor.h"
 #include "fw_version.h"
 #include "core/privacy.h"
+#include "drivers/status_led.h"
 #include "services/alerts/alerts.h"
 #include "services/cellular.h"
 #include "services/cmd_class.h"
@@ -62,6 +63,20 @@ static void cStatus(int, char**, Print& out) {
   power::print(out);
   out.printf("queue: RAM %u  flash %lu records (%lu bytes used)\n", (unsigned)bus::pending(),
              (unsigned long)offline::count(), (unsigned long)offline::bytes());
+}
+
+// Status LED (docs/STATUS_LED.md): what it shows now, or `led test` (lamp test R-G-B-W).
+static void cLed(int argc, char** argv, Print& out) {
+  if (argc > 1 && eq(argv[1], "test")) {
+    led::lampTest();
+    out.println("lamp test: red, green, blue, white");
+    return;
+  }
+  if (argc > 1) {
+    out.println("usage: led [test]");
+    return;
+  }
+  led::print(out);
 }
 
 static void cNet(int argc, char** argv, Print& out) {
@@ -301,6 +316,7 @@ static const Command COMMANDS[] = {
   {"help",     "list commands",                                   cHelp},
   {"status",   "everything at a glance",                          cStatus},
   {"net",      "cellular details | net sleeptest",                  cNet},
+  {"led",      "status LED meaning | led test",                     cLed},
   {"mqtt",     "broker connection [reconnect|newpass <pw>]",     cMqtt},
   {"gnss",     "location / fix details",                          cGnss},
   {"gps",      "cold|warm|hot|power|agnss|lbs|wifi|net",          cGps},

@@ -21,7 +21,8 @@ src/
     at_channel.*        SIMCom AT parser
     modem_hw.*          PWRKEY / RESET / DTR / STATUS / RI
     tcan4550.*          CAN controller (SPI, M_CAN)
-    status_led.*        RGB LED patterns
+    status_led.*        RGB LED driver (brightness led_bright, lamp test)
+    led_logic.*         LED language: colour = category, rhythm = detail (docs/STATUS_LED.md)
     wifi_radio.*        Wi-Fi arbiter: STA scans (wifiloc) and the SoftAP (local link) share the radio
   services/             behaviour
     cellular.*          network state machine, recovery, 4G→2G failover, delivery
