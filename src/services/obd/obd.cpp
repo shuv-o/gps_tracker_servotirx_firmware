@@ -75,6 +75,9 @@ static char s_customCfg[200] = "\x01";
 
 // requests from other tasks
 static volatile bool r_dtcRead = false, r_dtcClear = false, r_rescan = false, s_sniff = false;
+static volatile bool r_sleepTest = false;
+static volatile uint32_t r_sleepHoldS = 0;
+static char s_sleepTest[96] = "";  // last `can sleeptest` result
 struct RawTx { uint32_t id; bool ext; uint8_t len; uint8_t d[8]; };
 static QueueHandle_t s_rawQ;
 
@@ -702,13 +705,38 @@ static void task(void*) {
     }
     abortDiagIfIdle();
 
-    // PCB v0.3 has no wired WAKE pin: a sleeping TCAN4550 is lost until CAN activity or a
-    // power cycle, so keep it awake and notice a dead or reset chip within 30 s, in every
-    // state where it should answer (also ignition off, where probes are minutes apart).
+    // PCB v0.3 has no wired WAKE pin (RST is the substitute): keep the TCAN4550 awake and
+    // notice a dead, reset or faulted chip within 30 s, in every state where it should
+    // answer (also ignition off, where probes are minutes apart).
+    if (r_sleepTest) {  // console diagnosis: runs here, the OBD task owns the SPI bus
+      r_sleepTest = false;
+      uint32_t us = 0, ms = 0;
+      bool slept = s_state != State::NoChip && s_can.sleepNow();
+      for (uint32_t t0 = millis(); slept && millis() - t0 < r_sleepHoldS * 1000UL;) {
+        sup::beat(s_hb);  // hold the chip asleep (deep sleep after minutes?)
+        vTaskDelay(pdMS_TO_TICKS(500));
+      }
+      bool ok = slept && s_can.wakeTest(us, ms);
+      snprintf(s_sleepTest, sizeof s_sleepTest, "%s: %s, %s", ok ? "PASS" : "FAIL",
+               slept ? "sleep confirmed (SPI silent)" : "sleep NOT confirmed",
+               ok ? "" : "chip still asleep (power cycle or CAN traffic needed)");
+      if (ok) {
+        size_t n = strlen(s_sleepTest);
+        snprintf(s_sleepTest + n, sizeof s_sleepTest - n, "woke %lu ms after a %lu us RST pulse",
+                 (unsigned long)ms, (unsigned long)us);
+      }
+      LOGW(TAG, "sleep test %s", s_sleepTest);
+      setState(ok ? State::Detect : State::NoChip);
+    }
     static uint32_t nextAwakeCheck = 0;
     if (s_state != State::NoChip && s_state != State::Disabled && due(nextAwakeCheck)) {
       nextAwakeCheck = after(30000);
       int k = s_can.keepAwake();
+      if (k >= 0 && s_can.lastFaults()) {
+        // the chip saw a supply / thermal / watchdog / wake fault since the last check
+        LOGW(TAG, "TCAN4550 fault flags: %s", s_can.lastFaultNames());
+        sup::report("can", "fault", s_can.lastFaultNames());
+      }
       if (k < 0) {
         LOGE(TAG, "TCAN4550 stopped answering SPI -> reinit");
         sup::report("can", "reinit", "TCAN4550 not answering SPI");
@@ -734,7 +762,11 @@ static void task(void*) {
         if (!due(nextChipTry)) { vTaskDelay(pdMS_TO_TICKS(200)); break; }
         nextChipTry = after(30000);
         sup::setNote(s_hb, "chip init");
-        if (s_can.begin()) setState(State::Detect);
+        if (s_can.begin()) {
+          // flags from before (e.g. why it had stopped answering): report them
+          if (s_can.lastFaults()) sup::report("can", "fault", s_can.lastFaultNames());
+          setState(State::Detect);
+        }
         else strlcpy(s_lastErr, "TCAN4550 not responding", sizeof s_lastErr);
         break;
 
@@ -941,6 +973,12 @@ void healthJson(JsonObject o) {
 void requestDtcRead() { r_dtcRead = true; }
 void requestDtcClear() { r_dtcClear = true; }
 void requestRescan() { r_rescan = true; }
+void requestSleepTest(uint32_t holdS) {
+  s_sleepTest[0] = 0;
+  r_sleepHoldS = holdS > 900 ? 900 : holdS;
+  r_sleepTest = true;
+}
+const char* sleepTestResult() { return s_sleepTest; }
 void setSniff(bool on) { s_sniff = on; if (on) LOGW(TAG, "sniff on: OBD response IDs only while polling, all IDs while ignition off"); }
 
 bool sendRaw(uint32_t id, bool ext, const uint8_t* data, uint8_t len) {

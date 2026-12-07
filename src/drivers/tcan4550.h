@@ -32,12 +32,19 @@ class Tcan4550 {
   CanStatus status();
   void recoverBusOff();
   bool alive();                       // SPI still talks to the chip
-  // PCB v0.3: the WAKE pin is not wired, so a sleeping TCAN4550 only wakes from CAN bus
-  // activity or a power cycle (RST does not wake it). The chip must therefore NEVER sleep:
+  // PCB v0.3: the WAKE pin is not wired. RST wakes the chip from sleep (measured: 100 us
+  // pulse, SPI after 2 ms, also after 5 min asleep), but the chip must still NEVER sleep:
   // keepAwake() (at begin() and every 30 s from the OBD task) keeps the sleep-wake-error
   // timer and the chip watchdog off and clears the power-on / wake flags.
   // Returns 0 ok, 1 chip had reset to defaults (settings re-applied), -1 not answering.
   int keepAwake();
+  // fault flags found by the last keepAwake() (0 = none) and their names ("UVSUP TSD")
+  uint32_t lastFaults() const { return _faults; }
+  const char* lastFaultNames() const { return _faultNames; }
+  uint32_t faultFlags(char* names, size_t len);  // reads DEV_IR now (does not clear)
+  // console `can sleeptest`: sleep on purpose, wake by RST; which pulse, how long
+  bool sleepNow();                                     // true = asleep (SPI silent)
+  bool wakeTest(uint32_t& pulseUs, uint32_t& wakeMs);  // RST wake; which pulse, how long
   void hardReset();
   uint16_t bitrate() const { return _kbps; }
 
@@ -45,6 +52,8 @@ class Tcan4550 {
   void     wr(uint16_t addr, uint32_t v);
 
  private:
+  uint32_t _faults = 0;
+  char _faultNames[40] = "";
   void rdN(uint16_t addr, uint32_t* out, uint8_t n);
   void wrN(uint16_t addr, const uint32_t* in, uint8_t n);
   bool setMode(uint32_t modeBits);

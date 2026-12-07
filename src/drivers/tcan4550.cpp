@@ -59,14 +59,56 @@ uint32_t Tcan4550::rd(uint16_t addr) { uint32_t v; rdN(addr, &v, 1); return v; }
 void Tcan4550::wr(uint16_t addr, uint32_t v) { wrN(addr, &v, 1); }
 
 // ---------------------------------------------------------------- setup
+bool Tcan4550::alive() { return rd(REG_ID0) == 0x4E414354; }  // "TCAN"
+
+// RST high pulse -> the chip restarts in standby with register defaults. PCB v0.3 has no
+// wired WAKE pin, so RST is also the only way to try to wake a sleeping chip: escalate the
+// pulse (100 us, 1 ms, 10 ms) until it answers. Which width woke it is logged (hardware
+// evaluation 2026-12-07: does RST wake the TCAN4550 from sleep on this board?).
+// Measured 2026-12-07 on PCB v0.3: out of sleep a 100 us pulse did not wake it; a longer
+// pulse did, but SPI answered only > 30 ms later (internal LDO + 40 MHz crystal start).
+// So: escalate the pulse, then poll up to WAKE_WAIT_MS for the ID register.
+static uint32_t s_lastPulseUs = 0, s_lastWakeMs = 0;  // diagnosis (can sleeptest)
 void Tcan4550::hardReset() {
-  digitalWrite(PIN_CAN_RST, HIGH);
-  delayMicroseconds(100);
-  digitalWrite(PIN_CAN_RST, LOW);
-  delay(10);  // device restarts in standby
+  static const uint32_t PULSE_US[] = {100, 1000, 10000};
+  static const uint32_t WAKE_WAIT_MS = 500;
+  s_lastPulseUs = s_lastWakeMs = 0;
+  for (uint32_t us : PULSE_US) {
+    digitalWrite(PIN_CAN_RST, HIGH);
+    if (us >= 1000) delay(us / 1000);
+    else delayMicroseconds(us);
+    digitalWrite(PIN_CAN_RST, LOW);
+    const uint32_t t0 = millis();
+    const uint32_t wait = us == PULSE_US[2] ? WAKE_WAIT_MS : 20;  // last try: wait long
+    do {
+      delay(2);
+      if (alive()) {
+        s_lastPulseUs = us;
+        s_lastWakeMs = millis() - t0;
+        if (us > 100) LOGW(TAG, "TCAN4550 answered %lu ms after a %lu us RST pulse", (unsigned long)s_lastWakeMs, (unsigned long)us);
+        return;
+      }
+    } while (millis() - t0 < wait);
+  }
 }
 
-bool Tcan4550::alive() { return rd(REG_ID0) == 0x4E414354; }  // "TCAN"
+// Diagnosis for the board (console `can sleeptest`): put the chip to SLEEP on purpose,
+// check it stops answering, wake it with RST, measure. Returns false if it stayed asleep
+// (then only CAN traffic or a power cycle wakes it). The caller re-detects afterwards.
+bool Tcan4550::sleepNow() {
+  uint32_t v = rd(REG_MODE);
+  if (v == 0 || v == 0xFFFFFFFF) return false;
+  wr(REG_MODE, (v & ~(MODE_SEL_MASK | MODE_DEV_RESET | MODE_WD_EN)) | MODE_SWE_DIS);  // MODE_SEL 00 = sleep
+  delay(50);
+  return !alive();
+}
+
+bool Tcan4550::wakeTest(uint32_t& pulseUs, uint32_t& wakeMs) {
+  hardReset();
+  pulseUs = s_lastPulseUs;
+  wakeMs = s_lastWakeMs;
+  return alive() && keepAwake() >= 0;
+}
 
 bool Tcan4550::begin() {
   pinMode(PIN_CAN_CS, OUTPUT);
@@ -82,13 +124,42 @@ bool Tcan4550::begin() {
     return false;
   }
   LOGI(TAG, "TCAN4550 rev 0x%08lX", (unsigned long)rev);
+  char why[40];
+  if (faultFlags(why, sizeof why)) LOGW(TAG, "TCAN4550 fault flags at start: %s", why);
   if (keepAwake() < 0) LOGE(TAG, "TCAN4550 sleep timer could not be disabled");
   return true;
+}
+
+// DEV_IR (0x0820) fault flags (TI TCAN4x5x DEVICE_INTERRUPTS): why the chip may have gone
+// to sleep or reset. Read before clearing so the cause is reported, not lost.
+static const struct { uint32_t bit; const char* name; } IR_FAULTS[] = {
+    {1u << 23, "SMS"},    // entered sleep because of a fault (UVIO / TSD / WKERR)
+    {1u << 22, "UVSUP"},  // VSUP undervoltage (battery / supply too low)
+    {1u << 21, "UVIO"},   // VIO undervoltage (3.3 V logic supply)
+    {1u << 19, "TSD"},    // thermal shutdown
+    {1u << 18, "WDTO"},   // chip watchdog timeout
+    {1u << 13, "WKERR"},  // wake error (sleep-wake-error timer expired)
+};
+uint32_t Tcan4550::faultFlags(char* names, size_t len) {
+  uint32_t ir = rd(REG_DEV_IR);
+  if (ir == 0xFFFFFFFF) return 0;
+  uint32_t f = 0;
+  if (names && len) names[0] = 0;
+  for (const auto& e : IR_FAULTS)
+    if (ir & e.bit) {
+      f |= e.bit;
+      if (names && len) {
+        if (names[0]) strlcat(names, " ", len);
+        strlcat(names, e.name, len);
+      }
+    }
+  return f;
 }
 
 int Tcan4550::keepAwake() {
   uint32_t v = rd(REG_MODE);
   if (v == 0 || v == 0xFFFFFFFF) return -1;
+  _faults = faultFlags(_faultNames, sizeof _faultNames);  // before clearing (obd reports them)
   wr(REG_DEV_IR, rd(REG_DEV_IR));  // W1C: power-on / wake flags (what the SWE timer waits for)
   if ((v & MODE_SWE_DIS) && !(v & MODE_WD_EN)) return 0;
   // defaults are back (power-on reset of the chip, e.g. a supply dip while cranking)

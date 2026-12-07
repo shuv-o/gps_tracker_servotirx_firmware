@@ -53,5 +53,8 @@ void setSniff(bool on);
 bool diagCommand(const std::string& id, const std::string& line, std::string& out);
 bool sendRaw(uint32_t id, bool ext, const uint8_t* data, uint8_t len);
 void print(Print& out);
+// console `can sleeptest` (PCB v0.3 evaluation: does RST wake the TCAN4550 from sleep?)
+void requestSleepTest(uint32_t holdS = 0);  // hold asleep for holdS seconds (max 900)
+const char* sleepTestResult();
 void printPids(Print& out);
 }  // namespace obd

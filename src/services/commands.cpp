@@ -300,6 +300,17 @@ static void cOta(int argc, char** argv, Print& out) {
 static void cCan(int argc, char** argv, Print& out) {
   if (argc > 2 && eq(argv[1], "sniff")) { obd::setSniff(eq(argv[2], "on")); out.printf("sniff %s\n", argv[2]); return; }
   if (argc > 1 && eq(argv[1], "rescan")) { obd::requestRescan(); out.println("rescan requested"); return; }
+  if (argc > 1 && eq(argv[1], "sleeptest")) {  // sleep the TCAN4550 on purpose, wake it by RST
+    uint32_t hold = argc > 2 ? strtoul(argv[2], nullptr, 10) : 0;
+    obd::requestSleepTest(hold);
+    out.printf("TCAN4550 asleep for %lu s, then RST wake...\n", (unsigned long)hold);
+    for (uint32_t i = 0; i < (hold + 5) * 10 && !obd::sleepTestResult()[0]; i++) {
+      delay(100);
+      sup::feed();  // console task: long wait is expected
+    }
+    out.printf("can sleeptest -> %s\n", obd::sleepTestResult()[0] ? obd::sleepTestResult() : "no result (OBD task busy?)");
+    return;
+  }
   if (argc > 3 && eq(argv[1], "send")) {
     uint32_t id = strtoul(argv[2], nullptr, 16);
     uint8_t d[8] = {0};
@@ -309,7 +320,7 @@ static void cCan(int argc, char** argv, Print& out) {
     return;
   }
   obd::print(out);
-  out.println("can sniff on|off | rescan | send <hexid> <hexdata>");
+  out.println("can sniff on|off | rescan | sleeptest [hold_s] | send <hexid> <hexdata>");
 }
 
 // The full diagnosis is an E2EE command only: its result is a sealed e2e/diag report (the
