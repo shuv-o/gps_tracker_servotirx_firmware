@@ -13,7 +13,7 @@
   X(gnss_fixes) X(gnss_fix_lost) X(gnss_restarts) X(agnss_ok) X(agnss_fail) X(lbs_ok) X(lbs_fail) X(wifi_scans) X(wifi_fail) X(geo_ok) X(geo_notfound) X(geo_fail) \
   X(obd_requests) X(obd_timeouts) X(obd_neg_resp) X(obd_reinit) \
   X(can_rx) X(can_tx) X(can_tx_fail) X(can_bus_off) \
-  X(ota_ok) X(ota_fail) X(cmds) X(cmd_refused) X(task_stalls) \
+  X(ota_ok) X(ota_fail) X(cmds) X(cmd_refused) X(task_stalls) X(watchdog_reports) \
   X(e2ee_sealed) X(e2ee_withheld) X(e2ee_keyx) X(e2ee_pair_ok) X(e2ee_pair_fail) \
   X(e2ee_bundle_ok) X(e2ee_bundle_rej) X(e2ee_cmd_ok) X(e2ee_cmd_rej) \
   X(alert_raised) X(alert_drop) \

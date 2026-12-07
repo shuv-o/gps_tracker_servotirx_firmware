@@ -231,7 +231,7 @@ server_connecting unpaired parked online_fix online_net_pos online_no_fix boot`)
 
 | ev | d |
 |---|---|
-| `boot` | fw, rst (reset reason), boot count, safe, ota_pending, crash (core-dump summary), stall (task that stopped making progress before this reboot, `task @ breadcrumb`, e.g. `cell @ mqtt connect`; since 1.1.6 such a reboot goes through a panic, so `rst` is `panic` and the core dump holds every task's stack) |
+| `boot` | fw, rst (reset reason), boot count, safe, ota_pending, crash (core-dump summary), stall (task that stopped making progress before this reboot, `task @ breadcrumb`, e.g. `cell @ mqtt connect`; since 1.1.6 such a reboot goes through a panic, so `rst` is `panic` and the core dump holds every task's stack), why (since 1.1.7: reason of a deliberate reboot - `command`, `ota installed`, `task stall`, `low heap`, `offline too long`; empty after a power-on or an unplanned reset) |
 | `ignition_on` / `ignition_off` ¹ | proto, ecus, vin |
 | `trip_end` ¹ | start, dur_s, km, max_kmh, idle_s, fuel_l, harsh_accel, harsh_brake, over_rev |
 | `harsh_accel` / `harsh_brake` ¹ | kmh_s, kmh |
@@ -243,6 +243,7 @@ server_connecting unpaired parked online_fix online_net_pos online_no_fix boot`)
 | `net_blocked` | http - the operator intercepts data although DNS works (captive portal: no data package / blocked SIM); the plain-HTTP connectivity check answered this status instead of 204. No modem reset; instead the tracker refreshes its data session (LTE: radio re-registration - the default bearer cannot be renewed otherwise; 2G: new PDP context, every 3rd time a re-registration) after 2, 4, 6 … up to 15 min until data flows - operators apply a recharge only to a new session. |
 | `rat_fallback` / `rat_restore` | LTE→GSM failover and back |
 | `mqtt_lost` | – |
+| `watchdog` | since 1.1.7, one per recovery action (at most one per `src`+`act` per 10 min; `n` = how often it happened since the previous event): src `modem` act `self_reboot` / `soft_reset` (L3) / `hard_reset` (L4, RESET pin) / `power_cycle` (L5) / `stuck` (ignores AT, RESET and PWRKEY: only removing power helps - the board has no switch on the modem supply) / `no_power_on`; src `can` act `bus_off` / `reinit`; why = short text. ESP32 resets (panic, task watchdog, stall, low heap, offline too long) are reported by the next `boot` event (`rst`, `stall`, `why`). Ops data, no location. The portal console lists them under "Watchdog & recovery" for staff to acknowledge. |
 | `mqtt_cred` | state `confirmed` / `rolled_back` (remote password change, see *Provisioning*) |
 | `ota` | state start/progress/installed/failed, pct, err |
 | `ota_confirmed` | new firmware passed its health check (rollback cancelled) |

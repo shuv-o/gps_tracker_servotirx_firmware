@@ -82,6 +82,7 @@ struct Config {
   int32_t ble_adv_ms;        // BLE advertising interval (doubled while parked)
   int32_t wifi_ap_ttl_s;     // local Wi-Fi access point: off after N s without a session
   int32_t safe_resets;       // abnormal resets in 10 min that trigger safe mode
+  int32_t offline_reboot_h;  // no server connection for N h -> modem off + reboot (0 = off)
 };
 
 enum class CfgType : uint8_t { Str, Int };

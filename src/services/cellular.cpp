@@ -11,6 +11,7 @@
 #include "core/privacy.h"
 #include "core/msgbus.h"
 #include "core/supervisor.h"
+#include "core/watch_logic.h"
 #include "drivers/modem_hw.h"
 #include "services/commands.h"
 #include "services/e2ee/e2ee.h"
@@ -281,12 +282,14 @@ static void recover(const char* why) {
       break;
     case 3:
       CNT_INC(modem_soft_resets);
+      sup::report("modem", "soft_reset", "recovery ladder L3");
       s_at.cmd(5000, nullptr, "AT+CRESET");
       delay(8000);
       setPhase(NetPhase::Sync);
       break;
     case 4:
       CNT_INC(modem_hard_resets);
+      sup::report("modem", "hard_reset", "recovery ladder L4 (RESET pin)");
       modemhw::hardReset();
       delay(8000);
       setPhase(NetPhase::Sync);
@@ -294,7 +297,15 @@ static void recover(const char* why) {
     default: {
       CNT_INC(modem_power_cycles);
       s_at.cmd(5000, nullptr, "AT+CPOF");
-      if (!modemhw::powerOffHard(12000)) LOGE(TAG, "modem refuses to power off");
+      if (!modemhw::powerOffHard(12000)) {
+        // STATUS stays on after AT+CPOF and a 3 s PWRKEY press (RESET already failed at
+        // L4): the modem is latched up. Only removing its supply helps - the board has no
+        // switch on the modem rail, so this needs a power cycle of the tracker (report it).
+        LOGE(TAG, "modem refuses to power off");
+        sup::report("modem", "stuck", "ignores AT, RESET and PWRKEY - needs a power cycle");
+      } else {
+        sup::report("modem", "power_cycle", "recovery ladder L5");
+      }
       delay(5000);
       // keep power cycling, but with growing pauses (2,4,8..30 min) to save power
       uint32_t mins = min<uint32_t>(30, 2u << min<uint8_t>(s_powerCycles, 4));
@@ -343,6 +354,7 @@ static void phaseOff() {
   setPhase(NetPhase::PowerOn);
   if (!modemhw::isOn() && !modemhw::powerOn(15000)) {
     failNote("modem did not power on (STATUS stays off)");
+    sup::report("modem", "no_power_on", "STATUS stays off after PWRKEY");
     LOGE(TAG, "modem power-on failed");
     s_backoffUntil = after(30000);
     setPhase(NetPhase::Off);
@@ -557,7 +569,7 @@ static bool internetReachable() {
 
 static void phaseOnline() {
   uint32_t now = millis();
-  if (f_modemRebooted) { f_modemRebooted = false; LOGW(TAG, "modem rebooted by itself"); mqtt::networkLost(); gnss::modemReset(); setPhase(NetPhase::Sync); return; }
+  if (f_modemRebooted) { f_modemRebooted = false; LOGW(TAG, "modem rebooted by itself"); sup::report("modem", "self_reboot"); mqtt::networkLost(); gnss::modemReset(); setPhase(NetPhase::Sync); return; }
   if (f_simLost) { f_simLost = false; mqtt::networkLost(); setPhase(NetPhase::Sim); return; }
   if (f_pdpLost) { f_pdpLost = false; LOGW(TAG, "PDP context lost"); mqtt::networkLost(); setPhase(NetPhase::Attach); return; }
   if (s_forceLevel) { recover("forced by command"); return; }
@@ -726,9 +738,22 @@ static void task(void*) {
   mqtt::setConnectedHook(onMqttConnected);
   setPhase(NetPhase::Off);
 
+  uint32_t lastOnlineMs = millis();
   for (;;) {
     sup::beat(s_hb);
     s_at.poll();
+
+    // Last resort (automotive practice): no server connection for offline_reboot_h hours
+    // although the recovery ladder kept power cycling the modem -> something below it is
+    // stuck (ESP32 UART / driver state, a modem that only a cold start clears). Power the
+    // modem off, then reboot the whole tracker. Data waits in the flash queue meanwhile.
+    if (mqtt::connected()) lastOnlineMs = millis();
+    else if (watch::offlineTooLong(millis(), lastOnlineMs, (uint32_t)cfg().offline_reboot_h)) {
+      LOGE(TAG, "no server connection for %ld h -> modem off, tracker reboot", (long)cfg().offline_reboot_h);
+      s_at.cmd(5000, nullptr, "AT+CPOF");
+      modemhw::powerOffHard(12000);
+      sup::reboot("offline too long", false);
+    }
 
     JobBox* jb;
     while (xQueueReceive(s_jobQ, &jb, 0) == pdTRUE) {

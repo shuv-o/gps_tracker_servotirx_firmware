@@ -182,7 +182,7 @@ bus::publish / publishPrivate ── tap ──> {"t":"data"} to ready sessions 
 | Location | GNSS → AGNSS assist → cell-tower LBS → last known (flash) + cell IDs in every message |
 | Time | GNSS → network NITZ/CCLK → uptime (`up`) |
 | CAN/OBD | passive listen → probe 500/250 k × 11/29-bit → bus-off recovery → re-detect → chip re-init |
-| Firmware | task heartbeat → panic + core dump (every task's stack; boot event `stall` = task @ breadcrumb); 30 s HW watchdog on every working task, start-up and the supervisor loop → panic + core dump; crash loop → safe mode (auto-exits after 1 h stable; brownouts from engine cranking do not count); bad OTA → bootloader rollback |
+| Firmware | task heartbeat → panic + core dump (every task's stack; boot event `stall` = task @ breadcrumb); 30 s HW watchdog on every working task, start-up and the supervisor loop → panic + core dump; internal heap < 20 KB or no 4 KB block for 30 s → reboot; no server connection for `offline_reboot_h` (6 h) → modem off + tracker reboot; every recovery action → event `watchdog` (portal: "Watchdog & recovery", acknowledged by staff); crash loop → safe mode (auto-exits after 1 h stable; brownouts from engine cranking do not count); bad OTA → bootloader rollback |
 | OTA | signature + newer version + standstill checked before download → 32 KB Range chunks, 3 tries each → size + SHA-256 checked before the slot becomes bootable → reboot in PENDING_VERIFY → confirmed on first MQTT success, else rollback after `ota_confirm_s` (also on crash loops) |
 
 ## Power (parked)

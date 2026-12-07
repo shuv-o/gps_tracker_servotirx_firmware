@@ -15,7 +15,10 @@ static const char* TAG = "MQTT";
 
 enum class St : uint8_t { Stopped, Connected };
 static volatile St s_st = St::Stopped;
-static bool s_started = false;          // CMQTTSTART done
+// CMQTTSTART done. Starts true: after an ESP32 reboot the modem may still hold the old
+// session (it keeps running and answers keep-alives by itself), so the first connect
+// stops it cleanly instead of failing once on "already started / client in use".
+static bool s_started = true;
 static uint32_t s_nextAttemptMs = 0;
 static uint32_t s_fails = 0;
 static uint8_t s_broker = 0;            // 0 primary, 1 fallback

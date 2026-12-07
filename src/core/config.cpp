@@ -83,6 +83,7 @@ static const CfgItem ITEMS[] = {
   I (ble_adv_ms,     1000, 100, 10000, "BLE advertising interval (ms), doubled while parked"),
   I (wifi_ap_ttl_s,  300, 30, 3600,  "app Wi-Fi access point turns off after N s without a session"),
   I (safe_resets,    4, 2, 20,      "abnormal resets in 10 min -> safe mode"),
+  I (offline_reboot_h, 6, 0, 168,   "no server connection for N h -> modem off + tracker reboot (0 = off)"),
 };
 // clang-format on
 

@@ -65,10 +65,10 @@ void setup() {
   report::start();
   cmd::startConsole();
 
-  char d[320];
-  snprintf(d, sizeof d, "{\"fw\":\"%s\",\"rst\":\"%s\",\"boot\":%lu,\"safe\":%s,\"ota_pending\":%s,\"crash\":\"%s\",\"stall\":\"%s\"}",
+  char d[360];
+  snprintf(d, sizeof d, "{\"fw\":\"%s\",\"rst\":\"%s\",\"boot\":%lu,\"safe\":%s,\"ota_pending\":%s,\"crash\":\"%s\",\"stall\":\"%s\",\"why\":\"%s\"}",
            FW_VERSION, sup::resetReason(), (unsigned long)sup::bootCount(), sup::safeMode() ? "true" : "false",
-           sup::otaPendingVerify() ? "true" : "false", sup::lastCrash(), sup::lastStall());
+           sup::otaPendingVerify() ? "true" : "false", sup::lastCrash(), sup::lastStall(), sup::lastRebootWhy());
   bus::event("boot", d);
 }
 

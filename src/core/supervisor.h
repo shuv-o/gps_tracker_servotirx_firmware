@@ -5,7 +5,11 @@
 //    start-up or in the supervisor loop itself panics and reboots (it used to be unwatched)
 //  - A task stall reboots through abort(): the core dump (ELF, flash partition "coredump")
 //    then holds every task's stack - read it over USB to see where the task was stuck
-//  - Reset reason, boot counter, last crash (core dump summary)
+//  - Reset reason, boot counter, last crash (core dump summary), and WHY the firmware
+//    rebooted on purpose (reboot(why) survives the reset; boot event "why")
+//  - report(src, act, why): every recovery action becomes an ops event "watchdog"
+//    (portal console "Watchdog & recovery"), rate limited per (src, act)
+//  - Last resort for memory: internal heap low for 30 s -> reboot ("low heap")
 //  - Crash-loop detection -> SAFE MODE (only connectivity + OTA + commands run)
 //  - OTA rollback: new firmware must call markHealthy() (MQTT connected)
 //    within ota_confirm_s or the bootloader rolls back to the previous image.
@@ -32,5 +36,10 @@ bool abnormalBoot();
 uint32_t bootCount();
 const char* lastCrash();                          // "" if none
 const char* lastStall();                          // task that stalled before last reboot
+const char* lastRebootWhy();                      // reason of the last deliberate reboot ("" if none)
+// Recovery action -> event "watchdog" {src, act, why, n}. src: mcu | modem | mqtt | can |
+// system. At most one event per (src, act) per 10 min; n = occurrences since the last one.
+// src / act / why must be string literals (stored by pointer).
+void report(const char* src, const char* act, const char* why = "");
 void printTasks(Print& out);
 }  // namespace sup

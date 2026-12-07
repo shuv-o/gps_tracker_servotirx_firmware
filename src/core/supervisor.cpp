@@ -1,6 +1,7 @@
 #include "core/supervisor.h"
 #include <Preferences.h>
 #include <esp_core_dump.h>
+#include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
 #include <esp_system.h>
 #include <esp_idf_version.h>
@@ -24,6 +25,7 @@ struct RtcInfo {
   bool     pendingAbnormal;      // we rebooted on purpose because something was stuck
   char     stalledTask[16];
   char     stalledNote[32];      // the task's breadcrumb (setNote) when it stalled
+  char     rebootWhy[32];        // reboot(why): reported once in the next boot event
 };
 RTC_NOINIT_ATTR static RtcInfo s_rtc;
 static const uint32_t RTC_MAGIC = 0x5AFE0001;
@@ -47,6 +49,7 @@ static char s_reason[24];
 static char s_crash[200];
 static char s_stall[52];  // task (15) + " @ " + note (31) + NUL
 static int s_mainId = -1;  // Arduino loop task: setup() + supervisor loop (hardware watchdog only)
+static char s_why[32];
 static bool s_stableMarked = false;
 static bool s_forcedSafe = false;
 
@@ -121,6 +124,9 @@ void begin() {
   }
   s_rtc.stalledTask[0] = 0;
   s_rtc.stalledNote[0] = 0;
+  s_rtc.rebootWhy[sizeof s_rtc.rebootWhy - 1] = 0;
+  strlcpy(s_why, rr == ESP_RST_POWERON ? "" : s_rtc.rebootWhy, sizeof s_why);
+  s_rtc.rebootWhy[0] = 0;
   s_rtc.pendingAbnormal = false;
   if (firmwareFault) s_rtc.abnormalResets++;
 
@@ -149,6 +155,7 @@ void begin() {
        s_otaPending ? " OTA-PENDING-VERIFY" : "");
   if (s_crash[0]) LOGE(TAG, "last crash: %s", s_crash);
   if (s_stall[0]) LOGE(TAG, "rebooted because task '%s' stalled", s_stall);
+  if (s_why[0]) LOGW(TAG, "previous reboot was deliberate: %s", s_why);
 }
 
 static portMUX_TYPE s_regMux = portMUX_INITIALIZER_UNLOCKED;
@@ -189,6 +196,7 @@ void setNote(int id, const char* note) {
 void reboot(const char* why, bool abnormal) {
   LOGW(TAG, "reboot: %s", why);
   s_rtc.pendingAbnormal = abnormal;
+  strlcpy(s_rtc.rebootWhy, why, sizeof s_rtc.rebootWhy);
   delay(300);
   Serial.flush();
   esp_restart();
@@ -205,6 +213,7 @@ void tick() {
            (unsigned long)(now - t.lastBeat), t.note ? t.note : "");
       strlcpy(s_rtc.stalledTask, t.name, sizeof s_rtc.stalledTask);
       strlcpy(s_rtc.stalledNote, t.note ? t.note : "", sizeof s_rtc.stalledNote);
+      strlcpy(s_rtc.rebootWhy, "task stall", sizeof s_rtc.rebootWhy);
       s_rtc.pendingAbnormal = true;
       delay(300);
       Serial.flush();
@@ -213,6 +222,19 @@ void tick() {
       // (reset reason "panic"; boot event: stall = task @ note)
       abort();
     }
+  }
+
+  // Last resort for memory: internal heap (TLS, JSON, FreeRTOS) persistently low or too
+  // fragmented for a 4 KB buffer -> a leak or fragmentation; reboot before allocations fail
+  // in random places. 30 s of sustained low memory, so a short peak (OTA, diagnosis) passes.
+  static uint8_t lowHeapS = 0;
+  const size_t freeInt = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  const size_t bigInt = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (watch::heapLow(freeInt, bigInt)) {
+    if (++lowHeapS == 1) LOGW(TAG, "low memory: free %u B, largest block %u B", (unsigned)freeInt, (unsigned)bigInt);
+    if (lowHeapS >= 30) reboot("low heap", true);
+  } else {
+    lowHeapS = 0;
   }
 
   // 10 min without trouble -> forget the crash streak
@@ -263,6 +285,48 @@ bool abnormalBoot() { return s_abnormal; }
 uint32_t bootCount() { return s_bootCount; }
 const char* lastCrash() { return s_crash; }
 const char* lastStall() { return s_stall; }
+const char* lastRebootWhy() { return s_why; }
+
+// ---- recovery reports (event "watchdog") ------------------------------------------
+struct ReportSlot {
+  const char* src;
+  const char* act;
+  uint32_t lastMs;   // last event sent
+  uint32_t pending;  // occurrences not yet reported
+  bool used;
+};
+static ReportSlot s_reports[12];
+static portMUX_TYPE s_repMux = portMUX_INITIALIZER_UNLOCKED;
+
+void report(const char* src, const char* act, const char* why) {
+  const uint32_t now = millis();
+  uint32_t n = 0;
+  bool send = false;
+  portENTER_CRITICAL(&s_repMux);
+  ReportSlot* slot = nullptr;
+  for (auto& r : s_reports)
+    if (r.used && !strcmp(r.src, src) && !strcmp(r.act, act)) { slot = &r; break; }
+  if (!slot)
+    for (auto& r : s_reports)
+      if (!r.used) { r = {src, act, 0, 0, true}; slot = &r; break; }
+  if (slot) {
+    slot->pending++;
+    if (watch::reportDue(now, slot->lastMs, slot->pending == 1 && slot->lastMs == 0)) {
+      n = slot->pending;
+      slot->pending = 0;
+      slot->lastMs = now ? now : 1;
+      send = true;
+    }
+  }
+  portEXIT_CRITICAL(&s_repMux);
+  CNT_INC(watchdog_reports);
+  LOGW(TAG, "recovery: %s %s %s", src, act, why ? why : "");
+  if (!send) return;  // rate limited: counted, sent with the next event of this kind
+  char d[160];
+  snprintf(d, sizeof d, "{\"src\":\"%s\",\"act\":\"%s\",\"why\":\"%s\",\"n\":%lu}", src, act,
+           why ? why : "", (unsigned long)n);
+  bus::event("watchdog", d);
+}
 
 void printTasks(Print& out) {
   out.printf("%-10s %8s %10s  %s\n", "task", "stackHWM", "lastBeat", "note");

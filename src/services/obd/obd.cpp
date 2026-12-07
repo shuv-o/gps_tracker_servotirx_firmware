@@ -657,9 +657,11 @@ static void checkBus() {
   if (st.busOff) {
     s_busOffs++;
     s_can.recoverBusOff();
+    sup::report("can", "bus_off", "CAN controller bus-off, recovered");
     if (millis() - busOffWindow > 60000) { busOffWindow = millis(); busOffCount = 0; }
     if (++busOffCount >= 3) {
       LOGE(TAG, "repeated bus-off -> re-detect");
+      sup::report("can", "reinit", "repeated bus-off");
       strlcpy(s_lastErr, "repeated bus-off", sizeof s_lastErr);
       CNT_INC(obd_reinit);
       setState(State::Detect);
@@ -670,6 +672,7 @@ static void checkBus() {
     spiCheck = 0;
     if (!s_can.alive()) {
       LOGE(TAG, "TCAN4550 stopped answering SPI -> reinit");
+      sup::report("can", "reinit", "TCAN4550 not answering SPI");
       strlcpy(s_lastErr, "SPI lost", sizeof s_lastErr);
       CNT_INC(obd_reinit);
       setState(State::NoChip);

@@ -10,6 +10,20 @@ int main() {
   check(!watch::stalled(5000, 4294960000u, 30000), "millis() wrap, recent beat");
   check(watch::stalled(40000, 4294960000u, 30000), "millis() wrap, old beat");
   check(!watch::stalled(4000000000u, 0, 0), "limit 0 = hardware watchdog only");
+  // heap guard
+  check(!watch::heapLow(150000, 60000), "normal heap");
+  check(watch::heapLow(19000, 10000), "free below 20 KB");
+  check(watch::heapLow(80000, 3000), "fragmented: no 4 KB block");
+  // watchdog event rate limit
+  check(watch::reportDue(5, 0, true), "first report goes out at once");
+  check(!watch::reportDue(60000, 1000, false), "within 10 min: held back");
+  check(watch::reportDue(601000, 1000, false), "after 10 min: sent");
+  check(watch::reportDue(5000, 4294960000u, false) == false, "wrap: 12 s later held back");
+  // offline last resort
+  check(!watch::offlineTooLong(5u * 3600000u, 0, 6), "5 h offline: wait");
+  check(watch::offlineTooLong(6u * 3600000u, 0, 6), "6 h offline: reboot");
+  check(!watch::offlineTooLong(4000000000u, 0, 0), "0 = off");
+  check(watch::offlineTooLong(3600000u, 4294000000u, 1), "wrap-safe");
   std::printf("%d passed, %d failed\n", n - fails, fails);
   return fails ? 1 : 0;
 }
