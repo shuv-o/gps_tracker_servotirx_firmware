@@ -13,6 +13,7 @@
 //  See docs/ARCHITECTURE.md and docs/MQTT_PROTOCOL.md
 // =============================================================================
 #include <Arduino.h>
+#include <esp_heap_caps.h>
 #include "core/clock.h"
 #include "core/config.h"
 #include "core/counters.h"
@@ -37,8 +38,23 @@ Counters g_cnt;
 
 // setup() / loop() run in the Arduino loop task (default 8 KB). Start-up initialises every
 // service on this stack; 1.1.7 overflowed it (alert config parse) and boot-looped. 16 KB
-// leaves headroom; build_src_flags -Wframe-larger-than flags large frames at compile time.
-SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+// (12 KB) leaves headroom; build_src_flags -Wframe-larger-than flags large frames at compile time.
+SET_LOOP_TASK_STACK_SIZE(12 * 1024);  // measured peak ~4 KB after the fix: 8 KB margin
+
+// Memory layout, ESP32-S3-WROOM-1-N16R8: 16 MB QIO flash, 8 MB octal PSRAM (GPIO 35-37
+// taken by the PSRAM, never used as board pins), ~320 KB internal SRAM for the heap.
+// Internal RAM is what runs out: FreeRTOS objects and task stacks, NimBLE pools, DMA
+// buffers and anything touched while the flash cache is off must live there. Everything
+// else that is not tiny goes to PSRAM: the prebuilt sdkconfig only moves allocations
+// >= 4 KB (CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL); lowered here to 512 B so JSON documents,
+// strings and message buffers stop fragmenting internal RAM. Small allocations stay
+// internal (fast). Without PSRAM (wrong module / faulty chip) the tracker still runs
+// on internal RAM and reports it.
+static bool s_noPsram = false;
+static void setupMemory() {
+  if (psramFound()) heap_caps_malloc_extmem_enable(512);
+  else s_noPsram = true;
+}
 
 void setup() {
   Serial.begin(115200);
@@ -46,7 +62,8 @@ void setup() {
   uint32_t t0 = millis();
   while (!Serial && millis() - t0 < 1500) delay(10);  // don't block if no USB host
 
-  logx::begin(32 * 1024);
+  setupMemory();
+  logx::begin(32 * 1024);  // ring buffer > threshold: in PSRAM
   config::begin();
   immob::begin();  // relay GPIO to the released level first thing, then the saved state
   logx::setLevel(cfg().log_level);
@@ -57,6 +74,8 @@ void setup() {
   offline::begin();
   sup::feed();  // start-up is watched (30 s): mark progress after the slow steps
   bus::begin(48);
+  sup::reportsReady();  // recovery / error events (also those counted before a reset)
+  if (s_noPsram) sup::report("mcu", "no_psram", "PSRAM not detected - internal RAM only");
   e2ee::begin();  // keys / pins from NVS (first boot: generate), private sink, log privacy
   sup::feed();
   gnss::begin();

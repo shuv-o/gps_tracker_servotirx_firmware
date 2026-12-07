@@ -22,6 +22,10 @@ size_t tail(char* out, size_t maxBytes);
 // Forget the ring content (E2EE pairing: earlier lines may hold positions / cell ids).
 void purge();
 uint32_t errorCount();
+// Called for every LOG_ERROR line with the tag and the FORMAT STRING (not the values).
+// Must be cheap and must not log or publish (supervisor counts, publishes later).
+using ErrorHook = void (*)(const char* tag, const char* fmt);
+void setErrorHook(ErrorHook hook);
 uint32_t warnCount();
 }  // namespace logx
 

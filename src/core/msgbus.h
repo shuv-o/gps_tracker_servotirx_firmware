@@ -32,6 +32,9 @@ bool publish(const char* suffix, const char* payload, uint8_t qos = 1, bool reta
              bool persist = true);
 // Event helper: {"ts":..,"ev":"<name>","d":<detailJson>}
 bool event(const char* name, const char* detailJson = nullptr);
+// Ops event straight into the flash queue: survives a reboot before it was sent
+// (supervisor "watchdog" / "error" reports). Plaintext names only.
+bool eventDurable(const char* name, const char* detailJson);
 // E2EE-class payload of the given type ("loc", "info", "cmdresp", ...): sealed by
 // the private sink or withheld. Never published in plaintext.
 bool publishPrivate(const char* type, const char* payload, uint8_t qos = 1, bool retain = false,

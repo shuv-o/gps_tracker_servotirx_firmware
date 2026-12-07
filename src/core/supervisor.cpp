@@ -102,6 +102,9 @@ void startWatchdog() {
   esp_task_wdt_add(nullptr);
 }
 
+static void reportsBegin(bool powerOn);
+static void onError(const char* tag, const char* fmt);
+
 void begin() {
   esp_reset_reason_t rr = esp_reset_reason();
   strlcpy(s_reason, reasonStr(rr), sizeof s_reason);
@@ -129,6 +132,8 @@ void begin() {
   s_rtc.rebootWhy[0] = 0;
   s_rtc.pendingAbnormal = false;
   if (firmwareFault) s_rtc.abnormalResets++;
+  reportsBegin(rr == ESP_RST_POWERON);
+  logx::setErrorHook(onError);
 
   Preferences nv;
   nv.begin("sys", false);
@@ -202,8 +207,11 @@ void reboot(const char* why, bool abnormal) {
   esp_restart();
 }
 
+static void sendReports();
+
 void tick() {
   beat(s_mainId);  // the supervisor loop itself is alive (hardware watchdog)
+  sendReports();   // due "watchdog" / "error" events -> flash queue
   uint32_t now = millis();
   for (int i = 0; i < s_nTasks; i++) {
     TaskSlot& t = s_tasks[i];
@@ -231,10 +239,28 @@ void tick() {
   const size_t freeInt = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   const size_t bigInt = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (watch::heapLow(freeInt, bigInt)) {
-    if (++lowHeapS == 1) LOGW(TAG, "low memory: free %u B, largest block %u B", (unsigned)freeInt, (unsigned)bigInt);
+    if (++lowHeapS == 1) {
+      LOGW(TAG, "low memory: free %u B, largest block %u B", (unsigned)freeInt, (unsigned)bigInt);
+      report("mcu", "low_heap", "internal RAM low or fragmented");
+    }
     if (lowHeapS >= 30) reboot("low heap", true);
   } else {
     lowHeapS = 0;
+  }
+
+  // Stack margins every 10 s: a task close to its limit is reported (once per boot) so
+  // the stack can be raised before it overflows in the field (1.1.7 loop task lesson).
+  static uint32_t lastStackCheck = 0;
+  static uint32_t stackReported = 0;  // bit per task slot
+  if (now - lastStackCheck >= 10000) {
+    lastStackCheck = now;
+    for (int i = 0; i < s_nTasks && i < 32; i++) {
+      if (!s_tasks[i].handle || (stackReported & (1u << i))) continue;
+      if (watch::stackLow(uxTaskGetStackHighWaterMark(s_tasks[i].handle))) {
+        stackReported |= 1u << i;
+        report("mcu", "stack_low", s_tasks[i].name);  // name: string literal of the task
+      }
+    }
   }
 
   // 10 min without trouble -> forget the crash streak
@@ -287,46 +313,134 @@ const char* lastCrash() { return s_crash; }
 const char* lastStall() { return s_stall; }
 const char* lastRebootWhy() { return s_why; }
 
-// ---- recovery reports (event "watchdog") ------------------------------------------
+// ---- recovery and error reports (events "watchdog" / "error") ----------------------
+// report() and the LOGE hook only COUNT, under a spinlock: they run in any task, also
+// while a driver or the flash queue holds its own lock, so they must not publish. tick()
+// sends what is due once a second, straight into the flash queue (bus::eventDurable).
+// The table lives in RTC memory: occurrences not yet sent survive a crash, watchdog or
+// deliberate reset and go out after the next boot (not a power loss).
 struct ReportSlot {
-  const char* src;
-  const char* act;
-  uint32_t lastMs;   // last event sent
-  uint32_t pending;  // occurrences not yet reported
-  bool used;
+  uint8_t  kind;      // 0 free, 1 watchdog, 2 error
+  char     src[10];   // watchdog: mcu | modem | mqtt | can | system;  error: log tag
+  char     act[64];   // watchdog: action;  error: message TEMPLATE (format string, no values)
+  char     why[48];
+  uint32_t lastMs;    // last event sent (this boot; 0 = never -> send at once)
+  uint32_t pending;   // occurrences not yet sent
 };
-static ReportSlot s_reports[12];
+struct ReportTable {
+  uint32_t   magic;
+  uint32_t   overflow;  // occurrences that found no free slot
+  ReportSlot slot[20];
+};
+RTC_NOINIT_ATTR static ReportTable s_rep;
+static const uint32_t REP_MAGIC = 0x5EB0A701;
 static portMUX_TYPE s_repMux = portMUX_INITIALIZER_UNLOCKED;
+static volatile bool s_reportReady = false;  // tick() may publish (bus + flash queue up)
 
-void report(const char* src, const char* act, const char* why) {
-  const uint32_t now = millis();
-  uint32_t n = 0;
-  bool send = false;
+static void reportsBegin(bool powerOn) {
+  if (s_rep.magic != REP_MAGIC || powerOn) {
+    memset(&s_rep, 0, sizeof s_rep);
+    s_rep.magic = REP_MAGIC;
+    return;
+  }
+  for (auto& r : s_rep.slot) {  // RTC memory: never trust it
+    if (r.kind > 2) { memset(&r, 0, sizeof r); continue; }
+    r.src[sizeof r.src - 1] = r.act[sizeof r.act - 1] = r.why[sizeof r.why - 1] = 0;
+    r.lastMs = 0;
+    if (r.kind && !r.pending) r.kind = 0;  // keep only what still has to be sent
+  }
+}
+
+static void count(uint8_t kind, const char* src, const char* act, const char* why) {
   portENTER_CRITICAL(&s_repMux);
   ReportSlot* slot = nullptr;
-  for (auto& r : s_reports)
-    if (r.used && !strcmp(r.src, src) && !strcmp(r.act, act)) { slot = &r; break; }
+  for (auto& r : s_rep.slot)
+    if (r.kind == kind && !strncmp(r.src, src, sizeof r.src - 1) && !strncmp(r.act, act, sizeof r.act - 1)) {
+      slot = &r;
+      break;
+    }
   if (!slot)
-    for (auto& r : s_reports)
-      if (!r.used) { r = {src, act, 0, 0, true}; slot = &r; break; }
+    for (auto& r : s_rep.slot)
+      if (!r.kind) {
+        memset(&r, 0, sizeof r);
+        r.kind = kind;
+        strlcpy(r.src, src, sizeof r.src);
+        strlcpy(r.act, act, sizeof r.act);
+        slot = &r;
+        break;
+      }
   if (slot) {
     slot->pending++;
-    if (watch::reportDue(now, slot->lastMs, slot->pending == 1 && slot->lastMs == 0)) {
-      n = slot->pending;
-      slot->pending = 0;
-      slot->lastMs = now ? now : 1;
-      send = true;
-    }
+    strlcpy(slot->why, why ? why : "", sizeof slot->why);  // the latest reason
+  } else {
+    s_rep.overflow++;
   }
   portEXIT_CRITICAL(&s_repMux);
+}
+
+void report(const char* src, const char* act, const char* why) {
   CNT_INC(watchdog_reports);
   LOGW(TAG, "recovery: %s %s %s", src, act, why ? why : "");
-  if (!send) return;  // rate limited: counted, sent with the next event of this kind
-  char d[160];
-  snprintf(d, sizeof d, "{\"src\":\"%s\",\"act\":\"%s\",\"why\":\"%s\",\"n\":%lu}", src, act,
-           why ? why : "", (unsigned long)n);
-  bus::event("watchdog", d);
+  count(1, src, act, why);
 }
+
+// LOGE hook (core/log.cpp): tag + format string only - the values may be private.
+static void onError(const char* tag, const char* fmt) { count(2, tag, fmt, ""); }
+
+static size_t jsonEscape(char* out, size_t cap, const char* in) {
+  size_t o = 0;
+  for (; *in && o + 2 < cap; in++) {
+    unsigned char c = (unsigned char)*in;
+    if (c == '"' || c == '\\') { out[o++] = '\\'; out[o++] = c; }
+    else if (c < 0x20) out[o++] = ' ';
+    else out[o++] = c;
+  }
+  out[o] = 0;
+  return o;
+}
+
+static void sendReports() {
+  if (!s_reportReady) return;
+  const uint32_t now = millis();
+  for (auto& r : s_rep.slot) {
+    ReportSlot copy;
+    bool send = false;
+    portENTER_CRITICAL(&s_repMux);
+    if (r.kind && r.pending && watch::reportDue(now, r.lastMs, r.lastMs == 0)) {
+      copy = r;
+      r.pending = 0;
+      r.lastMs = now ? now : 1;
+      send = true;
+    }
+    portEXIT_CRITICAL(&s_repMux);
+    if (!send) continue;
+    char a[96], w[72], d[256];
+    jsonEscape(a, sizeof a, copy.act);
+    jsonEscape(w, sizeof w, copy.why);
+    if (copy.kind == 1)
+      snprintf(d, sizeof d, "{\"src\":\"%s\",\"act\":\"%s\",\"why\":\"%s\",\"n\":%lu}", copy.src, a, w,
+               (unsigned long)copy.pending);
+    else
+      snprintf(d, sizeof d, "{\"tag\":\"%s\",\"msg\":\"%s\",\"n\":%lu}", copy.src, a, (unsigned long)copy.pending);
+    if (!bus::eventDurable(copy.kind == 1 ? "watchdog" : "error", d)) {
+      portENTER_CRITICAL(&s_repMux);  // not stored: try again at the next due time
+      r.pending += copy.pending;
+      portEXIT_CRITICAL(&s_repMux);
+    }
+  }
+  uint32_t lost = 0;
+  portENTER_CRITICAL(&s_repMux);
+  lost = s_rep.overflow;
+  s_rep.overflow = 0;
+  portEXIT_CRITICAL(&s_repMux);
+  if (lost) {
+    char d[96];
+    snprintf(d, sizeof d, "{\"tag\":\"SUP\",\"msg\":\"more kinds than report slots\",\"n\":%lu}", (unsigned long)lost);
+    bus::eventDurable("error", d);
+  }
+}
+
+void reportsReady() { s_reportReady = true; }
 
 void printTasks(Print& out) {
   out.printf("%-10s %8s %10s  %s\n", "task", "stackHWM", "lastBeat", "note");
@@ -336,8 +450,9 @@ void printTasks(Print& out) {
     out.printf("%-10s %8u %8lums  %s\n", t.name, (unsigned)uxTaskGetStackHighWaterMark(t.handle),
                (unsigned long)(now - t.lastBeat), t.note ? t.note : "");
   }
-  out.printf("heap free %u min %u | psram free %u\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
-             (unsigned)ESP.getFreePsram());
+  out.printf("internal free %u min %u largest %u | psram free %u min %u (of %u)\n", (unsigned)ESP.getFreeHeap(),
+             (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getFreePsram(),
+             (unsigned)ESP.getMinFreePsram(), (unsigned)ESP.getPsramSize());
 }
 
 }  // namespace sup

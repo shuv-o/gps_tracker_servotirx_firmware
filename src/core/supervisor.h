@@ -41,5 +41,9 @@ const char* lastRebootWhy();                      // reason of the last delibera
 // system. At most one event per (src, act) per 10 min; n = occurrences since the last one.
 // src / act / why must be string literals (stored by pointer).
 void report(const char* src, const char* act, const char* why = "");
+// Every LOGE also becomes an event "error" {tag, msg, n} - msg is the format string (no
+// values: they may be private), same rate limit. Counted in RTC memory, so occurrences
+// not yet sent are reported after a reset. Call once bus + flash queue are up.
+void reportsReady();
 void printTasks(Print& out);
 }  // namespace sup

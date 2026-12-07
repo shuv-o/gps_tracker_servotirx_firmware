@@ -201,7 +201,7 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
 ### `health` (device telemetry)
 ```json
 {"ts":...,"up":2821,"fw":"1.1.0","boot":17,"rst":"power_on","safe":false,"heap":201344,"heap_min":187220,
- "psram":8100000,"mcu_temp":"41.3","clk":"gnss","q_flash":0,"q_ram":0,"q_bytes":36864,
+ "heap_blk":110580,"psram":8100000,"psram_min":8090000,"mcu_temp":"41.3","clk":"gnss","q_flash":0,"q_ram":0,"q_bytes":36864,
  "pwr":"parked","eco":true,"cpu":80,"led":"parked","log_e":0,"log_w":3,
  "net":{"ph":"online","rat":"LTE","csq":31,"rsrp":-79,"rsrq":-11,"op":"Robi","mccmnc":"470-02",
         "band":"EUTRAN-BAND3","on_s":2819,"fb2g":false,"rl":0,"vbat":"4.21","mtemp":31,"fail":"..."},
@@ -211,7 +211,9 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
  "obd":{"st":"running","kbps":500,"detect":1,"busoff":0,"tec":0,"rec":0},
  "cnt":{"mqtt_connects":2,"mqtt_pub_ok":812,"rat_fallbacks":1,"gnss_fixes":3}}
 ```
-`cnt` only lists non-zero counters (all names in `src/core/counters.h`).
+`cnt` only lists non-zero counters (all names in `src/core/counters.h`). `heap` / `heap_min`
+= free internal RAM now / lowest since boot, `heap_blk` = largest free internal block
+(fragmentation; since 1.1.7), `psram` / `psram_min` = free PSRAM (8 MB on the N16R8).
 Ops only - the console shows these (web portal Console → device). **Never** in `health`:
 coordinates, altitude, speed, course, odometer, TAC, cell id, Wi-Fi BSSIDs (all E2EE, in
 `e2e/loc`). `pwr` = `parked` / `active` (power.cpp), `eco` = 80 MHz core, `cpu` = MHz,
@@ -243,7 +245,8 @@ server_connecting unpaired parked online_fix online_net_pos online_no_fix boot`)
 | `net_blocked` | http - the operator intercepts data although DNS works (captive portal: no data package / blocked SIM); the plain-HTTP connectivity check answered this status instead of 204. No modem reset; instead the tracker refreshes its data session (LTE: radio re-registration - the default bearer cannot be renewed otherwise; 2G: new PDP context, every 3rd time a re-registration) after 2, 4, 6 … up to 15 min until data flows - operators apply a recharge only to a new session. |
 | `rat_fallback` / `rat_restore` | LTE→GSM failover and back |
 | `mqtt_lost` | – |
-| `watchdog` | since 1.1.7, one per recovery action (at most one per `src`+`act` per 10 min; `n` = how often it happened since the previous event): src `modem` act `self_reboot` / `soft_reset` (L3) / `hard_reset` (L4, RESET pin) / `power_cycle` (L5) / `stuck` (ignores AT, RESET and PWRKEY: only removing power helps - the board has no switch on the modem supply) / `no_power_on`; src `can` act `bus_off` / `reinit`; why = short text. ESP32 resets (panic, task watchdog, stall, low heap, offline too long) are reported by the next `boot` event (`rst`, `stall`, `why`). Ops data, no location. The portal console lists them under "Watchdog & recovery" for staff to acknowledge. |
+| `watchdog` | since 1.1.7, one per recovery action (at most one per `src`+`act` per 10 min; `n` = how often it happened since the previous event): src `modem` act `self_reboot` / `reattach` (L1) / `radio_cycle` (L2) / `soft_reset` (L3) / `hard_reset` (L4, RESET pin) / `power_cycle` (L5) / `stuck` (ignores AT, RESET and PWRKEY: only removing power helps - the board has no switch on the modem supply) / `no_power_on`; src `can` act `bus_off` / `reinit`; src `mcu` act `test` (console `selftest report`, also sends an `error`) / `low_heap` / `stack_low` (why = task name; a firmware fix is needed) / `no_psram`; why = short text. Occurrences are counted in RTC memory and the event goes straight into the flash queue, so neither a reset nor an outage loses them (a power loss does). |
+| `error` | since 1.1.7: every firmware error log line (LOGE), as tag + msg = the message **template** (the format string; values are never sent - they may be private), n = occurrences; same rate limit and durability as `watchdog`. The console lists them under "Watchdog & recovery". ESP32 resets (panic, task watchdog, stall, low heap, offline too long) are reported by the next `boot` event (`rst`, `stall`, `why`). Ops data, no location. The portal console lists them under "Watchdog & recovery" for staff to acknowledge. |
 | `mqtt_cred` | state `confirmed` / `rolled_back` (remote password change, see *Provisioning*) |
 | `ota` | state start/progress/installed/failed, pct, err |
 | `ota_confirmed` | new firmware passed its health check (rollback cancelled) |

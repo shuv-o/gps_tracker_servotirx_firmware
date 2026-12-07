@@ -102,6 +102,15 @@ static void cPids(int, char**, Print& out) { obd::printPids(out); }
 static void cTasks(int, char**, Print& out) { sup::printTasks(out); }
 static void cLocal(int, char**, Print& out) { local::print(out); }
 
+// Console (remote: as cmdclass allows - it only creates test events): proves the reporting chain end to end (tracker -> flash queue -> MQTT
+// -> portal console "Watchdog & recovery") after installation or a firmware change.
+static void cSelftest(int argc, char** argv, Print& out) {
+  if (argc < 2 || !eq(argv[1], "report")) { out.println("selftest report"); return; }
+  sup::report("mcu", "test", "console self-test");
+  LOGE("SUP", "self-test error (console)");
+  out.println("watchdog + error test events queued (sent within 1 s, console: Watchdog & recovery)");
+}
+
 static void cCounters(int, char**, Print& out) {
   forEachCounter([&](const char* n, uint32_t v) { out.printf("%-20s %lu\n", n, (unsigned long)v); });
 }
@@ -360,6 +369,7 @@ static const Command COMMANDS[] = {
   {"ota",      "<url> version= size= sha256= sig= signed update",  cOta},
   {"safemode", "on | off",                                        cSafe},
   {"reboot",   "restart the device",                              cReboot},
+  {"selftest", "report: test watchdog + error events to the portal", cSelftest},
   {"ver",      "firmware version",                                cVer},
   {"e2ee",     "info | pairing-code | factory-reset confirm (USB)", e2ee::console},
 };

@@ -181,7 +181,9 @@ static bool sendHealth() {
   d["safe"] = sup::safeMode();
   d["heap"] = ESP.getFreeHeap();
   d["heap_min"] = ESP.getMinFreeHeap();
+  d["heap_blk"] = ESP.getMaxAllocHeap();  // largest internal block: fragmentation
   d["psram"] = ESP.getFreePsram();
+  if (psramFound()) d["psram_min"] = ESP.getMinFreePsram();
   d["mcu_temp"] = serialized(String(temperatureRead(), 1));
   d["clk"] = clockx::sourceName();
   d["q_flash"] = offline::count();

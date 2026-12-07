@@ -18,6 +18,11 @@ inline bool heapLow(uint32_t freeBytes, uint32_t largestBlock) {
   return freeBytes < HEAP_MIN_FREE || largestBlock < HEAP_MIN_BLOCK;
 }
 
+// Task stack nearly exhausted (high-water mark = fewest free bytes ever): report early,
+// before the canary panics. 1 KB covers one more nested call with a small buffer.
+constexpr uint32_t STACK_MIN_FREE = 1024;
+inline bool stackLow(uint32_t freeBytesEver) { return freeBytesEver < STACK_MIN_FREE; }
+
 // "watchdog" events: at most one per (src, act) per REPORT_EVERY_MS; the first one ever
 // goes out at once.
 constexpr uint32_t REPORT_EVERY_MS = 10 * 60 * 1000;

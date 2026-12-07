@@ -270,11 +270,13 @@ static void recover(const char* why) {
   switch (s_level) {
     case 1:
       CNT_INC(pdp_reattach);
+      sup::report("modem", "reattach", "recovery ladder L1 (data session)");
       s_at.cmd(40000, nullptr, "AT+CGACT=0,1");
       setPhase(NetPhase::Attach);
       break;
     case 2:
       CNT_INC(radio_cycles);
+      sup::report("modem", "radio_cycle", "recovery ladder L2 (CFUN 0/1)");
       s_at.cmd(15000, nullptr, "AT+CFUN=0");
       delay(3000);
       s_at.cmd(15000, nullptr, "AT+CFUN=1");

@@ -73,6 +73,19 @@ bool event(const char* name, const char* detailJson) {
   return publish("event", buf, 1, false, true);
 }
 
+bool eventDurable(const char* name, const char* detailJson) {
+  char buf[512];
+  snprintf(buf, sizeof buf, "{\"ts\":%lu,\"up\":%lu,\"ev\":\"%s\",\"d\":%s}", (unsigned long)clockx::now(),
+           (unsigned long)(millis() / 1000), name, detailJson && *detailJson ? detailJson : "{}");
+  LOGI("EVT", "%s %s (flash)", name, detailJson ? detailJson : "");
+  OutMsg* m = make("event", buf, strlen(buf), 1, false, true);
+  if (!m) { CNT_INC(msg_dropped); return false; }
+  bool ok = offline::store(m);  // the flash queue is sent first once MQTT is up
+  release(m);
+  if (!ok) return publish("event", buf, 1, false, true);
+  return true;
+}
+
 OutMsg* take(uint32_t waitMs) {
   OutMsg* m = nullptr;
   if (s_q && xQueueReceive(s_q, &m, pdMS_TO_TICKS(waitMs)) == pdTRUE) return m;

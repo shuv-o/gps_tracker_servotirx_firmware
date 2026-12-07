@@ -76,12 +76,25 @@ docs/                   this file, MQTT_PROTOCOL.md
 | app | 1 | 3 | reporting policy, LED | 30 s |
 | local | 0 | 3 | local link sessions (BLE + TCP), live stream | 30 s |
 | console | 0 | 2 | USB serial | 35 min heartbeat only (waits up to 30 min for an OTA) |
-| loop | 1 | 1 | setup(), supervisor tick | HW watchdog from the first line of setup() |
+| loop | 1 | 1 | setup(), supervisor tick (12 KB stack, `SET_LOOP_TASK_STACK_SIZE`) | HW watchdog from the first line of setup() |
+
+Memory (ESP32-S3-WROOM-1-N16R8: 16 MB QIO flash, 8 MB octal PSRAM on GPIO 35-37 - never
+board pins; `board_build.arduino.memory_type = qio_opi`). Internal SRAM is the scarce part
+(~140 KB free at run time): task stacks, FreeRTOS objects, NimBLE pools, DMA buffers and
+anything used while the flash cache is off stay there. `setupMemory()` lowers the PSRAM
+malloc threshold from 4 KB (prebuilt sdkconfig) to 512 B, so JSON documents, strings and
+message buffers go to PSRAM and do not fragment internal RAM. Guards: compile time
+`-Wframe-larger-than=3072` (no big objects on stacks - the 1.1.7 boot loop was a 3.7 KB
+alert `Config` temporary, twice nested, on the 8 KB loop stack); run time `sup::tick` -
+task stack < 1 KB free -> `watchdog` mcu/stack_low, internal heap < 20 KB or no 4 KB block
+for 30 s -> reboot "low heap"; health carries heap / heap_min / heap_blk / psram.
 
 Rules that keep it stable:
 - **Only the cell task touches the modem.** Other tasks use `cell::exec(job)`; it runs inline when already on the cell task.
 - Shared state lives in its owning module behind a mutex; others call `snapshot()` / `toJson()`.
 - No AT or SPI I/O while holding a state mutex.
+- No object > ~1 KB on a stack: static, member or heap (PSRAM). Reset big structs from a
+  static empty instance, never `x = Big()`.
 - Long waits call `sup::feed()` (the AT driver does this automatically).
 
 ## End-to-end encryption (data path)

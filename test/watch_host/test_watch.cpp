@@ -24,6 +24,9 @@ int main() {
   check(watch::offlineTooLong(6u * 3600000u, 0, 6), "6 h offline: reboot");
   check(!watch::offlineTooLong(4000000000u, 0, 0), "0 = off");
   check(watch::offlineTooLong(3600000u, 4294000000u, 1), "wrap-safe");
+  // stack margin
+  check(watch::stackLow(800), "800 B free: low");
+  check(!watch::stackLow(4096), "4 KB free: fine");
   std::printf("%d passed, %d failed\n", n - fails, fails);
   return fails ? 1 : 0;
 }

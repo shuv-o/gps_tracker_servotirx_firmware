@@ -23,6 +23,8 @@ void setLevel(uint8_t lvl) { s_level = lvl > (uint8_t)LOG_VERBOSE ? (uint8_t)LOG
 uint8_t level() { return s_level; }
 void setSerialEcho(bool on) { s_echo = on; }
 uint32_t errorCount() { return s_errors; }
+static volatile ErrorHook s_errHook = nullptr;
+void setErrorHook(ErrorHook hook) { s_errHook = hook; }
 uint32_t warnCount() { return s_warns; }
 
 static void ringPut(const char* s, size_t n) {
@@ -46,7 +48,10 @@ void write(uint8_t lvl, const char* tag, const char* fmt, ...) {
   line[n++] = '\n';
   line[n] = 0;
 
-  if (lvl == LOG_ERROR) __atomic_fetch_add(&s_errors, 1, __ATOMIC_RELAXED);
+  if (lvl == LOG_ERROR) {
+    __atomic_fetch_add(&s_errors, 1, __ATOMIC_RELAXED);
+    if (ErrorHook h = s_errHook) h(tag, fmt);
+  }
   if (lvl == LOG_WARN) __atomic_fetch_add(&s_warns, 1, __ATOMIC_RELAXED);
 
   if (s_mtx) xSemaphoreTake(s_mtx, portMAX_DELAY);
