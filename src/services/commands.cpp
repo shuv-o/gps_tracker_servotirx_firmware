@@ -224,8 +224,15 @@ static void cRat(int argc, char** argv, Print& out) {
 }
 
 static void cGps(int argc, char** argv, Print& out) {
-  if (argc < 2) { gnss::print(out); out.println("gps cold|warm|hot|power|agnss|lbs|wifi|net"); return; }
+  if (argc < 2) { gnss::print(out); out.println("gps cold|warm|hot|power|agnss|lbs|wifi|net|sky"); return; }
   String how = argv[1];
+  if (how == "sky") {  // diagnosis: satellites in view + signal strength now (GSV window)
+    auto ok = std::make_shared<bool>(false);
+    cell::exec([ok](AtChannel& at) { *ok = gnss::sampleSky(at); }, 10000);
+    if (!*ok) out.println("gps sky -> no GSV data (engine off?)");
+    gnss::print(out);
+    return;
+  }
   if (how == "wifi") {  // diagnosis: passive Wi-Fi scan now; `gps` shows the result ~3 s later
     auto ok = std::make_shared<bool>(false);
     cell::exec([ok](AtChannel&) { *ok = wifiloc::scanNow(); }, 5000);
@@ -346,7 +353,7 @@ static const Command COMMANDS[] = {
   {"led",      "status LED meaning | led test",                     cLed},
   {"mqtt",     "broker connection [reconnect|newpass <pw>]",     cMqtt},
   {"gnss",     "location / fix details",                          cGnss},
-  {"gps",      "cold|warm|hot|power|agnss|lbs|wifi|net",          cGps},
+  {"gps",      "cold|warm|hot|power|agnss|lbs|wifi|net|sky",      cGps},
   {"obd",      "vehicle bus state",                               cObd},
   {"pids",     "live OBD-II values",                              cPids},
   {"dtc",      "fault codes [read | clear confirm]",              cDtc},

@@ -8,7 +8,9 @@
 #include "core/deadline.h"
 #include "core/log.h"
 #include "core/privacy.h"
+#include "core/supervisor.h"
 #include "core/msgbus.h"
+#include "services/gnss_sky.h"
 #include "services/netloc.h"
 #include "services/obd/obd.h"
 #include "services/power.h"
@@ -151,6 +153,61 @@ static void applyAntenna(AtChannel& at) {
   }
 }
 
+// ---- sky view (satellites in view + C/N0, services/gnss_sky.h) ------------------------
+static sky::Collector s_skyCol;
+static volatile bool s_skyCollecting = false;
+static sky::Summary s_sky;      // last sample (under s_mtx)
+static uint32_t s_skyMs = 0;    // when it was taken (0 = never)
+// A7672: NMEA starts ~4-5 s after AT+CGNSSTST=1 (measured), then 1 Hz. Wait for the first
+// GSV, then 1.2 s more for the rest of that cycle (all constellations / messages).
+static const uint32_t SKY_START_MAX_MS = 8000;
+static const uint32_t SKY_AFTER_FIRST_MS = 1200;
+static const uint32_t SKY_NOFIX_MS = 30000;   // no fix: every 30 s (the interesting case)
+static const uint32_t SKY_FIX_MS = 300000;    // with a fix: every 5 min
+
+void onNmea(const char* line) {
+  if (s_skyCollecting) s_skyCol.add(line);  // GSV only; anything else is ignored
+}
+
+// NMEA to the AT port, GSV sentences only: the window below must never carry a position
+// (GGA / RMC / GLL stay off). Output only flows while AT+CGNSSTST=1.
+static void configureNmea(AtChannel& at) {
+  at.cmd(3000, nullptr, "AT+CGNSSPORTSWITCH=0,1");
+  at.cmd(3000, nullptr, "AT+CGNSSNMEA=0,0,0,1,0,0,0,0");
+}
+
+bool sampleSky(AtChannel& at) {
+  if (!s_engineOn) return false;
+  static bool nmeaSet = false;  // engine found already on (ESP32 reboot): ensureEngine skipped it
+  if (!nmeaSet) { configureNmea(at); nmeaSet = true; }
+  s_skyCol.reset();
+  s_skyCollecting = true;
+  bool ok = at.cmd(3000, nullptr, "AT+CGNSSTST=1") == At::OK;
+  if (ok) {
+    // waitLine for a line that never comes pumps the NMEA URCs into onNmea in 100 ms steps
+    const uint32_t t0 = millis();
+    uint32_t firstMs = 0;
+    while (millis() - t0 < SKY_START_MAX_MS + SKY_AFTER_FIRST_MS) {
+      at.waitLine("\x01", 100);
+      sup::feed();
+      if (!firstMs && s_skyCol.summary().valid) firstMs = millis();
+      if (firstMs && millis() - firstMs >= SKY_AFTER_FIRST_MS) break;
+      if (!firstMs && millis() - t0 >= SKY_START_MAX_MS) break;
+    }
+  }
+  s_skyCollecting = false;
+  at.cmd(3000, nullptr, "AT+CGNSSTST=0");
+  if (!ok) return false;
+  sky::Summary s = s_skyCol.summary();
+  {
+    Lock l;
+    s_sky = s;
+    s_skyMs = millis();
+  }
+  LOGD(TAG, "sky: %u in view, %u with signal, C/N0 max %u top-4 %u", s.inView, s.withSignal, s.cn0Max, s.cn0Top4);
+  return s.valid;
+}
+
 static bool ensureEngine(AtChannel& at) {
   if (s_engineOn) return true;
   AtResp r;
@@ -167,6 +224,7 @@ static bool ensureEngine(AtChannel& at) {
     s_engineStartMs = millis();
     s_hadFix = false;
     applyAntenna(at);
+    configureNmea(at);
     if (cfg().gnss_mode > 0) at.cmd(3000, nullptr, "AT+CGNSSMODE=%ld", (long)cfg().gnss_mode);
     LOGI(TAG, "engine on");
   } else {
@@ -328,6 +386,13 @@ void step(AtChannel& at, bool netOnline) {
   bool fix = parseInfo(v, f) && f.hdop * 10 <= cfg().gnss_max_hdop10;
   uint32_t now = millis();
 
+  // sky view: why there is no fix (no satellites / weak signal / good signal, wait). Not
+  // in live mode - the 2 s window would delay the 1 s positions someone is watching.
+  if (!power::live() && (!s_skyMs || now - s_skyMs >= (fix ? SKY_FIX_MS : SKY_NOFIX_MS))) {
+    sampleSky(at);
+    now = millis();
+  }
+
   if (fix) {
     if (f.fixEpoch) clockx::set(f.fixEpoch, clockx::GNSS);
     Lock l;
@@ -443,6 +508,31 @@ void toJson(JsonObject o) {
   wifiloc::toJson(o);  // AP count and scan age only - BSSIDs go into the sealed loc
   netloc::toJson(o);   // enabled, last outcome / HTTP status / age - never the position
   o["ant"] = s_antBias ? "active" : "passive";
+  // sky view (counts and signal levels only - no satellite ids or directions)
+  sky::Summary sk;
+  uint32_t skyMs;
+  {
+    Lock lk;
+    sk = s_sky;
+    skyMs = s_skyMs;
+  }
+  if (skyMs && sk.valid) {
+    o["sv"] = sk.inView;
+    o["sv_sig"] = sk.withSignal;
+    o["cn0_max"] = sk.cn0Max;
+    o["cn0_avg"] = sk.cn0Top4;
+    o["sky_age_s"] = (millis() - skyMs) / 1000;
+  }
+}
+
+// Plain-language reading of a sky sample (console, docs/MQTT_PROTOCOL.md health "gnss").
+static const char* skyVerdict(const sky::Summary& s) {
+  if (!s.valid) return "no data (engine off or NMEA not available)";
+  if (!s.withSignal) return "no satellite received: no sky view (indoors) or antenna not connected";
+  if (s.cn0Top4 < 25) return "very weak: indoors / covered - move to open sky or check the antenna";
+  if (s.cn0Top4 < 32) return "weak: near a window or partly covered - a fix may take long or fail";
+  if (s.withSignal < 4) return "good signal but fewer than 4 satellites - partly blocked sky";
+  return "good: a fix should follow within ~1 min (cold start up to a few min)";
 }
 
 void print(Print& out) {
@@ -460,6 +550,22 @@ void print(Print& out) {
              (unsigned long)(l.ttffMs / 1000), red ? 0.0 : l.odometerKm, l.assisted ? "used" : "no",
              s_lbsUnsupported ? "unsupported" : "available");
   out.printf("  antenna %s (VAUX bias %s)\n", cfg().gnss_ant_active ? "active" : "passive", s_antBias ? "ON" : "off");
+  {
+    sky::Summary sk;
+    uint32_t skyMs;
+    {
+      Lock lk;
+      sk = s_sky;
+      skyMs = s_skyMs;
+    }
+    if (skyMs)
+      out.printf("  sky: %u in view (GPS %u, GLONASS %u, Galileo %u, BeiDou %u), %u with signal, C/N0 max %u, "
+                 "top-4 avg %u dB-Hz, %lu s ago\n  -> %s\n",
+                 sk.inView, sk.gps, sk.glonass, sk.galileo, sk.beidou, sk.withSignal, sk.cn0Max, sk.cn0Top4,
+                 (unsigned long)((millis() - skyMs) / 1000), skyVerdict(sk));
+    else
+      out.println("  sky: not sampled yet (`gps sky`)");
+  }
   if (l.valid && !red) out.printf("  https://maps.google.com/?q=%.6f,%.6f\n", l.lat, l.lon);
   wifiloc::print(out);
   netloc::print(out);

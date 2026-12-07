@@ -13,7 +13,8 @@ static const char* const URC_PREFIXES[] = {
     "+CMQTTCONNLOST", "+CMQTTNONET", "+CMQTTRXSTART", "+CMQTTPING", "+CMTI", "+CGEV", "RING", "*ATREADY",
     "RDY", "+CPIN", "SMS DONE", "PB DONE", "+CGNSSPWR", "NO CARRIER", "+CREG", "+CEREG", "+CGREG",
     "+CTZV", "*PSUTTZ", "DST:", "+HTTP_PEER_CLOSED", "+HTTP_NONET_EVENT", "+IPCLOSE", "+CIPEVENT",
-    "+CLIP", "+CPMUTEMP", "+NETCLOSE"};
+    "+CLIP", "+CPMUTEMP", "+NETCLOSE",
+    "$"};  // NMEA (AT+CGNSSTST=1 sky window, services/gnss_sky.h): never part of a response
 
 // ---------------------------------------------------------------- AtResp
 void AtResp::add(const char* line) {

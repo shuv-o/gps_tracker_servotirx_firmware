@@ -110,6 +110,7 @@ static void failNote(const char* why) {
 // ------------------------------------------------------------------ URCs
 static void onUrc(const char* line) {
   if (!strncmp(line, "+CMQTT", 6)) { mqtt::onUrc(line); return; }
+  if (line[0] == '$') { gnss::onNmea(line); return; }  // GSV sky window (never logged: NMEA)
   if (!strcmp(line, "RDY") || !strncmp(line, "*ATREADY", 8)) {
     if (s_phase > NetPhase::Sync) f_modemRebooted = true;
   } else if (!strncmp(line, "+CPIN: NOT", 10) || !strncmp(line, "+CPIN: SIM REMOVED", 18)) {

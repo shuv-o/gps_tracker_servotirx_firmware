@@ -207,13 +207,22 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
         "band":"EUTRAN-BAND3","on_s":2819,"fb2g":false,"rl":0,"vbat":"4.21","mtemp":31,"fail":"..."},
  "mqtt":{"conn":true,"broker":0,"host":"mqtt.tracker.shuvoo.com","up_s":3600,"fails":0,"err":"..."},
  "gnss":{"on":true,"src":"gnss","sat":11,"fix":3,"fix_age_s":2,"hdop":"0.9","nofix_s":0,"ttff_s":34,
-         "agnss":false,"lbs":true,"wifi_n":0,"geo":true,"ant":"active"},
+         "agnss":false,"lbs":true,"wifi_n":0,"geo":true,"ant":"active",
+         "sv":24,"sv_sig":11,"cn0_max":44,"cn0_avg":41,"sky_age_s":12},
  "obd":{"st":"running","kbps":500,"detect":1,"busoff":0,"tec":0,"rec":0},
  "cnt":{"mqtt_connects":2,"mqtt_pub_ok":812,"rat_fallbacks":1,"gnss_fixes":3}}
 ```
 `cnt` only lists non-zero counters (all names in `src/core/counters.h`). `heap` / `heap_min`
 = free internal RAM now / lowest since boot, `heap_blk` = largest free internal block
 (fragmentation; since 1.1.7), `psram` / `psram_min` = free PSRAM (8 MB on the N16R8).
+`gnss.sat` = satellites used in the fix; since 1.1.7 the sky view from NMEA GSV
+(`services/gnss_sky.h`, every 30 s without fix / 5 min with fix, not in live mode):
+`sv` in view (almanac), `sv_sig` received, `cn0_max` / `cn0_avg` (best 4) C/N0 in dB-Hz.
+Reading: `sv_sig` 0 = no sky view or antenna fault; `cn0_avg` < 25 indoors / covered,
+25-32 weak, >= 32 good. Counts and signal levels only - no satellite ids or directions.
+The window enables NMEA on the AT port (`AT+CGNSSPORTSWITCH=0,1`, `AT+CGNSSTST=1` for
+~2 s); the AT driver treats `$` lines as URCs and only GSV is parsed - positions in
+GGA/RMC are never parsed, logged or sent.
 Ops only - the console shows these (web portal Console → device). **Never** in `health`:
 coordinates, altitude, speed, course, odometer, TAC, cell id, Wi-Fi BSSIDs (all E2EE, in
 `e2e/loc`). `pwr` = `parked` / `active` (power.cpp), `eco` = 80 MHz core, `cpu` = MHz,

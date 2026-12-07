@@ -49,6 +49,11 @@ bool requestAgnss(AtChannel& at);
 // Cell-tower location now (SIMCom LBS, AT+CLBS=1). Returns the LBS result code
 // (0 = success, see A76XX LBS Application Note §2.2.1), -1 = no answer / unsupported.
 int requestLbs(AtChannel& at);
+// Sky view: satellites in view and their C/N0 from a 2 s GSV-only NMEA window
+// (services/gnss_sky.h). Called by step() every 30 s without fix / 5 min with fix;
+// console `gps sky` takes one now. onNmea: the cell task's URC handler feeds "$..GSV" lines.
+bool sampleSky(AtChannel& at);
+void onNmea(const char* line);
 // Network position now (console `gps net`): asks geo_url regardless of the schedule.
 // Returns 0 = position updated, 1 = not found, -1 = failed / off / no hints.
 int requestNet(AtChannel& at);
