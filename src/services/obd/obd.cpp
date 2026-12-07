@@ -702,6 +702,27 @@ static void task(void*) {
     }
     abortDiagIfIdle();
 
+    // PCB v0.3 has no wired WAKE pin: a sleeping TCAN4550 is lost until CAN activity or a
+    // power cycle, so keep it awake and notice a dead or reset chip within 30 s, in every
+    // state where it should answer (also ignition off, where probes are minutes apart).
+    static uint32_t nextAwakeCheck = 0;
+    if (s_state != State::NoChip && s_state != State::Disabled && due(nextAwakeCheck)) {
+      nextAwakeCheck = after(30000);
+      int k = s_can.keepAwake();
+      if (k < 0) {
+        LOGE(TAG, "TCAN4550 stopped answering SPI -> reinit");
+        sup::report("can", "reinit", "TCAN4550 not answering SPI");
+        strlcpy(s_lastErr, "SPI lost", sizeof s_lastErr);
+        CNT_INC(obd_reinit);
+        setState(State::NoChip);
+      } else if (k > 0) {
+        LOGW(TAG, "TCAN4550 had reset (supply dip?) -> sleep timer off again, re-detect");
+        sup::report("can", "chip_reset", "TCAN4550 reset to defaults - re-initialised");
+        CNT_INC(obd_reinit);
+        setState(State::Detect);  // its CAN configuration is gone too
+      }
+    }
+
     switch (s_state) {
       case State::Disabled:
         setState(State::NoChip);

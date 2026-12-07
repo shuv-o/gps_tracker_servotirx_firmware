@@ -32,6 +32,12 @@ class Tcan4550 {
   CanStatus status();
   void recoverBusOff();
   bool alive();                       // SPI still talks to the chip
+  // PCB v0.3: the WAKE pin is not wired, so a sleeping TCAN4550 only wakes from CAN bus
+  // activity or a power cycle (RST does not wake it). The chip must therefore NEVER sleep:
+  // keepAwake() (at begin() and every 30 s from the OBD task) keeps the sleep-wake-error
+  // timer and the chip watchdog off and clears the power-on / wake flags.
+  // Returns 0 ok, 1 chip had reset to defaults (settings re-applied), -1 not answering.
+  int keepAwake();
   void hardReset();
   uint16_t bitrate() const { return _kbps; }
 

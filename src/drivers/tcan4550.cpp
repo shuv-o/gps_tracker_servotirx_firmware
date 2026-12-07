@@ -23,8 +23,16 @@ enum : uint16_t {
   M_TXBAR = 0x10D0, M_TXEFC = 0x10F0,
 };
 enum : uint32_t { CCCR_INIT = 1u << 0, CCCR_CCE = 1u << 1, CCCR_MON = 1u << 5, CCCR_DAR = 1u << 6 };
-enum : uint32_t { MODE_SEL_MASK = 0xC0, MODE_STANDBY = 0x40, MODE_NORMAL = 0x80, MODE_WD_EN = 0x04,
-                  MODE_DEV_RESET = 0x02 };
+// MODE register 0x0800 (TCAN4550 datasheet / TI TCAN4x5x driver DEV_MODES_AND_PINS):
+//   bit 1 SWE_DIS (1 = sleep-wake-error timer off), bit 2 DEVICE_RESET, bit 3 WD_EN,
+//   bits 7:6 MODE_SEL (01 standby, 10 normal). Default 0xC8000468: watchdog ON, SWE active.
+// Until 1.1.7 these were defined as WD_EN = 0x04 / DEV_RESET = 0x02, so every setMode()
+// cleared SWE_DIS: after power-up or a wake the chip must reach normal mode within
+// t_INACTIVE (4 min), otherwise it goes to SLEEP - SPI then reads 0x00000000/0xFFFFFFFF.
+// The tracker keeps it in standby while the ignition is off, so it fell asleep 4 min
+// later ("M_CAN did not enter INIT", seen on hardware 2026-12-07).
+enum : uint32_t { MODE_SEL_MASK = 0xC0, MODE_STANDBY = 0x40, MODE_NORMAL = 0x80, MODE_SWE_DIS = 0x02,
+                  MODE_DEV_RESET = 0x04, MODE_WD_EN = 0x08 };
 // MRAM layout (offsets inside MRAM)
 static constexpr uint16_t SID_OFS = 0x000, XID_OFS = 0x010, RXF0_OFS = 0x020, RXF0_N = 32, TXB_OFS = 0x300, TXB_N = 8;
 
@@ -74,13 +82,30 @@ bool Tcan4550::begin() {
     return false;
   }
   LOGI(TAG, "TCAN4550 rev 0x%08lX", (unsigned long)rev);
+  if (keepAwake() < 0) LOGE(TAG, "TCAN4550 sleep timer could not be disabled");
   return true;
+}
+
+int Tcan4550::keepAwake() {
+  uint32_t v = rd(REG_MODE);
+  if (v == 0 || v == 0xFFFFFFFF) return -1;
+  wr(REG_DEV_IR, rd(REG_DEV_IR));  // W1C: power-on / wake flags (what the SWE timer waits for)
+  if ((v & MODE_SWE_DIS) && !(v & MODE_WD_EN)) return 0;
+  // defaults are back (power-on reset of the chip, e.g. a supply dip while cranking)
+  v &= ~(MODE_WD_EN | MODE_DEV_RESET);
+  v |= MODE_SWE_DIS;
+  wr(REG_MODE, v);
+  uint32_t now = rd(REG_MODE);
+  return (now & MODE_SWE_DIS) && !(now & MODE_WD_EN) ? 1 : -1;
 }
 
 bool Tcan4550::setMode(uint32_t modeBits) {
   uint32_t v = rd(REG_MODE);
-  v &= ~(MODE_SEL_MASK | MODE_WD_EN | MODE_DEV_RESET);  // never write the reset bit, watchdog off
-  v |= modeBits;
+  if (v == 0 || v == 0xFFFFFFFF) return false;  // not answering (sleep / SPI fault)
+  // never write the reset bit; chip watchdog off (the ESP32 supervises); SWE timer off so
+  // the chip never sleeps on its own while the vehicle is off (we wake it by RST anyway)
+  v &= ~(MODE_SEL_MASK | MODE_WD_EN | MODE_DEV_RESET);
+  v |= modeBits | MODE_SWE_DIS;
   wr(REG_MODE, v);
   delay(2);
   return (rd(REG_MODE) & MODE_SEL_MASK) == modeBits;
@@ -115,7 +140,13 @@ bool Tcan4550::configure(uint16_t kbps, bool listenOnly, bool acceptAll, bool no
   wr(REG_SPI_STATUS, rd(REG_SPI_STATUS));
   wr(REG_DEV_IR, rd(REG_DEV_IR));
 
-  if (!setMode(MODE_STANDBY)) LOGW(TAG, "standby mode not confirmed");
+  // asleep (SWE timeout before 1.1.7, a supply dip) or reset: RST wakes it into standby
+  if (!alive()) {
+    LOGW(TAG, "TCAN4550 not answering - reset");
+    hardReset();
+    if (!alive()) { LOGE(TAG, "TCAN4550 not answering after reset"); return false; }
+  }
+  if (!setMode(MODE_STANDBY)) { LOGE(TAG, "standby mode not confirmed"); return false; }
   if (!enterInit()) { LOGE(TAG, "M_CAN did not enter INIT"); return false; }
 
   // clear message RAM (avoids ECC errors on uninitialised words)
@@ -153,12 +184,17 @@ bool Tcan4550::configure(uint16_t kbps, bool listenOnly, bool acceptAll, bool no
   wr(M_ILE, 1);
   wr(M_IR, rd(M_IR));
 
-  if (!setMode(MODE_NORMAL)) LOGW(TAG, "normal mode not confirmed (MODE=0x%08lX)", (unsigned long)rd(REG_MODE));
+  if (!setMode(MODE_NORMAL)) {
+    LOGE(TAG, "normal mode not confirmed (MODE=0x%08lX)", (unsigned long)rd(REG_MODE));
+    return false;
+  }
   wr(M_CCCR, cccr & ~(CCCR_INIT | CCCR_CCE));  // start
   delay(2);
+  // a sleeping chip reads CCCR as 0 = "started": check it really answers
+  if (!alive() || (rd(M_CCCR) & CCCR_INIT)) { LOGE(TAG, "M_CAN did not start"); return false; }
   _kbps = kbps;
   LOGI(TAG, "configured %u kbit/s%s%s", kbps, listenOnly ? " listen-only" : "", acceptAll ? " accept-all" : "");
-  return !(rd(M_CCCR) & CCCR_INIT);
+  return true;
 }
 
 // ---------------------------------------------------------------- data

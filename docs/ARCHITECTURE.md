@@ -93,6 +93,12 @@ Rules that keep it stable:
 - **Only the cell task touches the modem.** Other tasks use `cell::exec(job)`; it runs inline when already on the cell task.
 - Shared state lives in its owning module behind a mutex; others call `snapshot()` / `toJson()`.
 - No AT or SPI I/O while holding a state mutex.
+- TCAN4550 must never sleep (PCB v0.3: WAKE pin not wired - a sleeping chip only wakes
+  from CAN traffic or a power cycle, RST does not wake it). `Tcan4550::keepAwake()` at
+  begin() and every 30 s from the OBD task in every chip state: sleep-wake-error timer off
+  (MODE bit 1 SWE_DIS), chip watchdog off (bit 3), power-on / wake flags cleared; a chip
+  back at defaults -> `watchdog` can/chip_reset + re-detect; not answering -> can/reinit.
+  Next PCB: wire WAKE (and nWKRQ) to the ESP32 so firmware can wake the chip.
 - No object > ~1 KB on a stack: static, member or heap (PSRAM). Reset big structs from a
   static empty instance, never `x = Big()`.
 - Long waits call `sup::feed()` (the AT driver does this automatically).
