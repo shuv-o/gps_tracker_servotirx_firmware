@@ -191,8 +191,12 @@ bool insideFence(const Fence& f, double lat, double lon) {
 }
 
 // ------------------------------------------------------------------ config (§2.1)
+// Config is ~3.7 KB (16 fences x 24 points). "x = Config()" builds a temporary on the
+// caller's stack: twice nested from setup() it overflowed the 8 KB Arduino loop task
+// (stack canary panic at every boot, 1.1.7 on hardware). Reset from this static instead.
+static const Config kEmptyConfig{};
 const char* parseConfig(const char* json, size_t len, Config& c) {
-  c = Config();
+  c = kEmptyConfig;
   if (!json || !len || len > MAX_CONFIG_BYTES) return len > MAX_CONFIG_BYTES ? "invalid size" : "invalid args";
   JsonDocument d;
   if (deserializeJson(d, json, len, DeserializationOption::NestingLimit(5)) || !d.is<JsonObjectConst>())
@@ -298,12 +302,12 @@ void Engine::begin() {
   _maxRev = 0;
   if (_p.read(K_REV, s, sizeof(uint64_t)) && s.size() == sizeof(uint64_t)) memcpy(&_maxRev, s.data(), sizeof _maxRev);
   _has = false;
-  _cfg = Config();
+  _cfg = kEmptyConfig;
   _json.clear();
   if (_p.read(K_CFG, s, MAX_CONFIG_BYTES)) {
     const char* err = parseConfig(s.data(), s.size(), _cfg);
     if (err) {
-      _cfg = Config();
+      _cfg = kEmptyConfig;
       _p.erase(K_CFG);
       logf(1, "stored alert config invalid (%s) - removed", err);
     } else {
@@ -333,7 +337,7 @@ bool Engine::command(const std::string& sub, const std::string& args, std::strin
   }
   if (sub == "clear") {
     _has = false;
-    _cfg = Config();
+    _cfg = kEmptyConfig;
     _json.clear();
     _p.erase(K_CFG);
     _p.erase(K_ST);
@@ -392,7 +396,7 @@ void Engine::eraseAll() {
   _p.erase(K_ST);
   _has = false;
   _maxRev = 0;
-  _cfg = Config();
+  _cfg = kEmptyConfig;
   _json.clear();
   resetState();
   _hourN = _hourHead = 0;

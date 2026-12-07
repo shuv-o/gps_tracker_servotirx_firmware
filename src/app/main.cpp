@@ -35,6 +35,11 @@
 
 Counters g_cnt;
 
+// setup() / loop() run in the Arduino loop task (default 8 KB). Start-up initialises every
+// service on this stack; 1.1.7 overflowed it (alert config parse) and boot-looped. 16 KB
+// leaves headroom; build_src_flags -Wframe-larger-than flags large frames at compile time.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+
 void setup() {
   Serial.begin(115200);
   sup::startWatchdog();  // first: start-up itself is watched (30 s)
@@ -56,7 +61,10 @@ void setup() {
   sup::feed();
   gnss::begin();
   obd::begin();
-  alerts::begin();  // after e2ee + obd: NVS "alerts", on-device alert rules (docs/ALERTS.md)
+  // Safe mode (repeated crashes) starts only what connectivity, commands and OTA need, so a
+  // crash in an optional feature during start-up cannot keep the tracker in a boot loop.
+  if (!sup::safeMode()) alerts::begin();  // after e2ee + obd: NVS "alerts" (docs/ALERTS.md)
+  else LOGW("MAIN", "SAFE MODE: on-device alerts not loaded");
   local::begin();   // after e2ee: app local link over BLE / Wi-Fi (E2EE_PROTOCOL §14)
 
   cell::start();
