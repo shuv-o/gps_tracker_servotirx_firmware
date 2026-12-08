@@ -253,7 +253,23 @@ Honda Insight). Padding (00 / spaces) is skipped; implausible answers are retrie
   (and add the type to the portal's envelope types) – it is then sealed automatically.
 - **Manufacturer data** (door, fuel on some makes, …): no firmware change –
   `config set obd_custom 7E0:221234:30` sends UDS 22 1234 to ECU 0x7E0 every 30 s; the raw
-  response appears in `obd.custom` for decoding on the server.
+  response appears in `obd.custom` for decoding on the server. Read-only services only
+  (OBD 01 02 05 06 09, UDS 19 22, KWP 1A 21), at most one request per 2 s each; anything
+  that could change the car (10 11 14 27 28 2E 2F 31 3B 34-37 ...) is refused at parse.
+
+## Car safety (universal plug-in device)
+What the tracker sends on a car's CAN bus, in every mode:
+- detection: listen-only first at each bitrate; no transmit at a bitrate that shows bus
+  errors; then one single-shot `01 00` (functional 0x7DF / 0x18DB33F1), no retransmission
+- running: standard read-only OBD-II requests only (modes 01, 03, 07, 09, 0A; 02 and 06 in
+  the on-demand full diagnosis), one request in flight, ISO-TP flow control
+- ignition off: one probe at 60 s, doubling to every 15 min (12 V battery)
+- the only writes: mode 04 clear DTC (owner command, ADMIN class) and the immobilizer relay
+  (DIAGNOSTICS.md rules: never while moving); custom requests are read-only (above)
+- no termination resistor (the car's bus is already terminated at both ends)
+- self-learning, no per-car setting: bitrate + 11/29-bit at detection, the ECU list from
+  the `01 00` answers, supported PIDs from the ECU's bitmaps, VIN from whichever ECU
+  answers `09 02` - all re-learned every drive (the tracker may move to another car)
 
 ## Vehicle compatibility
 OBD-II over CAN (ISO 15765-4) only, which covers every car sold in the US since 2008 and

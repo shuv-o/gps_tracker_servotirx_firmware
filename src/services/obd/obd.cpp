@@ -311,6 +311,20 @@ static void clearDtcs() {
   s_nextDtcMs = after(2000);
 }
 
+// Custom requests may only READ (the tracker must never change a car): OBD-II modes 01 02
+// 05 06 09, UDS 19 ReadDTCInformation and 22 ReadDataByIdentifier, KWP2000 1A / 21. Refused:
+// session control (10), ECU reset (11), clear (04, 14), security access (27), writes (2E 3B),
+// routines (31), I/O control (2F 30), downloads (34-37), communication control (28), ...
+static bool readOnlyService(uint8_t sid) {
+  switch (sid) {
+    case 0x01: case 0x02: case 0x05: case 0x06: case 0x09:
+    case 0x19: case 0x1A: case 0x21: case 0x22:
+      return true;
+    default:
+      return false;
+  }
+}
+
 static void parseCustom() {
   if (!strcmp(s_customCfg, cfg().obd_custom)) return;
   strlcpy(s_customCfg, cfg().obd_custom, sizeof s_customCfg);
@@ -324,11 +338,16 @@ static void parseCustom() {
       LOGW(TAG, "bad custom request '%s'", item);
       continue;
     }
+    char sb[3] = {hex[0], hex[1], 0};
+    if (!readOnlyService((uint8_t)strtoul(sb, nullptr, 16))) {
+      LOGW(TAG, "custom request '%s' refused: service %s is not read-only", item, sb);
+      continue;
+    }
     Custom& c = s_custom[s_nCustom];
     c.tx = tx;
     c.len = strlen(hex) / 2;
     for (int i = 0; i < c.len; i++) { char b[3] = {hex[2 * i], hex[2 * i + 1], 0}; c.req[i] = strtoul(b, nullptr, 16); }
-    c.everyMs = max<unsigned long>(every, 1) * 1000UL;
+    c.everyMs = max<unsigned long>(every, 2) * 1000UL;  // at most one request per 2 s each
     c.next = 0;
     snprintf(c.key, sizeof c.key, "%lX:%s", tx, hex);
     c.last[0] = 0;
