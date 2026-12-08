@@ -374,7 +374,11 @@ releases the relay and erases the state. Every change → sealed `e2e/event`
 pairing state (`grp` `""` / `ep` `0` while unpaired) – untrusted until verified by
 pairing. The vehicle part is sent sealed as `e2e/info` after each connect / `report info`:
 `{"ts":...,"up":...,"obd":{"vin":"JTDBR32E720123456","pids":["rpm","speed",...]},
-"immob":{"fitted":true,"state":"off"}}` (also re-sent after every immobilizer change).
+"immob":{"fitted":true,"state":"off"}}` (also re-sent after every immobilizer change, at
+every ignition on - the copy from connect usually predates the drive: no VIN, no PIDs - and
+as soon as a VIN is learned later). VIN = mode 09 PID 02, asked from the engine ECU first,
+then every other ECU found; some cars (often Japanese-market) report only a frame number
+(`ZE4-1234567`) or no VIN at all - then `vin` is absent.
 
 ## Server → device: commands
 

@@ -15,6 +15,7 @@
 #include "services/obd/diag_engine.h"
 #include "services/obd/isotp.h"
 #include "services/obd/pid_table.h"
+#include "services/reporter.h"
 
 #include <ctype.h>
 #include <algorithm>
@@ -214,10 +215,13 @@ static bool plausibleVin(const char* v) {
   return true;
 }
 
-static bool readVin() {
+// Mode 09 PID 02 from one ECU. Not every car answers on the engine ECU: hybrids and
+// Japanese-market cars may answer on another ECU, or only with a frame number ("ZE4-1234567"),
+// or not at all - so readVin() asks the primary first, then every other ECU found.
+static bool readVinFrom(uint32_t rx, bool announce) {
   uint8_t r[2] = {0x09, 0x02}, resp[40];
-  int k = req(primaryTx(), r, 2, resp, sizeof resp, s_primaryRx, 1500);
-  if (k < 3 + 7) return false;
+  int k = req(isotp::requestIdFor(s_ext, rx), r, 2, resp, sizeof resp, rx, 1500);
+  if (k < 3 + 7 || resp[0] != 0x49 || resp[1] != 0x02) return false;
   // 49 02 01 <chars>; padding (00, space) skipped, lower case folded
   char vin[18];
   int j = 0;
@@ -229,10 +233,27 @@ static bool readVin() {
   }
   vin[j] = 0;
   if (!plausibleVin(vin)) return false;
-  Lock l;
-  if (strcmp(vin, s_vin)) LOGI(TAG, "VIN %s", privacy::active() ? privacy::REDACTED : vin);
-  strlcpy(s_vin, vin, sizeof s_vin);
+  bool changed;
+  {
+    Lock l;
+    changed = strcmp(vin, s_vin) != 0;
+    if (changed) LOGI(TAG, "VIN %s (ECU 0x%lX)", privacy::active() ? privacy::REDACTED : vin, (unsigned long)rx);
+    strlcpy(s_vin, vin, sizeof s_vin);
+  }
+  // The sealed e2e/info envelope (VIN + PIDs) is otherwise sent only at MQTT connect - usually
+  // before the car is switched on - so a VIN learned now would never reach the owner.
+  if (changed && announce) report::sendVehicleInfo();
   return true;
+}
+
+// announce: send the sealed info envelope when the VIN changed (false when the caller
+// sends it anyway, e.g. at ignition on).
+static bool readVin(bool announce = true) {
+  if (readVinFrom(s_primaryRx, announce)) return true;
+  for (uint8_t e = 0; e < s_nEcus; e++)
+    if (s_ecus[e] != s_primaryRx && readVinFrom(s_ecus[e], announce)) return true;
+  LOGD(TAG, "no ECU reported a VIN (mode 09 PID 02)");
+  return false;
 }
 
 static void dtcStr(uint8_t a, uint8_t b, char* out) {
@@ -491,10 +512,13 @@ static void onIgnitionOn() {
   s_lastOkMs = millis();
   for (auto& t : s_tierNext) t = 0;
   discoverPids();
-  if (!readVin() && !s_vin[0]) {  // re-read every drive: the tracker may move to another car
+  if (!readVin(false) && !s_vin[0]) {  // re-read every drive: the tracker may move to another car
     s_vinBackoffMs = 60000;  // each drive starts the retry ladder again
     s_nextVinMs = after(s_vinBackoffMs);
   }
+  // VIN + supported PIDs of this car to the owner (sealed e2e/info); the copy sent at MQTT
+  // connect predates the drive (car off -> no VIN, no PIDs).
+  report::sendVehicleInfo();
   s_nextDtcMs = after(3000);
   tripStart();
   char d[96];
