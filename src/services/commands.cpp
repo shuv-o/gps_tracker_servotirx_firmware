@@ -125,6 +125,70 @@ static void cDtc(int argc, char** argv, Print& out) {
   out.println();
 }
 
+// ---------------------------------------------------------------- factory station
+// USB console only (cmd_class LOCAL). Used by the factory station program
+// (servotrix_factory_station, docs: web portal docs/FACTORY.md):
+//   factory info            one line "FACTORY {json}": identity, memory, CAN, network,
+//                           GNSS sky, supply - raw values; the STATION applies the limits
+//   factory finish confirm  end of line: logs + offline queue cleared, reboot. Keys, the
+//                           pairing code and the provisioned config are kept.
+// Ops data only: no position, no cell ids, no VIN; the pairing code is read separately
+// (`e2ee pairing-code`) and never put into this JSON.
+static void cFactory(int argc, char** argv, Print& out) {
+  if (argc > 1 && eq(argv[1], "info")) {
+    JsonDocument d;
+    d["fw"] = FW_VERSION;
+    d["hw"] = HW_REVISION;
+    JsonObject chip = d["chip"].to<JsonObject>();
+    chip["model"] = ESP.getChipModel();
+    chip["rev"] = ESP.getChipRevision();
+    char mac[18];
+    uint64_t m = ESP.getEfuseMac();
+    snprintf(mac, sizeof mac, "%02X:%02X:%02X:%02X:%02X:%02X", (uint8_t)m, (uint8_t)(m >> 8), (uint8_t)(m >> 16),
+             (uint8_t)(m >> 24), (uint8_t)(m >> 32), (uint8_t)(m >> 40));
+    chip["mac"] = mac;
+    JsonObject mem = d["mem"].to<JsonObject>();
+    mem["flash"] = ESP.getFlashChipSize();
+    mem["psram"] = ESP.getPsramSize();
+    mem["heap_free"] = ESP.getFreeHeap();
+    mem["psram_free"] = ESP.getFreePsram();
+    NetInfo n;
+    cell::snapshot(n);
+    d["imei"] = n.imei;
+    d["iccid"] = n.iccid;
+    d["modem"] = n.model;
+    d["modem_fw"] = n.modemFw;
+    JsonObject net = d["net"].to<JsonObject>();
+    cell::toJson(net);
+    net["mqtt"] = mqtt::connected();
+    JsonObject can = d["can"].to<JsonObject>();
+    obd::infoJson(can);
+    obd::healthJson(can);
+    gnss::toJson(d["gnss"].to<JsonObject>());
+    JsonObject sys = d["sys"].to<JsonObject>();
+    sys["up_s"] = millis() / 1000;
+    sys["boot"] = sup::bootCount();
+    sys["reset"] = sup::resetReason();
+    sys["safe"] = sup::safeMode();
+    sys["errors"] = logx::errorCount();
+    sys["crash"] = sup::lastCrash();
+    out.print("FACTORY ");
+    serializeJson(d, out);
+    out.println();
+    return;
+  }
+  if (argc > 2 && eq(argv[1], "finish") && eq(argv[2], "confirm")) {
+    offline::clear();
+    logx::purge();
+    out.println("FACTORY finished - rebooting");
+    out.flush();
+    delay(200);
+    sup::reboot("factory finish");
+    return;
+  }
+  out.println("factory info | finish confirm   (USB console only, factory station)");
+}
+
 static void cQueue(int argc, char** argv, Print& out) {
   if (argc > 1 && eq(argv[1], "clear")) { offline::clear(); out.println("offline queue cleared"); return; }
   out.printf("RAM %u  flash %lu records, %lu bytes used\n", (unsigned)bus::pending(), (unsigned long)offline::count(),
@@ -387,6 +451,7 @@ static const Command COMMANDS[] = {
   {"ota",      "<url> version= size= sha256= sig= signed update",  cOta},
   {"safemode", "on | off",                                        cSafe},
   {"reboot",   "restart the device",                              cReboot},
+  {"factory",  "info | finish confirm (USB, factory station)",    cFactory},
   {"selftest", "report: test watchdog + error events to the portal", cSelftest},
   {"ver",      "firmware version",                                cVer},
   {"e2ee",     "info | pairing-code | factory-reset confirm (USB)", e2ee::console},

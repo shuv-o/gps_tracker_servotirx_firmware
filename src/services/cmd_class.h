@@ -62,7 +62,7 @@ inline Cls classify(const char* line) {
   words3(line, w0, w1, w2);
   bool arg = w1[0] != 0;
   auto is = [&](const char* s) { return !strcmp(w0, s); };
-  if (is("e2ee")) return LOCAL;
+  if (is("e2ee") || is("factory")) return LOCAL;  // factory: station over USB only
   if (is("gnss") || is("pids") || is("alerts") || is("diag")) return MEMBER;
   if (is("immobilize")) return !strcmp(w1, "status") ? MEMBER : ADMIN;
   // `led` shows the immobilizer state (E2EE-class) -> member; `led test` is a harmless lamp test

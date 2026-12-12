@@ -838,6 +838,7 @@ static void testClassifier() {
   CHECK(classify("alerts set") == MEMBER && classify("ALERTS get") == MEMBER && classify("alerts") == MEMBER,
         "alerts is a member command (never plaintext once paired)");
   CHECK(classify("e2ee pairing-code") == LOCAL && classify("  E2EE info") == LOCAL, "local");
+  CHECK(classify("factory info") == LOCAL && classify("factory finish confirm") == LOCAL, "factory local");
   // phase 3 (web portal docs/DIAGNOSTICS.md): diag = member; immobilize on/off = admin,
   // status = member; anything else under immobilize stays admin (fail closed)
   CHECK(classify("diag read") == MEMBER && classify("DIAG") == MEMBER, "diag is a member command");

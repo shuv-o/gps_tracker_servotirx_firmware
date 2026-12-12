@@ -20,3 +20,6 @@ __pycache__/
 .DS_Store
 test/watch_host/build/
 test/sky_host/build/
+
+# factory bundles (tools/make_factory_bundle.py)
+dist/
