@@ -127,7 +127,7 @@ static void cDtc(int argc, char** argv, Print& out) {
 
 // ---------------------------------------------------------------- factory station
 // USB console only (cmd_class LOCAL). Used by the factory station program
-// (servotrix_factory_station, docs: web portal docs/FACTORY.md):
+// (servotrix_gps_factory_station, docs: web portal docs/FACTORY.md):
 //   factory info            one line "FACTORY {json}": identity, memory, CAN, network,
 //                           GNSS sky, supply - raw values; the STATION applies the limits
 //   factory finish confirm  end of line: logs + offline queue cleared, reboot. Keys, the
