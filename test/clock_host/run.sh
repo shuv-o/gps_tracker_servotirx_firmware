@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Host test of the clock stale-time guard (src/core/clock_logic.h), ASan/UBSan.
+# Host test of the clock stale-time guard (src/core/clock_logic.h) and the GNSS record
+# freshness check (src/services/gnss_fresh.h), ASan/UBSan.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"

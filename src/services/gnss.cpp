@@ -5,6 +5,7 @@
 #include "core/clock.h"
 #include "core/config.h"
 #include "core/counters.h"
+#include "services/gnss_fresh.h"
 #include "core/deadline.h"
 #include "core/log.h"
 #include "core/privacy.h"
@@ -233,6 +234,9 @@ static bool ensureEngine(AtChannel& at) {
   return s_engineOn;
 }
 
+static FixTime s_fixTime;                 // is the record live? (gnss_fresh.h)
+static uint32_t s_lastStaleRestartMs = 0;  // last restart because the record was frozen
+
 bool restart(AtChannel& at, const char* how) {
   CNT_INC(gnss_restarts);
   bool ok;
@@ -383,8 +387,25 @@ void step(AtChannel& at, bool netOnline) {
   s_errStreak = 0;
 
   LocInfo f{};
-  bool fix = parseInfo(v, f) && f.hdop * 10 <= cfg().gnss_max_hdop10;
+  bool parsed = parseInfo(v, f) && f.hdop * 10 <= cfg().gnss_max_hdop10;
   uint32_t now = millis();
+  // A record counts as a fix only if its UTC advances with real time (gnss_fresh.h): a
+  // frozen engine repeats its last fix - old position, old time - and must not be shown
+  // as live nor set the clock.
+  bool fix = parsed && s_fixTime.observe(f.fixEpoch, now);
+  if (parsed && !fix && s_fixTime.frozenMs(now) > 120000 &&
+      (!s_lastStaleRestartMs || now - s_lastStaleRestartMs > 600000UL)) {
+    s_lastStaleRestartMs = now | 1;
+    CNT_INC(gnss_stale);
+    LOGW(TAG, "GNSS record frozen for %lu s (same fix time) -> restart engine",
+         (unsigned long)(s_fixTime.frozenMs(now) / 1000));
+    restart(at, "power");
+    s_fixTime.reset();
+    return;
+  }
+  // first record after start (or after a jump): look again in 2 s instead of a full
+  // (parked: 30 s) poll interval, so the freshness check costs ~2 s of TTFF only
+  if (parsed && !fix && !s_fixTime.frozenMs(now)) s_nextPollMs = after(2000);
 
   // sky view: why there is no fix (no satellites / weak signal / good signal, wait). Not
   // in live mode - the 2 s window would delay the 1 s positions someone is watching.
@@ -394,17 +415,7 @@ void step(AtChannel& at, bool netOnline) {
   }
 
   if (fix) {
-    // The modem may answer with its LAST fix (old UTC) when woken for a slow parked poll:
-    // a fix time that did not advance since the previous poll is not a time source
-    // (clockx::set also refuses to go back; gnss_stale counts how often this happens).
-    static uint32_t prevEpoch = 0, prevEpochMs = 0;
-    bool timeAdvanced = f.fixEpoch && f.fixEpoch != prevEpoch;
-    if (f.fixEpoch && !timeAdvanced && now - prevEpochMs > 5000) CNT_INC(gnss_stale);
-    if (timeAdvanced) {
-      prevEpoch = f.fixEpoch;
-      prevEpochMs = now;
-      clockx::set(f.fixEpoch, clockx::GNSS);
-    }
+    clockx::set(f.fixEpoch, clockx::GNSS);  // live record (time advancing): a good time source
     Lock l;
     if (!s_hadFix) {
       s_hadFix = true;

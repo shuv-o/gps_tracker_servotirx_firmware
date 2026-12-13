@@ -13,9 +13,12 @@ src/
     log.*               logger + RAM ring buffer ("logs" command)
     counters.h          telemetry counters (X-macro, auto-serialised)
     clock.*             UTC clock, GNSS > network priority; a same-source time > 60 s behind
-                        the running clock is refused (clock_logic.h: the A7672 repeats its last
-                        fix with the old UTC when woken for a parked poll; GNSS sets the clock
-                        only when the fix time advanced, counter gnss_stale) - since 1.1.10
+                        the running clock is refused (clock_logic.h) - since 1.1.10
+    (services/gnss_fresh.h) a GNSS record is a fix only if its UTC advances with real time
+                        between polls; 2 min standing still = frozen engine -> restart, counter
+                        gnss_stale (1.1.11). Seen 2026-12-13: the A7672 engine repeated one record
+                        (time + position) for 2 h, across ESP32 reboots - it was shown as a live
+                        3D fix and pulled the clock back 2 h
     dataclass.h         which messages are E2EE-class (never plaintext)
     privacy.*           log / output sanitizer while paired (no position, VIN, cell ids)
     msgbus.*            outgoing message queue (any task → cellular task)
