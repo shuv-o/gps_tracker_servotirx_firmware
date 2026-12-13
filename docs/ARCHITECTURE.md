@@ -12,7 +12,10 @@ src/
     config.*            runtime settings table (NVS) – console + MQTT editable
     log.*               logger + RAM ring buffer ("logs" command)
     counters.h          telemetry counters (X-macro, auto-serialised)
-    clock.*             UTC clock, GNSS > network priority
+    clock.*             UTC clock, GNSS > network priority; a same-source time > 60 s behind
+                        the running clock is refused (clock_logic.h: the A7672 repeats its last
+                        fix with the old UTC when woken for a parked poll; GNSS sets the clock
+                        only when the fix time advanced, counter gnss_stale) - since 1.1.10
     dataclass.h         which messages are E2EE-class (never plaintext)
     privacy.*           log / output sanitizer while paired (no position, VIN, cell ids)
     msgbus.*            outgoing message queue (any task → cellular task)

@@ -394,7 +394,17 @@ void step(AtChannel& at, bool netOnline) {
   }
 
   if (fix) {
-    if (f.fixEpoch) clockx::set(f.fixEpoch, clockx::GNSS);
+    // The modem may answer with its LAST fix (old UTC) when woken for a slow parked poll:
+    // a fix time that did not advance since the previous poll is not a time source
+    // (clockx::set also refuses to go back; gnss_stale counts how often this happens).
+    static uint32_t prevEpoch = 0, prevEpochMs = 0;
+    bool timeAdvanced = f.fixEpoch && f.fixEpoch != prevEpoch;
+    if (f.fixEpoch && !timeAdvanced && now - prevEpochMs > 5000) CNT_INC(gnss_stale);
+    if (timeAdvanced) {
+      prevEpoch = f.fixEpoch;
+      prevEpochMs = now;
+      clockx::set(f.fixEpoch, clockx::GNSS);
+    }
     Lock l;
     if (!s_hadFix) {
       s_hadFix = true;

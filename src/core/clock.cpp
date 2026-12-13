@@ -1,16 +1,28 @@
 #include "core/clock.h"
 #include <sys/time.h>
+#include "core/clock_logic.h"
 #include "core/log.h"
 
 namespace clockx {
 
 static volatile Source s_src = NONE;
 static volatile uint32_t s_setAtMs = 0;
+static volatile uint32_t s_setEpoch = 0;  // epoch of the last accepted set (at s_setAtMs)
 
 void set(uint32_t epoch, Source src) {
   if (epoch < 1700000000UL) return;  // sanity: before Nov 2023 = invalid
   bool higherFresh = s_src > src && (millis() - s_setAtMs) < 3600000UL;
   if (higherFresh) return;
+  // Never step back more than 60 s from the same source (clock_logic.h: stale GNSS fix).
+  if (staleBackStep(s_src, src, s_setEpoch, s_setAtMs, millis(), epoch)) {
+    static uint32_t lastLogMs = 0;
+    if (!lastLogMs || millis() - lastLogMs > 600000UL) {
+      lastLogMs = millis() | 1;
+      LOGW("CLK", "ignored stale %s time (%lu s behind the clock)", src == GNSS ? "GNSS" : "network",
+           (unsigned long)(s_setEpoch + (millis() - s_setAtMs) / 1000 - epoch));
+    }
+    return;
+  }
   uint32_t cur = now();
   if (s_src != src || cur == 0 || labs((long)cur - (long)epoch) > 2) {
     struct timeval tv = {(time_t)epoch, 0};
@@ -19,6 +31,7 @@ void set(uint32_t epoch, Source src) {
   }
   s_src = src;
   s_setAtMs = millis();
+  s_setEpoch = epoch;
 }
 
 bool valid() { return s_src != NONE; }
