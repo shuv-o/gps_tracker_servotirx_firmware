@@ -120,12 +120,13 @@ bool Tcan4550::begin() {
   hardReset();
   uint32_t id0 = rd(REG_ID0), id1 = rd(REG_ID1), rev = rd(REG_REV);
   if (id0 != 0x4E414354 || id1 != 0x30353534) {
-    LOGE(TAG, "TCAN4550 not found (id 0x%08lX 0x%08lX)", (unsigned long)id0, (unsigned long)id1);
+    // not an error by itself: without vehicle supply (VSUP, OBD pin 16 - tracker unplugged)
+    // the chip cannot answer. The OBD task decides (event vehicle_power / watchdog can silent).
+    LOGW(TAG, "TCAN4550 not answering (id 0x%08lX 0x%08lX) - no vehicle supply?", (unsigned long)id0,
+         (unsigned long)id1);
     return false;
   }
   LOGI(TAG, "TCAN4550 rev 0x%08lX", (unsigned long)rev);
-  char why[40];
-  if (faultFlags(why, sizeof why)) LOGW(TAG, "TCAN4550 fault flags at start: %s", why);
   if (keepAwake() < 0) LOGE(TAG, "TCAN4550 sleep timer could not be disabled");
   return true;
 }
@@ -140,19 +141,22 @@ static const struct { uint32_t bit; const char* name; } IR_FAULTS[] = {
     {1u << 18, "WDTO"},   // chip watchdog timeout
     {1u << 13, "WKERR"},  // wake error (sleep-wake-error timer expired)
 };
+void Tcan4550::faultNames(uint32_t flags, char* names, size_t len) {
+  if (!names || !len) return;
+  names[0] = 0;
+  for (const auto& e : IR_FAULTS)
+    if (flags & e.bit) {
+      if (names[0]) strlcat(names, " ", len);
+      strlcat(names, e.name, len);
+    }
+}
+
 uint32_t Tcan4550::faultFlags(char* names, size_t len) {
   uint32_t ir = rd(REG_DEV_IR);
-  if (ir == 0xFFFFFFFF) return 0;
+  if (ir == 0xFFFFFFFF) ir = 0;
   uint32_t f = 0;
-  if (names && len) names[0] = 0;
-  for (const auto& e : IR_FAULTS)
-    if (ir & e.bit) {
-      f |= e.bit;
-      if (names && len) {
-        if (names[0]) strlcat(names, " ", len);
-        strlcat(names, e.name, len);
-      }
-    }
+  for (const auto& e : IR_FAULTS) f |= ir & e.bit;
+  faultNames(f, names, len);
   return f;
 }
 

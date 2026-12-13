@@ -42,6 +42,8 @@ class Tcan4550 {
   uint32_t lastFaults() const { return _faults; }
   const char* lastFaultNames() const { return _faultNames; }
   uint32_t faultFlags(char* names, size_t len);  // reads DEV_IR now (does not clear)
+  static void faultNames(uint32_t flags, char* names, size_t len);  // "UVSUP TSD"
+  static constexpr uint32_t FAULT_UVSUP = 1u << 22;  // VSUP (vehicle supply) undervoltage
   // console `can sleeptest`: sleep on purpose, wake by RST; which pulse, how long
   bool sleepNow();                                     // true = asleep (SPI silent)
   bool wakeTest(uint32_t& pulseUs, uint32_t& wakeMs);  // RST wake; which pulse, how long

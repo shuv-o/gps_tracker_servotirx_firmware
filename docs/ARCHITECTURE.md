@@ -103,7 +103,16 @@ Rules that keep it stable:
   `Tcan4550::keepAwake()` at begin() and every 30 s from the OBD task in every chip state:
   sleep-wake-error timer off (MODE bit 1 SWE_DIS), chip watchdog off (bit 3), flags read
   and cleared; a chip back at defaults -> can/chip_reset + re-detect; not answering ->
-  can/reinit (next begin() wakes it by RST). Next PCB: wire WAKE (and nWKRQ) anyway.
+  no vehicle supply (below). Next PCB: wire WAKE (and nWKRQ) anyway.
+- Vehicle supply (1.1.9, `obd.cpp` setVehiclePower): the TCAN4550's VSUP comes from OBD
+  pin 16, the rest of the board may run on USB / bench power, and there is no ADC on VSUP -
+  the chip is the sensor. Measured 2026-12-13 on the Insight: unplugging gives UVSUP, then
+  SPI silence; plugging in gives a chip at register defaults. So: chip silent = `vehicle_power`
+  `absent` (ops event, once, no warning; the 30 s "not found" is a LOGW, not an error),
+  answering again = `present`; UVSUP latched at power-up is ignored; a lone UVSUP is re-checked
+  after 3 s and reported (can/fault) only if the chip is still powered = a dip while plugged
+  in (cranking). Silent for 2 min while GNSS shows driving >= 15 km/h = can/silent (chip or
+  wiring fault: VSUP must be there in a running car). Health `obd.vpow`.
 - No object > ~1 KB on a stack: static, member or heap (PSRAM). Reset big structs from a
   static empty instance, never `x = Big()`.
 - Long waits call `sup::feed()` (the AT driver does this automatically).

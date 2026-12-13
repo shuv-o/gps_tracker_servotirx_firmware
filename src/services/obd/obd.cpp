@@ -694,6 +694,61 @@ static void pollTiers() {
   }
 }
 
+// ---- vehicle supply ------------------------------------------------------------------
+// The TCAN4550's VSUP comes from the vehicle (OBD pin 16); the ESP32 and the modem can
+// keep running from another supply (USB, bench). The board has no ADC on VSUP, so the chip
+// is the sensor: without VSUP it does not answer SPI. Unplugging the tracker is normal
+// operation, not a fault - it is reported once as the ops event vehicle_power (no
+// warning to acknowledge); only a supply DIP while still plugged in (UVSUP latched, chip
+// still powered) and a chip that stays silent while GNSS shows the vehicle driving are
+// watchdog warnings (MQTT_PROTOCOL.md).
+enum class VPow : uint8_t { Unknown, Present, Absent };
+static VPow s_vpow = VPow::Unknown;
+static uint32_t s_absentMovingMs = 0;  // since when absent while GNSS reports driving (0 = no)
+static bool s_silentReported = false;
+static bool s_uvsupRecheck = false;  // a lone UVSUP waits 3 s for a re-check (unplug or dip?)
+
+static const char* vpowName() {
+  return s_vpow == VPow::Present ? "present" : s_vpow == VPow::Absent ? "absent" : "unknown";
+}
+
+static void setVehiclePower(bool present) {
+  VPow n = present ? VPow::Present : VPow::Absent;
+  if (n == s_vpow) return;
+  bool startInCar = s_vpow == VPow::Unknown && present;  // the normal start: nothing to tell
+  s_vpow = n;
+  s_absentMovingMs = 0;
+  s_silentReported = false;
+  if (present) LOGI(TAG, "vehicle supply present (CAN chip answers)");
+  else LOGW(TAG, "no vehicle supply - CAN chip silent (tracker unplugged?)");
+  if (!startInCar) bus::event("vehicle_power", present ? "{\"state\":\"present\"}" : "{\"state\":\"absent\"}");
+}
+
+// Chip silent for 2 min while the vehicle drives: plugged into a running car VSUP must be
+// there, so this is a chip / wiring fault, not an unplug. GNSS only (a network position
+// does not prove driving). Once per absent period.
+static void checkSilentWhileDriving() {
+  if (s_vpow != VPow::Absent || s_silentReported) return;
+  LocInfo li{};
+  gnss::snapshot(li);
+  bool driving = li.valid && li.src == LocSrc::Gnss && li.moving && li.speedKmh >= 15.0f;
+  if (!driving) { s_absentMovingMs = 0; return; }
+  if (!s_absentMovingMs) { s_absentMovingMs = millis() | 1; return; }
+  if (millis() - s_absentMovingMs < 120000) return;
+  s_silentReported = true;
+  LOGE(TAG, "CAN chip silent while the vehicle drives - chip or wiring fault");
+  sup::report("can", "silent", "TCAN4550 silent while driving (2 min)");
+}
+
+// The chip stopped answering SPI: no VSUP (unplugged) - re-probe from NoChip.
+static void chipLost() {
+  s_uvsupRecheck = false;  // the UVSUP was the start of the unplug, not a dip
+  strlcpy(s_lastErr, "no vehicle supply", sizeof s_lastErr);
+  CNT_INC(obd_reinit);
+  setVehiclePower(false);
+  setState(State::NoChip);
+}
+
 static void checkBus() {
   static uint32_t next = 0, busOffWindow = 0;
   static uint8_t busOffCount = 0;
@@ -716,13 +771,7 @@ static void checkBus() {
   static uint8_t spiCheck = 0;
   if (++spiCheck >= 10) {
     spiCheck = 0;
-    if (!s_can.alive()) {
-      LOGE(TAG, "TCAN4550 stopped answering SPI -> reinit");
-      sup::report("can", "reinit", "TCAN4550 not answering SPI");
-      strlcpy(s_lastErr, "SPI lost", sizeof s_lastErr);
-      CNT_INC(obd_reinit);
-      setState(State::NoChip);
-    }
+    if (!s_can.alive()) chipLost();
   }
 }
 
@@ -774,18 +823,28 @@ static void task(void*) {
     static uint32_t nextAwakeCheck = 0;
     if (s_state != State::NoChip && s_state != State::Disabled && due(nextAwakeCheck)) {
       nextAwakeCheck = after(30000);
+      // A lone UVSUP is either the start of an unplug (VSUP falling) or a dip while plugged
+      // in (cranking). Look again 3 s later: chip gone = unplug (vehicle_power, no warning),
+      // chip still powered = a real dip -> report it.
       int k = s_can.keepAwake();
-      if (k >= 0 && s_can.lastFaults()) {
+      uint32_t f = k >= 0 ? s_can.lastFaults() : 0;
+      if (s_uvsupRecheck) {
+        s_uvsupRecheck = false;
+        if (k >= 0) f |= Tcan4550::FAULT_UVSUP;  // still powered: it was a dip, report it
+      } else if (k == 0 && f == Tcan4550::FAULT_UVSUP) {
+        s_uvsupRecheck = true;
+        nextAwakeCheck = after(3000);
+        f = 0;
+      }
+      if (k >= 0 && f) {
         // the chip saw a supply / thermal / watchdog / wake fault since the last check
-        LOGW(TAG, "TCAN4550 fault flags: %s", s_can.lastFaultNames());
-        sup::report("can", "fault", s_can.lastFaultNames());
+        char names[40];
+        Tcan4550::faultNames(f, names, sizeof names);
+        LOGW(TAG, "TCAN4550 fault flags: %s", names);
+        sup::report("can", "fault", names);
       }
       if (k < 0) {
-        LOGE(TAG, "TCAN4550 stopped answering SPI -> reinit");
-        sup::report("can", "reinit", "TCAN4550 not answering SPI");
-        strlcpy(s_lastErr, "SPI lost", sizeof s_lastErr);
-        CNT_INC(obd_reinit);
-        setState(State::NoChip);
+        chipLost();  // VSUP gone: an unplug, the pending UVSUP was its start
       } else if (k > 0) {
         LOGW(TAG, "TCAN4550 had reset (supply dip?) -> sleep timer off again, re-detect");
         sup::report("can", "chip_reset", "TCAN4550 reset to defaults - re-initialised");
@@ -800,17 +859,28 @@ static void task(void*) {
         break;
 
       case State::NoChip:
+        checkSilentWhileDriving();
         // Must sleep: this task runs at priority 6 on core 1. Spinning here (chip absent
         // or unpowered) starved the "app" task and tripped the task watchdog every ~60 s.
         if (!due(nextChipTry)) { vTaskDelay(pdMS_TO_TICKS(200)); break; }
         nextChipTry = after(30000);
         sup::setNote(s_hb, "chip init");
         if (s_can.begin()) {
-          // flags from before (e.g. why it had stopped answering): report them
-          if (s_can.lastFaults()) sup::report("can", "fault", s_can.lastFaultNames());
+          setVehiclePower(true);
+          // flags from before (e.g. why it had stopped answering): report them. UVSUP is
+          // always latched while VSUP ramps up after a plug-in - not a fault.
+          uint32_t f = s_can.lastFaults() & ~Tcan4550::FAULT_UVSUP;
+          if (f) {
+            char names[40];
+            Tcan4550::faultNames(f, names, sizeof names);
+            sup::report("can", "fault", names);
+          }
+          s_lastErr[0] = 0;
           setState(State::Detect);
+        } else {
+          strlcpy(s_lastErr, "no vehicle supply", sizeof s_lastErr);
+          setVehiclePower(false);
         }
-        else strlcpy(s_lastErr, "TCAN4550 not responding", sizeof s_lastErr);
         break;
 
       case State::Detect:
@@ -1002,6 +1072,7 @@ void vehicleJson(JsonObject o) {
 
 void healthJson(JsonObject o) {
   o["st"] = stateName();
+  o["vpow"] = vpowName();
   o["kbps"] = s_kbps;
   o["detect"] = s_detectAttempts;
   o["busoff"] = s_busOffs;
@@ -1035,6 +1106,7 @@ void print(Print& out) {
   out.printf("OBD state=%s protocol=%s%s/%u ECUs=%u primary=0x%lX VIN=%s\n", stateName(), s_kbps ? "CAN" : "-",
              s_ext ? "29" : "11", s_kbps, s_nEcus, (unsigned long)s_primaryRx,
              red ? privacy::REDACTED : s_vin[0] ? s_vin : "-");
+  out.printf("  vehicle supply %s (CAN chip VSUP)\n", vpowName());
   out.printf("  MIL %s  DTC stored %u pending %u permanent %u  timeouts streak %u\n", s_mil ? "ON" : "off", s_nDtc[0],
              s_nDtc[1], s_nDtc[2], s_timeoutStreak);
   if (!red)
