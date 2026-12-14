@@ -58,9 +58,16 @@ def main() -> None:
     a = ap.parse_args()
 
     s = open_port(a.port)
-    m = re.search(r"device id (\d{15})", cmd(s, "status", 3))
+    # the console shares the USB line with log output and the tracker may be (re)starting:
+    # one garbled answer must not end the run - retry for ~30 s before giving up
+    m = None
+    for _ in range(10):
+        m = re.search(r"device id (\d{15})", cmd(s, "status", 3))
+        if m:
+            break
+        time.sleep(0.5)
     if not m:
-        sys.exit("could not read the IMEI - is the tracker running (not in download mode)?")
+        sys.exit("could not read the IMEI after 10 tries - is the tracker running (not in download mode)?")
     imei = m.group(1)
     print(f"tracker IMEI {imei} on {s.port}")
     pw = getpass.getpass(f"MQTT password for {imei} (as configured on the broker): ")
