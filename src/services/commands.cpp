@@ -8,6 +8,7 @@
 #include "core/config.h"
 #include "core/counters.h"
 #include "core/log.h"
+#include "core/usb_out_logic.h"
 #include "core/msgbus.h"
 #include "core/supervisor.h"
 #include "fw_version.h"
@@ -48,6 +49,21 @@ typedef void (*Handler)(int argc, char** argv, Print& out);
 struct Command { const char* name; const char* usage; Handler fn; };
 
 static bool eq(const char* a, const char* b) { return !strcasecmp(a, b); }
+
+// USB console output: line-buffered, written through logx::usbWrite (one lock with the
+// log lines of other tasks, short writes retried) - see core/usb_out_logic.h. Only the
+// console task writes to it.
+class ConsoleOut : public Print {
+ public:
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t* p, size_t n) override { return lb_.put(p, n, sink); }
+  void flush() override { lb_.flush(sink); }
+
+ private:
+  static void sink(const uint8_t* p, size_t n) { logx::usbWrite(p, n); }
+  usbout::LineBuf<256> lb_;
+};
+static ConsoleOut s_con;
 
 // ------------------------------------------------------------------ handlers
 static void cHelp(int, char**, Print& out);
@@ -349,7 +365,7 @@ static void cOta(int argc, char** argv, Print& out) {
   }
   auto req = std::make_shared<ota::Request>();
   memset(req.get(), 0, sizeof(ota::Request));
-  req->remote = &out != &Serial;
+  req->remote = &out != &s_con;  // the USB console is the only local Print
   if (strlen(argv[1]) >= sizeof req->url || strncmp(argv[1], "http", 4)) { out.println("OTA refused: bad url"); return; }
   strlcpy(req->url, argv[1], sizeof req->url);
   bool haveSize = false, haveHash = false, haveSig = false, bad = false;
@@ -561,7 +577,7 @@ static void consoleTask(void*) {
   int hb = sup::registerTask("console", 35 * 60000UL, false);
   char line[640];
   size_t n = 0;
-  Serial.println("\nconsole ready - type 'help'");
+  s_con.println("\nconsole ready - type 'help'");
   for (;;) {
     sup::beat(hb);
     while (Serial.available()) {
@@ -570,8 +586,9 @@ static void consoleTask(void*) {
         if (!n) continue;
         line[n] = 0;
         n = 0;
-        Serial.printf("> %s\n", line);
-        runLine(line, Serial);
+        s_con.printf("> %s\n", line);
+        runLine(line, s_con);
+        s_con.flush();  // an answer without a final newline goes out too
       } else if (c == 8 || c == 127) {
         if (n) n--;
       } else if (n < sizeof line - 1) {

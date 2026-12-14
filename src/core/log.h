@@ -16,6 +16,10 @@ void begin(size_t ringBytes = 32 * 1024);
 void setLevel(uint8_t lvl);
 uint8_t level();
 void setSerialEcho(bool on);      // off while the console is in AT passthrough
+// The ONLY way to put bytes on the USB console (logs and console answers): one lock, so
+// lines of different tasks never mix, and short writes are retried for up to ~250 ms
+// instead of being dropped by the HWCDC driver (core/usb_out_logic.h explains why).
+void usbWrite(const uint8_t* buf, size_t n);
 void write(uint8_t lvl, const char* tag, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
 // Copy the newest `maxBytes` of the ring into out (null terminated). Returns length.
 size_t tail(char* out, size_t maxBytes);

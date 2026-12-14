@@ -87,6 +87,17 @@ docs/                   this file, MQTT_PROTOCOL.md
 | console | 0 | 2 | USB serial | 35 min heartbeat only (waits up to 30 min for an OTA) |
 | loop | 1 | 1 | setup(), supervisor tick (12 KB stack, `SET_LOOP_TASK_STACK_SIZE`) | HW watchdog from the first line of setup() |
 
+USB console output (since 1.1.15): every byte for the USB port - our logs, ESP-IDF component
+logs (`esp_log_set_vprintf`) and console answers - goes through `logx::usbWrite`
+(`core/log.cpp`): one lock, so lines never mix, written straight into the USB-Serial/JTAG
+FIFO with partial writes accounted for. Arduino's HWCDC `write()` is not used for TX: its
+interrupt handler drops the part of a 64 B chunk that does not fit the FIFO, which lost
+pieces of long answers (`factory info`, `status`, `counters`) and broke the factory station
+and `tools/provision_usb.py`. Console answers are line-buffered (`usbout::LineBuf`, pure
+logic in `core/usb_out_logic.h`, host test `test/usbout_host`). A host that keeps the port
+closed stalls one write for 250 ms; after that, lines are dropped at once until it reads
+again, so logging never slows the tracker. RX stays with HWCDC (`Serial.read`).
+
 Memory (ESP32-S3-WROOM-1-N16R8: 16 MB QIO flash, 8 MB octal PSRAM on GPIO 35-37 - never
 board pins; `board_build.arduino.memory_type = qio_opi`). Internal SRAM is the scarce part
 (~140 KB free at run time): task stacks, FreeRTOS objects, NimBLE pools, DMA buffers and

@@ -26,3 +26,4 @@ test/runtime_host/build/
 # factory bundles (tools/make_factory_bundle.py)
 dist/
 test/offline_host/build/
+test/usbout_host/build/
