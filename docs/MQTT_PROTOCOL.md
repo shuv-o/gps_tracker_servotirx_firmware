@@ -77,6 +77,27 @@ Subscribe on the server to `fleet/+/#`.
 Messages produced while offline are stored in flash and **replayed oldest-first**
 after reconnect, so `ts` can be in the past. Order by `ts`, not by arrival time.
 
+### Offline queue (since 1.1.13; `src/services/offline_logic.h`, `offline_store.cpp`)
+
+* **Two queues** in LittleFS. *Priority*: sealed `e2e/alert`, `e2e/event` (ignition,
+  trips, harsh driving) and `e2e/dtc` - small and rare, the ones an owner must not lose.
+  *Main*: everything else (positions, OBD, info, health, plaintext ops events - a crash
+  loop's thousands of `boot` events must not push alerts out). After reconnect the
+  priority queue is sent first, then the main queue, each oldest-first.
+* **Capacity** follows the LittleFS partition: 75 % of it in 32 KB segments, 15 % of those
+  for the priority queue. Original layout (3.4 MB): ~2.2 MB main + ~0.4 MB priority;
+  factory layout since 1.1.13 (`partitions_tracker_16MB.csv`, 9.9 MB): ~6.3 MB + ~1.1 MB.
+  A full queue drops **its own** oldest segment (counters `q_dropped`, `q_prio_dropped`).
+  Rough reach on the original layout: parked (position + health every 5 min) ~10 days,
+  driving ~15-20 h; the factory layout about three times that.
+* **Delay marker `dly`**: every record carries the device time it was queued. A record
+  replayed 120 s or more later gets `"dly":<seconds>` as the **first key of its JSON**
+  (plaintext, also on sealed envelopes - outside the ciphertext and the AAD). It says
+  only how late the message is; the server uses it to word notifications ("delayed
+  alert") and to skip SMS for alerts over 1 h old (docs/ALERTS.md). It is untrusted
+  metadata: the true time is `ts` inside the payload / ciphertext. Not added when the
+  clock was unknown at queue time or now (`dly` absent = not delayed or unknown).
+
 ## Device → server
 
 | suffix | QoS | retained | when |
@@ -201,7 +222,7 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
 ### `health` (device telemetry)
 ```json
 {"ts":...,"up":2821,"fw":"1.1.0","boot":17,"rst":"power_on","safe":false,"heap":201344,"heap_min":187220,
- "heap_blk":110580,"psram":8100000,"psram_min":8090000,"mcu_temp":"41.3","clk":"gnss","q_flash":0,"q_ram":0,"q_bytes":36864,
+ "heap_blk":110580,"psram":8100000,"psram_min":8090000,"mcu_temp":"41.3","clk":"gnss","q_flash":0,"q_ram":0,"q_bytes":36864,"q_prio":0,"q_cap":2621440,"nvs_used":96,"nvs_total":504,
  "pwr":"parked","eco":true,"cpu":80,"led":"parked","log_e":0,"log_w":3,
  "net":{"ph":"online","rat":"LTE","csq":31,"rsrp":-79,"rsrq":-11,"op":"Robi","mccmnc":"470-02",
         "band":"EUTRAN-BAND3","on_s":2819,"fb2g":false,"rl":0,"vbat":"4.21","mtemp":31,"fail":"..."},
@@ -234,7 +255,11 @@ GGA/RMC are never parsed, logged or sent.
 Ops only - the console shows these (web portal Console → device). **Never** in `health`:
 coordinates, altitude, speed, course, odometer, TAC, cell id, Wi-Fi BSSIDs (all E2EE, in
 `e2e/loc`). `pwr` = `parked` / `active` (power.cpp), `eco` = 80 MHz core, `cpu` = MHz,
-`q_bytes` = flash queue bytes used, `net.mccmnc` = operator code, `net.on_s` = seconds
+`q_bytes` = flash bytes used, `q_flash` = records waiting in flash (both queues),
+`q_prio` = of which in the priority queue, `q_cap` = queue capacity in bytes (since 1.1.13;
+depends on the partition layout), `nvs_used` / `nvs_total` = settings-storage (NVS) entries
+used / total (since 1.1.13; pairing data, keys and config live there - a full NVS refuses
+new settings), `net.mccmnc` = operator code, `net.on_s` = seconds
 online, `net.fail` / `mqtt.err` = last failure text (only when set), `gnss.fix` = 0 / 2 (2D)
 / 3 (3D) of a live GNSS fix, `gnss.fix_age_s` its age, `gnss.ant` = active / passive.
 `led` = what the status LED shows (`docs/STATUS_LED.md`; ids from `src/drivers/led_logic.cpp`:
@@ -507,7 +532,7 @@ at boot when paired, every 24 h, after 2^20 envelopes, and on every new epoch. `
 device clock (`0` if the clock was still unknown at that moment). Envelopes carry a
 per-kid sequence `s` (1, 2, …) and a random 12-byte nonce; `aad = tlv("svx-data-v1",
 imei, type, kid, s)`. Messages produced offline are stored **already sealed** and replayed
-unchanged. DEKs that buffered envelopes may still reference (max 4) are kept in NVS until
+unchanged (apart from the plaintext `dly` key in front, see "Offline queue"). DEKs that buffered envelopes may still reference (max 4) are kept in NVS until
 the buffer is flushed; if the tracker reboots with a non-empty buffer it re-announces those
 of the current group/epoch (fresh wrap + signature, same `kid`).
 

@@ -1,3 +1,4 @@
+#include <nvs.h>
 #include "services/commands.h"
 #include <ArduinoJson.h>
 #include <Preferences.h>
@@ -51,6 +52,18 @@ static bool eq(const char* a, const char* b) { return !strcasecmp(a, b); }
 // ------------------------------------------------------------------ handlers
 static void cHelp(int, char**, Print& out);
 
+// Offline queue and settings storage (NVS) - what is waiting to be sent and how full
+// the 20 KB settings partition is (a full NVS refuses new settings and pairing data).
+static void printStorage(Print& out) {
+  out.printf("queue: RAM %u  flash %lu records (%lu priority), %lu KB used of %lu KB queue capacity\n",
+             (unsigned)bus::pending(), (unsigned long)offline::count(), (unsigned long)offline::priorityCount(),
+             (unsigned long)(offline::bytes() / 1024), (unsigned long)(offline::capacityBytes() / 1024));
+  nvs_stats_t st{};
+  if (nvs_get_stats(nullptr, &st) == ESP_OK)
+    out.printf("settings storage (NVS): %u of %u entries used, %u free\n", (unsigned)st.used_entries,
+               (unsigned)st.total_entries, (unsigned)st.free_entries);
+}
+
 static void cStatus(int, char**, Print& out) {
   out.printf("%s %s  hw %s  up %lus  boot #%lu (%s)%s%s\n", FW_NAME, FW_VERSION, HW_REVISION,
              (unsigned long)(millis() / 1000), (unsigned long)sup::bootCount(), sup::resetReason(),
@@ -63,8 +76,7 @@ static void cStatus(int, char**, Print& out) {
   obd::print(out);
   power::print(out);
   runtime::print(out);
-  out.printf("queue: RAM %u  flash %lu records (%lu bytes used)\n", (unsigned)bus::pending(),
-             (unsigned long)offline::count(), (unsigned long)offline::bytes());
+  printStorage(out);
 }
 
 // Status LED (docs/STATUS_LED.md): what it shows now, or `led test` (lamp test R-G-B-W).
@@ -193,8 +205,7 @@ static void cFactory(int argc, char** argv, Print& out) {
 
 static void cQueue(int argc, char** argv, Print& out) {
   if (argc > 1 && eq(argv[1], "clear")) { offline::clear(); out.println("offline queue cleared"); return; }
-  out.printf("RAM %u  flash %lu records, %lu bytes used\n", (unsigned)bus::pending(), (unsigned long)offline::count(),
-             (unsigned long)offline::bytes());
+  printStorage(out);
 }
 
 static void cLogs(int argc, char** argv, Print& out) {

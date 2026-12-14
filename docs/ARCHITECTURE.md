@@ -42,7 +42,7 @@ src/
     ota.*               firmware download + install (signature / version / standstill checks)
     fw_sig.*            pure C++: signed-image verification, version compare, streaming SHA-256
     power.*             parked power saving (CPU 80 MHz while the ignition is off)
-    offline_store.*     flash queue while offline
+    offline_store.*     flash queue while offline: main + priority queue (offline_logic.h: record format, priority, dly)
     reporter.*          what to send and when (+ JSON builders)
     commands.*          console + remote command table
     cmd_class.h         command classes: ops / ops-admin / member / admin / local
@@ -97,6 +97,14 @@ message buffers go to PSRAM and do not fragment internal RAM. Guards: compile ti
 alert `Config` temporary, twice nested, on the 8 KB loop stack); run time `sup::tick` -
 task stack < 1 KB free -> `watchdog` mcu/stack_low, internal heap < 20 KB or no 4 KB block
 for 30 s -> reboot "low heap"; health carries heap / heap_min / heap_blk / psram.
+
+Flash layout (`partitions_tracker_16MB.csv`, since 1.1.13 for USB / factory flashing):
+nvs 20 KB @0x9000 and otadata @0xe000 exactly as in `default_16MB.csv` (a USB reflash keeps
+identity, pairing and settings), two 3 MB app slots (firmware ~1.3 MB), LittleFS 9.9 MB for
+the offline queue, core dump 64 KB. A partition table cannot be changed over OTA: trackers
+updated over the air keep the old layout (6.25 MB app slots, 3.4 MB LittleFS), and the
+firmware sizes its queues from whatever partition it finds. NVS stays 20 KB on both:
+health `nvs_used` / `nvs_total` and console `queue` / `status` show how full it is.
 
 Rules that keep it stable:
 - **Only the cell task touches the modem.** Other tasks use `cell::exec(job)`; it runs inline when already on the cell task.
@@ -220,7 +228,7 @@ bus::publish / publishPrivate ── tap ──> {"t":"data"} to ready sessions 
 | Network | L1 PDP re-attach → L2 radio off/on → L3 `AT+CRESET` → L4 RESET pin → L5 power cycle with 2…30 min backoff. Resets to L0 after 5 min stable. |
 | Radio | LTE data failing → force GSM (2G) → retry LTE every `lte_retry_s`; kept if MQTT reconnects within 4 min |
 | MQTT | backoff 5 s → 5 min with jitter → fallback broker after 3 failures → network escalation only if DNS also fails (a broker outage never resets the modem) |
-| Data | RAM queue → flash queue (2.5 MB, oldest dropped first) → replay on reconnect |
+| Data | RAM queue → flash queue (main + priority for alerts/driving events/DTCs, each drops its own oldest; sized from the partition) → replay on reconnect, priority first, `dly` marker on late records |
 | Location | GNSS → AGNSS assist → cell-tower LBS → last known (flash) + cell IDs in every message |
 | Time | GNSS → network NITZ/CCLK → uptime (`up`) |
 | CAN/OBD | passive listen → probe 500/250 k × 11/29-bit → bus-off recovery → re-detect → chip re-init |

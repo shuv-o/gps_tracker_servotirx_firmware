@@ -1,3 +1,4 @@
+#include <nvs.h>
 #include "services/reporter.h"
 #include <ArduinoJson.h>
 #include <math.h>
@@ -190,6 +191,13 @@ static bool sendHealth() {
   d["q_flash"] = offline::count();
   d["q_ram"] = bus::pending();
   d["q_bytes"] = offline::bytes();
+  d["q_prio"] = offline::priorityCount();  // alerts / driving events / DTCs waiting (priority queue)
+  d["q_cap"] = offline::capacityBytes();   // queue capacity of this partition layout
+  nvs_stats_t nv{};
+  if (nvs_get_stats(nullptr, &nv) == ESP_OK) {  // settings storage: pairing + config live here
+    d["nvs_used"] = nv.used_entries;
+    d["nvs_total"] = nv.total_entries;
+  }
   // power (ops): parked state drives modem sleep / slower polling, eco = 80 MHz core
   d["pwr"] = power::parked() ? "parked" : "active";
   d["eco"] = power::eco();
