@@ -21,6 +21,7 @@ __pycache__/
 test/watch_host/build/
 test/sky_host/build/
 test/clock_host/build/
+test/runtime_host/build/
 
 # factory bundles (tools/make_factory_bundle.py)
 dist/

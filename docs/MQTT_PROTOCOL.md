@@ -209,9 +209,15 @@ fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
  "gnss":{"on":true,"src":"gnss","sat":11,"fix":3,"fix_age_s":2,"hdop":"0.9","nofix_s":0,"ttff_s":34,
          "agnss":false,"lbs":true,"wifi_n":0,"geo":true,"ant":"active",
          "sv":24,"sv_sig":11,"cn0_max":44,"cn0_avg":41,"sky_age_s":12},
+ "rt":{"life_s":86400,"msl_s":40000,"pwr_on":3,"since":1797200000},
  "obd":{"st":"running","vpow":"present","kbps":500,"detect":1,"busoff":0,"tec":0,"rec":0},
  "cnt":{"mqtt_connects":2,"mqtt_pub_ok":812,"rat_fallbacks":1,"gnss_fixes":3}}
 ```
+`rt` (since 1.1.12, `src/core/runtime.h`) = device runtime totals, kept across restarts
+(NVS, written every 10 min and before a deliberate reboot): `life_s` powered on in total,
+`msl_s` of that the modem was allowed to sleep (parked + idle), `pwr_on` starts from a
+power-on, `since` UTC when counting started (0/absent until the clock is known; counting
+starts with 1.1.12). Active vs parked time is E2EE-class: sealed `info` only.
 `obd.vpow` (since 1.1.9) = vehicle supply as the CAN chip sees it: `present` / `absent`
 (unplugged: the chip has no VSUP) / `unknown` (not checked yet), see event `vehicle_power`.
 `cnt` only lists non-zero counters (all names in `src/core/counters.h`). `heap` / `heap_min`
@@ -382,6 +388,11 @@ every ignition on - the copy from connect usually predates the drive: no VIN, no
 as soon as a VIN is learned later). VIN = mode 09 PID 02, asked from the engine ECU first,
 then every other ECU found; some cars (often Japanese-market) report only a frame number
 (`ZE4-1234567`) or no VIN at all - then `vin` is absent.
+Since 1.1.12 the sealed info also carries the runtime totals (`src/core/runtime.h`):
+`"rt":{"life_s":..,"msl_s":..,"pwr_on":..,"since":..,"act_s":..,"park_s":..,"up_s":..,"boots":..}`
+- `act_s` / `park_s` = active vs parked standby seconds (how the vehicle is used:
+E2EE-class, therefore only here, never in plaintext `health`); `up_s` = since the last
+start, `boots` = starts in total. Updated with every sealed info (connect, ignition on).
 
 ## Server → device: commands
 

@@ -1,5 +1,6 @@
 #include "core/supervisor.h"
 #include <Preferences.h>
+#include "core/runtime.h"
 #include <esp_core_dump.h>
 #include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
@@ -200,6 +201,7 @@ void setNote(int id, const char* note) {
 
 void reboot(const char* why, bool abnormal) {
   LOGW(TAG, "reboot: %s", why);
+  runtime::flush();  // keep the runtime totals of this start
   s_rtc.pendingAbnormal = abnormal;
   strlcpy(s_rtc.rebootWhy, why, sizeof s_rtc.rebootWhy);
   delay(300);

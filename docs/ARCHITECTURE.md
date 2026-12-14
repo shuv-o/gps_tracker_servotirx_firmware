@@ -12,6 +12,9 @@ src/
     config.*            runtime settings table (NVS) – console + MQTT editable
     log.*               logger + RAM ring buffer ("logs" command)
     counters.h          telemetry counters (X-macro, auto-serialised)
+    runtime.*           runtime totals across restarts (NVS "rt", every 10 min + before reboot):
+                        powered / active / parked / modem asleep, power-ons, since (1.1.12);
+                        health.rt = ops part, active/parked only in sealed info (E2EE)
     clock.*             UTC clock, GNSS > network priority; a same-source time > 60 s behind
                         the running clock is refused (clock_logic.h) - since 1.1.10
     (services/gnss_fresh.h) a GNSS record is a fix only if its UTC advances with real time

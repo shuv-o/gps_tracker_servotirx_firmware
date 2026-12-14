@@ -2,6 +2,7 @@
 #include <ArduinoJson.h>
 #include <math.h>
 #include "core/clock.h"
+#include "core/runtime.h"
 #include "core/config.h"
 #include "core/counters.h"
 #include "core/log.h"
@@ -193,6 +194,7 @@ static bool sendHealth() {
   d["pwr"] = power::parked() ? "parked" : "active";
   d["eco"] = power::eco();
   d["cpu"] = getCpuFrequencyMhz();
+  runtime::healthJson(d["rt"].to<JsonObject>());  // powered time, modem sleep, power-ons (ops)
   d["led"] = ledlogic::name(led::opsCode());  // what the LED shows, immobilizer left out (E2EE)
   d["log_e"] = logx::errorCount();
   d["log_w"] = logx::warnCount();
@@ -242,6 +244,7 @@ bool sendVehicleInfo() {
   stamp(d);
   obd::vehicleJson(d["obd"].to<JsonObject>());
   immob::infoJson(d["immob"].to<JsonObject>());  // DIAGNOSTICS.md §2 rule 6
+  runtime::usageJson(d["rt"].to<JsonObject>());   // active / parked time: how the car is used
   String s;
   serializeJson(d, s);
   return bus::publishPrivate("info", s.c_str(), 1, false, false);

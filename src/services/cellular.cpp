@@ -718,6 +718,8 @@ static void onMqttConnected(AtChannel& at) {
 // with undelivered messages; MQTT keep-alive is sent by the modem's own stack.
 static uint32_t s_sleepReleases = 0;
 
+bool modemAsleep() { return s_at.released(); }
+
 static void sleepTick() {
   bool allow = cfg().modem_sleep && s_phase == NetPhase::Online && mqtt::connected() && power::parked() &&
                !ota::inProgress() && bus::pending() == 0;

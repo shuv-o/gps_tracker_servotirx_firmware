@@ -15,6 +15,7 @@
 #include <Arduino.h>
 #include <esp_heap_caps.h>
 #include "core/clock.h"
+#include "core/runtime.h"
 #include "core/config.h"
 #include "core/counters.h"
 #include "core/log.h"
@@ -70,6 +71,7 @@ void setup() {
   LOGI("MAIN", "%s %s (%s %s) hw %s", FW_NAME, FW_VERSION, __DATE__, __TIME__, HW_REVISION);
 
   sup::begin();
+  runtime::begin(!strcmp(sup::resetReason(), "power_on"));  // totals across restarts
   led::begin();
   offline::begin();
   sup::feed();  // start-up is watched (30 s): mark progress after the slow steps
@@ -102,5 +104,6 @@ void setup() {
 void loop() {
   sup::tick();
   power::tick();
+  runtime::tick();
   delay(1000);
 }

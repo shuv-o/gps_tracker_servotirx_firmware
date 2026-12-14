@@ -3,6 +3,7 @@
 #include <Preferences.h>
 #include <memory>
 #include "core/clock.h"
+#include "core/runtime.h"
 #include "core/config.h"
 #include "core/counters.h"
 #include "core/log.h"
@@ -61,6 +62,7 @@ static void cStatus(int, char**, Print& out) {
   gnss::print(out);
   obd::print(out);
   power::print(out);
+  runtime::print(out);
   out.printf("queue: RAM %u  flash %lu records (%lu bytes used)\n", (unsigned)bus::pending(),
              (unsigned long)offline::count(), (unsigned long)offline::bytes());
 }
