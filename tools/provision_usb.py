@@ -79,8 +79,10 @@ def main() -> None:
         f"config set mqtt_user {imei}",
         f"config set mqtt_pass {pw}",
     ):
-        out = masked(cmd(s, line))
-        ok = "saved" in out
+        raw = cmd(s, line)
+        # check the raw answer: masking hides the word after "mqtt_pass", which is "saved"
+        ok = re.search(r"\b" + line.split()[2] + r"\s+saved\b", raw) is not None
+        out = masked(raw)
         print(("ok    " if ok else "FAIL  ") + masked(line))
         if not ok:
             sys.exit("provisioning failed:\n" + out[-400:])
