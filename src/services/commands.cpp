@@ -186,9 +186,12 @@ static void cFactory(int argc, char** argv, Print& out) {
     sys["safe"] = sup::safeMode();
     sys["errors"] = logx::errorCount();
     sys["crash"] = sup::lastCrash();
-    out.print("FACTORY ");
-    serializeJson(d, out);
-    out.println();
+    // one block, not byte by byte through the serializer: the line is ~800 B and must
+    // reach the station intact (it is parsed as JSON)
+    String json;
+    serializeJson(d, json);  // replaces the String's content - so the prefix is added after
+    String line = "FACTORY " + json + "\r\n";
+    out.write((const uint8_t*)line.c_str(), line.length());
     return;
   }
   if (argc > 2 && eq(argv[1], "finish") && eq(argv[2], "confirm")) {

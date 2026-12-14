@@ -58,6 +58,11 @@ static void setupMemory() {
 }
 
 void setup() {
+  // USB console (HWCDC): the core's default TX ring buffer is 256 B and, when the host
+  // is momentarily not polling, the driver DROPS bytes instead of waiting - long lines
+  // (factory info ~800 B, status, logs) arrived corrupted and the factory station could
+  // not parse them (2026-12-14). 4 KB holds any single console answer; set before begin().
+  Serial.setTxBufferSize(4096);
   Serial.begin(115200);
   sup::startWatchdog();  // first: start-up itself is watched (30 s)
   uint32_t t0 = millis();
