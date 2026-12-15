@@ -142,6 +142,75 @@ int main() {
   lampTest(0, 0, r, g, b);
   CHECK(!r && !g && !b, "hidden install: lamp test dark");
 
+  // ---- modem NET LED (SIMCom NETLIGHT rules)
+  CHECK(netLed(false, false, Net::Online, false, true) == NetLed::Off, "modem off: NET dark");
+  CHECK(netLed(true, true, Net::Online, false, true) == NetLed::Off, "modem asleep: NET dark");
+  CHECK(netLed(true, false, Net::Off, false, false) == NetLed::Off, "phase off: NET dark");
+  CHECK(netLed(true, false, Net::Searching, false, false) == NetLed::Search, "searching: always on");
+  CHECK(netLed(true, false, Net::Sim, false, false) == NetLed::Search, "SIM phase: always on");
+  CHECK(netLed(true, false, Net::Recover, false, false) == NetLed::Search, "recovering: always on");
+  CHECK(netLed(true, false, Net::Starting, false, false) == NetLed::Search, "starting: always on");
+  CHECK(netLed(true, false, Net::Online, false, false) == NetLed::Data, "LTE registered: 200/200");
+  CHECK(netLed(true, false, Net::Attach, false, false) == NetLed::Data, "LTE attach: 200/200");
+  CHECK(netLed(true, false, Net::Attach, true, false) == NetLed::Reg, "2G registered: 800/800");
+  CHECK(netLed(true, false, Net::Online, true, true) == NetLed::Data, "2G data: 200/200");
+  CHECK(!strcmp(netLedName(NetLed::Off), "off") && !strcmp(netLedName(NetLed::Search), "search") &&
+            !strcmp(netLedName(NetLed::Reg), "reg") && !strcmp(netLedName(NetLed::Data), "data"),
+        "net LED ids");
+
+  // ---- live report gate
+  {
+    auto st = [](Code c, bool modem = true, NetLed n = NetLed::Data, uint8_t br = 40) {
+      LedState s;
+      s.st = c;
+      s.modem = modem;
+      s.net = n;
+      s.bright = br;
+      return s;
+    };
+    ReportGate g;
+    // first state after connect: reported once it held 1 s
+    CHECK(!g.due(st(Code::ServerConnecting), 0), "first state: not before it held");
+    CHECK(!g.due(st(Code::ServerConnecting), 500), "first state: 0.5 s is not enough");
+    CHECK(g.due(st(Code::ServerConnecting), 1000), "first state: after 1 s");
+    g.sent(st(Code::ServerConnecting), 1000);
+    CHECK(!g.due(st(Code::ServerConnecting), 5000), "unchanged: nothing to send");
+    // a flicker shorter than the hold time is never reported
+    CHECK(!g.due(st(Code::NetSearch), 6000), "flicker start");
+    CHECK(!g.due(st(Code::ServerConnecting), 6500), "flicker back: pending cleared");
+    CHECK(!g.due(st(Code::ServerConnecting), 9000), "flicker never sent");
+    // a real change: held 1 s, then sent
+    CHECK(!g.due(st(Code::Unpaired), 10000), "change seen");
+    CHECK(g.due(st(Code::Unpaired), 11000), "change held 1 s: send");
+    g.sent(st(Code::Unpaired), 11000);
+    // rate limit: next change held 1 s but within 3 s of the last send waits
+    CHECK(!g.due(st(Code::OnlineFix), 11500), "next change seen");
+    CHECK(!g.due(st(Code::OnlineFix), 12600), "held, but < 3 s since last send");
+    CHECK(g.due(st(Code::OnlineFix), 14000), "3 s gap reached: send");
+    g.sent(st(Code::OnlineFix), 14000);
+    // privacy: parking / driving / GPS variants never trigger
+    CHECK(!g.due(st(Code::Parked), 20000) && !g.due(st(Code::Parked), 30000), "parked does not trigger");
+    CHECK(!g.due(st(Code::OnlineNoFix), 40000) && !g.due(st(Code::OnlineNoFix), 50000), "no-fix does not trigger");
+    CHECK(!g.due(st(Code::OnlineNetPos), 60000) && !g.due(st(Code::OnlineNetPos), 70000), "net-pos does not trigger");
+    CHECK(!g.due(st(Code::Parked, true, NetLed::Off), 80000) && !g.due(st(Code::Parked, true, NetLed::Off), 90000),
+          "modem asleep (NET dark) does not trigger");
+    // but the modem losing power does, and so do brightness and network changes
+    CHECK(!g.due(st(Code::NetRecover, false, NetLed::Off), 100000), "modem off seen");
+    CHECK(g.due(st(Code::NetRecover, false, NetLed::Off), 101000), "modem off: send");
+    g.sent(st(Code::NetRecover, false, NetLed::Off), 101000);
+    CHECK(!g.due(st(Code::NetRecover, false, NetLed::Off, 0), 110000), "brightness change seen");
+    CHECK(g.due(st(Code::NetRecover, false, NetLed::Off, 0), 111000), "LED switched off: send");
+    g.sent(st(Code::NetRecover, false, NetLed::Off, 0), 111000);
+    // new MQTT session: the current state is reported again
+    g.reset();
+    CHECK(!g.due(st(Code::NetRecover, false, NetLed::Off, 0), 120000), "after reset: hold again");
+    CHECK(g.due(st(Code::NetRecover, false, NetLed::Off, 0), 121000), "after reset: resend");
+    // millis() wrap
+    ReportGate w;
+    CHECK(!w.due(st(Code::Unpaired), 0xFFFFFE00u), "wrap: seen");
+    CHECK(w.due(st(Code::Unpaired), 0x00000300u), "wrap: held across the wrap");
+  }
+
   std::printf("led: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

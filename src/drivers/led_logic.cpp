@@ -120,6 +120,56 @@ static const Text TEXT[(int)Code::Count] = {
     {"online_no_fix", "green 1 blink", "online, searching for GPS satellites"},
 };
 
+NetLed netLed(bool modemOn, bool asleep, Net net, bool gsm, bool dataUp) {
+  if (!modemOn || asleep || net == Net::Off) return NetLed::Off;
+  if (net != Net::Attach && net != Net::Online) return NetLed::Search;  // incl. SIM, recovery
+  if (!gsm) return NetLed::Data;                                        // LTE: 200/200 ms
+  return dataUp ? NetLed::Data : NetLed::Reg;
+}
+
+const char* netLedName(NetLed n) {
+  switch (n) {
+    case NetLed::Off:    return "off";
+    case NetLed::Search: return "search";
+    case NetLed::Reg:    return "reg";
+    case NetLed::Data:   return "data";
+  }
+  return "off";
+}
+
+LedState triggerKey(const LedState& s) {
+  LedState k = s;
+  if (k.st == Code::Parked || k.st == Code::OnlineNetPos || k.st == Code::OnlineNoFix ||
+      k.st == Code::OnlineFix) {
+    // all "online, in an account" patterns are one key: parked <-> any online_* would time
+    // the ignition, and online_fix <-> online_no_fix right after parking would do the
+    // same. They travel with the next other change or the next health report.
+    k.st = Code::OnlineFix;
+  }
+  if (k.modem && k.net == NetLed::Off) k.net = NetLed::Data;  // asleep while parked
+  return k;
+}
+
+bool ReportGate::due(const LedState& cur, uint32_t now) {
+  const LedState k = triggerKey(cur);
+  if (haveSent && k == lastKey) { havePending = false; return false; }
+  if (!havePending || !(k == pendingKey)) {
+    havePending = true;
+    pendingKey = k;
+    pendingSince = now;
+    return false;
+  }
+  if (now - pendingSince < HOLD_MS) return false;
+  return !haveSent || now - lastSentMs >= MIN_GAP_MS;
+}
+
+void ReportGate::sent(const LedState& cur, uint32_t now) {
+  haveSent = true;
+  havePending = false;
+  lastKey = triggerKey(cur);
+  lastSentMs = now;
+}
+
 const char* name(Code c) { return c < Code::Count ? TEXT[(int)c].name : "?"; }
 const char* pattern(Code c) { return c < Code::Count ? TEXT[(int)c].pattern : "?"; }
 const char* meaning(Code c) { return c < Code::Count ? TEXT[(int)c].meaning : "?"; }

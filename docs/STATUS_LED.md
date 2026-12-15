@@ -1,6 +1,6 @@
 # Servotrix tracker - status LED user manual
 
-The tracker has one multi-colour **status LED**. It tells you what the tracker is doing,
+The tracker has one multi-colour **status LED** (plus two modem LEDs, see *The three LEDs on the board*). It tells you what the tracker is doing,
 without a laptop or the app. Firmware 1.1.3 and later.
 
 **How to read it:** the **colour** tells you the area, and the **rhythm** tells you the detail.
@@ -53,6 +53,36 @@ When more than one thing applies, the LED shows the condition highest in this li
 Lamp test → yellow 1 blink (searching) → yellow 2 blinks → cyan → **green**, or **blue** if not added
 to an account yet. This takes about 10-60 s on 4G and up to a few minutes on 2G.
 
+## The three LEDs on the board
+
+Nabil-V0.3 boards have three LEDs:
+
+| LED | colour | meaning |
+|---|---|---|
+| **status LED** | multi-colour | the patterns above (set by the tracker's firmware) |
+| **modem STATUS** | red | **on** = the mobile modem has power and is running; **off** = modem off (normal only for a moment while it restarts) |
+| **modem NET** | green | the modem's own network light: **always on** = searching for the network · **slow blink** (0.8 s on / 0.8 s off) = registered on 2G · **fast blink** (0.2 s on / 0.2 s off) = registered on 4G, or data on 2G · **off** = modem off or asleep (parked, power saving) |
+
+The modem LEDs are driven by the modem itself, not by the tracker's firmware. The portal
+reproduces the NET LED from the network state, following SIMCom's rules for the A7672.
+
+## Live view in the portal
+
+Since firmware 1.1.17 the tracker reports the LEDs **whenever they change**, and the portal
+draws all three with their real colour and rhythm, plus the meaning:
+
+- **Console** (support staff): device page → *Board LEDs*.
+- **Fleet portal** (owner): vehicle → *Live* → *Board LEDs*.
+
+Updates arrive within a few seconds of a change. A state that lasts less than about a
+second is not reported, and the tracker sends at most one update every 3 s. If the tracker
+is offline, the panel shows the last known state and says how old it is. One exception, for
+privacy: the switches among the green patterns (parked, GPS fix, network position, searching for
+GPS) and the NET LED going dark while the modem sleeps show up only with the next other
+change or the next 5-minute report - the exact moment the ignition goes on or off is driving data and
+stays end-to-end encrypted. As in the health
+report, the immobilizer state is never in it.
+
 ## Settings and commands
 
 On the USB console:
@@ -68,9 +98,10 @@ argument needs an account member's encrypted command, because it can show the im
 
 ## Support (portal console)
 
-The device page in the Servotrix console shows **Status LED**: what the LED shows, sent with
-the tracker's health report (every 5 min). Support staff can then compare it with what the
-customer describes.
+The device page in the Servotrix console shows the *Board LEDs* panel: all three LEDs, live,
+with their meaning (firmware 1.1.17 or later; older firmware shows only the status LED,
+from the 5-minute health report). Support staff can then compare it with what the customer
+describes.
 
 For privacy the immobilizer state is never in that report. With the immobilizer engaged, the console shows the pattern the LED would have without it.
 

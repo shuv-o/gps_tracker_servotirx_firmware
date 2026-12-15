@@ -105,6 +105,7 @@ after reconnect, so `ts` can be in the past. Order by `ts`, not by arrival time.
 | `status` | 1 | yes | `{"online":true,"ts","fw","s":N}` on connect; broker publishes LWT `{"online":false,"s":N}` if the device drops. `s` = MQTT session number (boot count × 1000 + connects this boot, monotonic): the broker may deliver a dead session's will late (keepalive timeout), after the tracker reconnected - consumers ignore an offline `s` older than the newest online `s`. |
 | `info` | 1 | yes | on every connect: firmware, IMEI/ICCID, OBD bus state/protocol/ECUs, `e2ee` public keys (no VIN / PIDs) |
 | `health` | 1 | no | every `rpt_health_s` – device telemetry |
+| `led` | 0 | no | since 1.1.17: the three board LEDs, **on every change** (live view in the portal, see `led` below) - not queued offline |
 | `event` | 1 | no | ops events (see below) |
 | `cmd/resp` | 1 | no | reply to a plaintext command |
 | `keyx` | 1 | yes | E2EE key announcement (signed DEK, see *End-to-end encryption*) |
@@ -266,9 +267,34 @@ online, `net.fail` / `mqtt.err` = last failure text (only when set), `gnss.fix` 
 `ota safe_mode sim_problem data_blocked net_recover net_search net_attach server_refused
 server_connecting unpaired parked online_fix online_net_pos online_no_fix boot`) - computed
 **without** the immobilizer (`immob_on` / `immob_pending` are E2EE-class and never appear here).
+`leds` (since 1.1.17) = the three board LEDs, same object as in the `led` message below.
 `net.rl` = current recovery level (0 healthy … 5 power cycling), `fb2g` = forced 2G fallback.
 `net.blk` (only when set) = HTTP status of the operator's captive portal: data is blocked by the operator
 (recharge / activate the SIM's data package); cleared on the next successful data connection.
+
+### `led` (live board LEDs, since 1.1.17)
+```json
+{"ts":1797300000,"leds":{"st":"online_fix","bright":40,"modem":true,"net":"data"}}
+```
+The board (Nabil-V0.3 schematic, stack 4) has three LEDs; this message lets the portal show
+them as they are, instead of the 5-minute `health` snapshot:
+
+| field | LED | source |
+|---|---|---|
+| `st` | RGB **status LED** (GPIO21) | the pattern id it shows (`health.led` ids, `docs/STATUS_LED.md`), **without** the immobilizer (E2EE-class, as in `health`) |
+| `bright` | | `led_bright` 0..255 - 0 = the status LED is switched off (hidden installation) |
+| `modem` | red **STATUS** LED (modem pin 66 via Q3) | lit while the modem is powered on - read from the same signal (GPIO8) |
+| `net` | green **NET** LED (modem NETLIGHT pin 97 via Q2) | not wired to the ESP32: reproduced from the network state with SIMCom's NETLIGHT rules (A7672X hardware design): `off` modem off or asleep · `search` always on (searching) · `reg` 800 ms on / 800 ms off (2G registered, no data) · `data` 200 ms on / 200 ms off (LTE registered, or 2G data) |
+
+Sent when a field changes, once the new state has held for 1 s (a state that flickers is
+not reported), at most every 3 s. **Privacy:** a change that only reflects parking or driving
+does not trigger a message on its own - `st` changes among `parked`, `online_fix`,
+`online_net_pos` and `online_no_fix`, and `net` `off` ↔ on
+while the modem is powered (it sleeps only when parked) - because the second the ignition
+goes on or off is driving behaviour (E2EE-class, like the `ignition_on` event). Such changes
+travel with the next other change or the next `health` (coarse, as before); QoS 0, not retained and **not queued offline** (an old LED
+state is worthless later). The same object is in every `health` as `leds`. Ops data only.
+Pure logic: `src/drivers/led_logic.h` (`netLed`, `ReportGate`), host test `test/led_host`.
 
 ### `event`
 `{"ts":...,"up":...,"ev":"<name>","d":{...}}`

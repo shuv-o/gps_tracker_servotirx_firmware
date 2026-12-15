@@ -83,6 +83,43 @@ void render(Code c, uint32_t t, uint8_t bright, uint8_t& r, uint8_t& g, uint8_t&
 // Power-on lamp test frame (t < LAMP_TEST_TICKS): red, green, blue, white.
 void lampTest(uint32_t t, uint8_t bright, uint8_t& r, uint8_t& g, uint8_t& b);
 const char* name(Code c);     // stable id, e.g. "online_fix" (health "led", portal)
+
+// ---- the two modem LEDs + live reporting (MQTT `led`, docs/MQTT_PROTOCOL.md, since 1.1.17)
+// The board has three LEDs (Nabil-V0.3, stack 4): this RGB status LED, the modem's red
+// STATUS LED (on = modem powered, same signal as GPIO8) and its green NET LED (NETLIGHT,
+// not wired to the ESP32). The NET LED is reproduced with SIMCom's NETLIGHT rules (A7672X
+// hardware design): off = modem off / asleep, always on = searching, 800/800 ms = 2G
+// registered, 200/200 ms = LTE registered or 2G data.
+enum class NetLed : uint8_t { Off, Search, Reg, Data };
+NetLed netLed(bool modemOn, bool asleep, Net net, bool gsm, bool dataUp);
+const char* netLedName(NetLed n);  // "off" "search" "reg" "data"
+
+struct LedState {
+  Code st = Code::Boot;  // status LED pattern WITHOUT the immobilizer (led::opsCode)
+  uint8_t bright = 0;    // led_bright, 0 = status LED switched off
+  bool modem = false;    // red STATUS LED
+  NetLed net = NetLed::Off;
+  bool operator==(const LedState& o) const {
+    return st == o.st && bright == o.bright && modem == o.modem && net == o.net;
+  }
+};
+
+// The part of a state that may trigger a live report. Parking / driving must not be
+// timed by the server (E2EE-class): `parked` and the online_* GPS variants are one key, and the NET LED going
+// dark while the modem is powered (it sleeps only when parked) counts as registered.
+LedState triggerKey(const LedState& s);
+
+// Decides when the live `led` message goes out: on a change of triggerKey() that has held
+// for HOLD_MS, at most every MIN_GAP_MS. due() is polled ~1 Hz; after sending, sent().
+struct ReportGate {
+  static constexpr uint32_t HOLD_MS = 1000, MIN_GAP_MS = 3000;
+  bool haveSent = false, havePending = false;
+  LedState lastKey, pendingKey;
+  uint32_t pendingSince = 0, lastSentMs = 0;
+  bool due(const LedState& cur, uint32_t now);
+  void sent(const LedState& cur, uint32_t now);
+  void reset() { haveSent = havePending = false; }  // new MQTT session: report once again
+};
 const char* pattern(Code c);  // "green solid"
 const char* meaning(Code c);  // plain-language meaning (console `led`)
 

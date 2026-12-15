@@ -9,6 +9,7 @@
 #include "core/log.h"
 #include "core/msgbus.h"
 #include "core/supervisor.h"
+#include "drivers/modem_hw.h"
 #include "drivers/status_led.h"
 #include "fw_version.h"
 #include "services/alerts/alerts.h"
@@ -152,6 +153,49 @@ static bool sendDtc() {
   return publishDoc("dtc", d);
 }
 
+// ---- the three board LEDs (docs/MQTT_PROTOCOL.md `led`, drivers/led_logic.h) ----------
+static ledlogic::Net ledNet(NetPhase p);
+
+static ledlogic::LedState boardLeds() {
+  NetInfo n;
+  cell::snapshot(n);
+  ledlogic::LedState s;
+  s.st = led::opsCode();  // never the immobilizer (E2EE-class)
+  const int32_t b = cfg().led_bright;
+  s.bright = (uint8_t)(b < 0 ? 0 : b > 255 ? 255 : b);
+  s.modem = modemhw::isOn();
+  s.net = ledlogic::netLed(s.modem, cell::modemAsleep(), ledNet(n.phase), cell::onGsm(), n.dataUp);
+  return s;
+}
+
+static void putLeds(JsonObject o, const ledlogic::LedState& s) {
+  o["st"] = ledlogic::name(s.st);
+  o["bright"] = s.bright;
+  o["modem"] = s.modem;
+  o["net"] = ledlogic::netLedName(s.net);
+}
+
+// Live `led` message: on a change (ReportGate: held 1 s, at most every 3 s, parking /
+// driving never triggers), QoS 0, not retained, never queued offline.
+static ledlogic::ReportGate s_ledGate;
+static bool s_ledConn = false;
+
+static void reportLeds() {
+  const bool conn = mqtt::connected();
+  if (conn && !s_ledConn) s_ledGate.reset();  // new session: report the current state once
+  s_ledConn = conn;
+  if (!conn) return;
+  const ledlogic::LedState s = boardLeds();
+  const uint32_t now = millis();
+  if (!s_ledGate.due(s, now)) return;
+  JsonDocument d;
+  d["ts"] = clockx::now();
+  putLeds(d["leds"].to<JsonObject>(), s);
+  String out;
+  serializeJson(d, out);
+  if (bus::publish("led", out.c_str(), 0, false, false)) s_ledGate.sent(s, now);
+}
+
 bool build(const char* what, String& out) {
   JsonDocument d;
   if (!strcmp(what, "loc")) {
@@ -204,6 +248,7 @@ static bool sendHealth() {
   d["cpu"] = getCpuFrequencyMhz();
   runtime::healthJson(d["rt"].to<JsonObject>());  // powered time, modem sleep, power-ons (ops)
   d["led"] = ledlogic::name(led::opsCode());  // what the LED shows, immobilizer left out (E2EE)
+  putLeds(d["leds"].to<JsonObject>(), boardLeds());  // the three board LEDs (since 1.1.17)
   d["log_e"] = logx::errorCount();
   d["log_w"] = logx::warnCount();
   cell::toJson(d["net"].to<JsonObject>());
@@ -412,6 +457,7 @@ static void task(void*) {
     led::tick();
     if (++tick % 10 == 0) {
       updateLed();
+      reportLeds();
       if (!sup::safeMode()) {
         schedule();
         alerts::tick();  // on-device alert rules (sealed e2e/alert, only while paired)
