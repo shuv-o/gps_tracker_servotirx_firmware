@@ -29,6 +29,15 @@
 //                   harsh mirrors the existing harsh_accel / harsh_brake driving events.
 //   Rate limit (§3) at most one alert per (kind, fence) per 5 minutes and at most 30 alerts
 //                   per rolling hour; everything above is dropped and counted (alert_drop).
+//   Guard (§3.1)    parked guard: armed by "alerts guard on" or automatically after the vehicle
+//                   stood still for auto_min minutes (ignition not on, speed < 3 km/h; a
+//                   "guard off" blocks auto-arming until the vehicle is driven again). Armed
+//                   state, parked position (first usable GNSS fix) and raised triggers are in
+//                   NVS ("gd") so a reboot / unplug does not disarm. Triggers, each once per
+//                   armed period: guard_ignition (ignition seen on, not if it was on when
+//                   armed) and guard_move (2 consecutive usable fixes > move_m away). After a
+//                   trigger takeLiveRequest() asks the glue for live_min minutes of live
+//                   reporting. The armed state is E2EE-class: never logged.
 //   Unpaired        the glue does not evaluate (there is no one to encrypt to) and the engine
 //                   resets its running episodes when it sees an unpaired sample.
 //
@@ -64,7 +73,7 @@ constexpr size_t DTC_LEN = 6;              // "P0301" + NUL
 
 enum class Kind : uint8_t {
   GeofenceEnter, GeofenceExit, Overspeed, Idle, IgnitionOn, IgnitionOff, LowVoltage, DtcNew,
-  HarshAccel, HarshBrake, Tow, Count
+  HarshAccel, HarshBrake, Tow, GuardIgnition, GuardMove, Count
 };
 const char* kindName(Kind k);
 
@@ -92,6 +101,7 @@ struct Config {
   bool ignition = false;
   bool lowVoltage = false; float lvV = 0; uint16_t lvMinS = 0;
   bool dtc = false, harsh = false, tow = false;
+  bool guard = false; uint16_t gAutoMin = 0, gMoveM = 0; uint8_t gLiveMin = 0;
 };
 
 // Full §2.1 validation of an AlertConfig JSON text (rev is parsed, not compared).
@@ -165,6 +175,9 @@ class Engine {
   std::string summary();
   bool hasConfig();
   uint64_t rev();
+  // Seconds of live reporting a guard alert asked for since the last call (0 = none).
+  uint32_t takeLiveRequest();
+  bool guardArmed();
 
  private:
   struct Slot { uint8_t kind; int8_t gf; uint32_t at; };
@@ -176,6 +189,18 @@ class Engine {
     char dtc[MAX_DTC][DTC_LEN];
   };
 
+  struct GuardRec {  // "gd": parked guard state (§3.1), independent of the config rev
+    uint8_t ver;
+    uint8_t armed, autoArmed, anchor, trig;  // trig bits: 1 ignition, 2 move
+    uint8_t pad[3];
+    int32_t lat, lon;  // parked position, micro-degrees
+    uint64_t since;    // wall clock of arming (0 = unknown)
+  };
+  void arm(bool autoArmed);
+  void disarm(bool manual);
+  void saveGuard();
+  void guardStep(const Sample& s, bool newFix, bool spdValid, float spd, Out& out);
+  std::string guardCommand(const std::string& sub, bool& ok);
   void resetState();
   void resetEpisodes();
   void saveState();
@@ -200,8 +225,14 @@ class Engine {
   bool _lvOn = false, _lvFired = false; uint32_t _lvSince = 0; float _lvMin = 0;
   bool _towOn = false, _towFired = false; uint32_t _towSince = 0;
   bool _ignPrevKnown = false, _ignPrev = false;
+  // guard (GuardRec persisted; the rest RAM only)
+  GuardRec _gd{};
+  bool _standOn = false, _autoBlocked = false, _ignAtArm = false;
+  uint32_t _standSince = 0, _liveReq = 0;
+  uint8_t _gCandN = 0;
+  uint64_t _lastUtc = 0;
   // rate limits (RAM only)
-  static constexpr int SLOTS = 48;  // 9 non-fence kinds + 16 fences x 2 kinds = 41
+  static constexpr int SLOTS = 48;  // 11 non-fence kinds + 16 fences x 2 kinds = 43
   Slot _slots[SLOTS];
   int _nSlots = 0;
   uint32_t _hour[HOUR_MAX] = {0};

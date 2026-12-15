@@ -19,12 +19,15 @@ constexpr uint8_t STATE_VER = 1;
 constexpr const char* K_CFG = "cfg";  // config JSON text (<= 4096 B)
 constexpr const char* K_REV = "rev";  // uint64 highest accepted rev (kept across clear)
 constexpr const char* K_ST = "st";    // StateRec
+constexpr const char* K_GD = "gd";    // GuardRec (parked guard)
+constexpr uint8_t GUARD_VER = 1;
 
 typedef std::lock_guard<std::mutex> Guard;
 
 const char* const KIND_NAMES[] = {"geofence_enter", "geofence_exit", "overspeed",  "idle",
                                   "ignition_on",    "ignition_off",  "low_voltage", "dtc_new",
-                                  "harsh_accel",    "harsh_brake",   "tow"};
+                                  "harsh_accel",    "harsh_brake",   "tow",         "guard_ignition",
+                                  "guard_move"};
 static_assert(sizeof(KIND_NAMES) / sizeof(KIND_NAMES[0]) == (size_t)Kind::Count, "kind names");
 
 // ---------------------------------------------------------------- validation helpers
@@ -203,7 +206,7 @@ const char* parseConfig(const char* json, size_t len, Config& c) {
     return "invalid args";
   JsonObjectConst o = d.as<JsonObjectConst>();
   static const char* const TOP[] = {"v",           "rev", "geofences", "overspeed", "idle", "ignition",
-                                    "low_voltage", "dtc", "harsh",     "tow"};
+                                    "low_voltage", "dtc", "harsh",     "tow",       "guard"};
   if (!hasOnly(o, TOP, sizeof TOP / sizeof TOP[0])) return "invalid field";  // v1 is closed
   if (!o["v"].is<int>() || o["v"].as<int>() != 1 || o["v"].is<bool>()) return "invalid v";
   if (!o["rev"].is<uint64_t>() || o["rev"].is<bool>() || o["rev"].as<uint64_t>() > (1ULL << 53)) return "invalid rev";
@@ -253,6 +256,18 @@ const char* parseConfig(const char* json, size_t len, Config& c) {
     c.lowVoltage = true;
     c.lvV = (float)v;
     c.lvMinS = (uint16_t)minS;
+  }
+  if (!o["guard"].isUnbound()) {
+    static const char* const K[] = {"auto_min", "move_m", "live_min"};
+    JsonObjectConst s = o["guard"].as<JsonObjectConst>();
+    long a, m, l;
+    if (!o["guard"].is<JsonObjectConst>() || !hasOnly(s, K, 3) || !integer(s["auto_min"], 0, 1440, a) ||
+        !integer(s["move_m"], 50, 5000, m) || !integer(s["live_min"], 0, 60, l))
+      return "invalid guard";
+    c.guard = true;
+    c.gAutoMin = (uint16_t)a;
+    c.gMoveM = (uint16_t)m;
+    c.gLiveMin = (uint8_t)l;
   }
   struct { const char* key; bool* dst; } FLAGS[] = {
       {"ignition", &c.ignition}, {"dtc", &c.dtc}, {"harsh", &c.harsh}, {"tow", &c.tow}};
@@ -326,11 +341,23 @@ void Engine::begin() {
     memcpy(&r, s.data(), sizeof r);
     if (r.ver == STATE_VER && r.rev == _cfg.rev && r.nDtc <= MAX_DTC) _st = r;  // else: learn again
   }
+  memset(&_gd, 0, sizeof _gd);
+  if (_p.read(K_GD, s, sizeof(GuardRec)) && s.size() == sizeof(GuardRec)) {
+    GuardRec r;
+    memcpy(&r, s.data(), sizeof r);
+    if (r.ver == GUARD_VER) _gd = r;
+  }
+  if (_gd.armed && !(_has && _cfg.guard)) disarm(false);  // rule gone: nothing to guard
   logf(3, "alerts: %s, rev %llu", _has ? "configured" : "none", (unsigned long long)_maxRev);
 }
 
 bool Engine::command(const std::string& sub, const std::string& args, std::string& out) {
   Guard g(_mtx);
+  if (sub.compare(0, 5, "guard") == 0 && (sub.size() == 5 || sub[5] == ' ')) {
+    bool ok = false;
+    out = guardCommand(sub, ok);
+    return ok;
+  }
   if (sub == "get") {
     out = _has ? _json : "{}";
     return true;
@@ -342,12 +369,13 @@ bool Engine::command(const std::string& sub, const std::string& args, std::strin
     _p.erase(K_CFG);
     _p.erase(K_ST);
     resetState();
+    if (_gd.armed) disarm(false);
     out = "cleared";
     logf(3, "alert config cleared (rev %llu kept)", (unsigned long long)_maxRev);
     return true;
   }
   if (sub != "set") {
-    out = "usage: alerts set|get|clear (E2EE, config in args)";
+    out = "usage: alerts set|get|clear|guard on|off|status (E2EE, config in args)";
     return false;
   }
   if (args.size() > MAX_CONFIG_BYTES) {
@@ -382,6 +410,7 @@ bool Engine::command(const std::string& sub, const std::string& args, std::strin
   _has = true;
   resetState();
   _p.erase(K_ST);
+  if (!_cfg.guard && _gd.armed) disarm(false);  // the new rules have no guard
   char b[32];
   snprintf(b, sizeof b, "rev %llu", (unsigned long long)_maxRev);
   out = b;
@@ -394,6 +423,10 @@ void Engine::eraseAll() {
   _p.erase(K_CFG);
   _p.erase(K_REV);
   _p.erase(K_ST);
+  _p.erase(K_GD);
+  memset(&_gd, 0, sizeof _gd);
+  _autoBlocked = _standOn = false;
+  _liveReq = 0;
   _has = false;
   _maxRev = 0;
   _cfg = kEmptyConfig;
@@ -412,6 +445,118 @@ uint64_t Engine::rev() {
   return _maxRev;
 }
 
+uint32_t Engine::takeLiveRequest() {
+  Guard g(_mtx);
+  uint32_t r = _liveReq;
+  _liveReq = 0;
+  return r;
+}
+
+bool Engine::guardArmed() {
+  Guard g(_mtx);
+  return _gd.armed;
+}
+
+// ------------------------------------------------------------------ parked guard (§3.1)
+void Engine::saveGuard() {
+  _gd.ver = GUARD_VER;
+  if (!_p.write(K_GD, &_gd, sizeof _gd)) logf(2, "guard state not saved");
+}
+
+void Engine::arm(bool autoArmed) {
+  memset(&_gd, 0, sizeof _gd);
+  _gd.armed = 1;
+  _gd.autoArmed = autoArmed ? 1 : 0;
+  _gd.since = _lastUtc;
+  _ignAtArm = _ignPrevKnown && _ignPrev;  // armed with the engine running: not a trigger
+  _gCandN = 0;
+  saveGuard();  // never logged: the armed state tells when the owner left the car
+}
+
+void Engine::disarm(bool manual) {
+  memset(&_gd, 0, sizeof _gd);
+  _gCandN = 0;
+  _p.erase(K_GD);
+  if (manual) _autoBlocked = true;  // stay disarmed until the vehicle is driven
+}
+
+std::string Engine::guardCommand(const std::string& sub, bool& ok) {
+  std::string w = sub.size() > 6 ? sub.substr(6) : "";
+  while (!w.empty() && w.back() == ' ') w.pop_back();
+  ok = true;
+  if (w == "on") {
+    if (!_has || !_cfg.guard) {
+      ok = false;
+      return "no guard rule";
+    }
+    if (!_gd.armed) arm(false);
+    return "armed";
+  }
+  if (w == "off") {
+    disarm(true);
+    return "disarmed";
+  }
+  if (w == "status" || w.empty()) {
+    char b[160];
+    snprintf(b, sizeof b, "{\"armed\":%s,\"auto\":%s,\"since\":%llu,\"anchor\":%s,\"trig\":[%s%s%s]}",
+             _gd.armed ? "true" : "false", _gd.autoArmed ? "true" : "false", (unsigned long long)_gd.since,
+             _gd.anchor ? "true" : "false", (_gd.trig & 1) ? "\"ignition\"" : "",
+             (_gd.trig & 1) && (_gd.trig & 2) ? "," : "", (_gd.trig & 2) ? "\"move\"" : "");
+    return b;
+  }
+  ok = false;
+  return "usage: alerts guard on|off|status";
+}
+
+void Engine::guardStep(const Sample& s, bool newFix, bool spdValid, float spd, Out& out) {
+  const Config& c = _cfg;
+  const bool ignOn = s.ignKnown && s.ign;
+  // standing / driven - the vehicle's own signals, not the tracker's power state
+  if (ignOn || (spdValid && spd > TOW_KMH)) _autoBlocked = false;
+  const bool standing = !ignOn && spdValid && spd < IDLE_KMH;
+  if (standing) {
+    if (!_standOn) { _standOn = true; _standSince = s.mono; }
+  } else {
+    _standOn = false;
+  }
+  if (!_gd.armed && c.gAutoMin && _standOn && !_autoBlocked && s.mono - _standSince >= (uint32_t)c.gAutoMin * 60u)
+    arm(true);
+  if (!_gd.armed) return;
+
+  const uint32_t liveS = (uint32_t)c.gLiveMin * 60u;
+  // parked position: first usable fix after arming
+  if (newFix && s.hdop > 0 && s.hdop <= MAX_HDOP) {
+    if (!_gd.anchor) {
+      _gd.anchor = 1;
+      _gd.lat = micro(s.lat);
+      _gd.lon = micro(s.lon);
+      _gCandN = 0;
+      saveGuard();
+    } else if (!(_gd.trig & 2)) {
+      double m = haversineM(_gd.lat / 1e6, _gd.lon / 1e6, s.lat, s.lon);
+      if (m > c.gMoveM) {
+        if (++_gCandN >= DEBOUNCE_FIXES) {
+          _gd.trig |= 2;
+          saveGuard();
+          char d[32];
+          snprintf(d, sizeof d, "{\"m\":%.0f}", m);
+          raise(Kind::GuardMove, -1, s, d, out);
+          if (liveS) _liveReq = liveS;
+        }
+      } else {
+        _gCandN = 0;
+      }
+    }
+  }
+  if (!ignOn) _ignAtArm = false;  // once off, a later "on" counts
+  if (ignOn && !_ignAtArm && !(_gd.trig & 1)) {
+    _gd.trig |= 1;
+    saveGuard();
+    raise(Kind::GuardIgnition, -1, s, nullptr, out);
+    if (liveS) _liveReq = liveS;
+  }
+}
+
 std::string Engine::summary() {
   Guard g(_mtx);
   char b[200];
@@ -419,10 +564,10 @@ std::string Engine::summary() {
     snprintf(b, sizeof b, "alerts: none (last rev %llu)", (unsigned long long)_maxRev);
     return b;
   }
-  snprintf(b, sizeof b, "alerts: rev %llu, %u geofences, rules:%s%s%s%s%s%s%s", (unsigned long long)_cfg.rev,
+  snprintf(b, sizeof b, "alerts: rev %llu, %u geofences, rules:%s%s%s%s%s%s%s%s", (unsigned long long)_cfg.rev,
            (unsigned)_cfg.nFences, _cfg.overspeed ? " overspeed" : "", _cfg.idle ? " idle" : "",
            _cfg.ignition ? " ignition" : "", _cfg.lowVoltage ? " low_voltage" : "", _cfg.dtc ? " dtc" : "",
-           _cfg.harsh ? " harsh" : "", _cfg.tow ? " tow" : "");
+           _cfg.harsh ? " harsh" : "", _cfg.tow ? " tow" : "", _cfg.guard ? " guard" : "");
   return b;
 }
 
@@ -484,6 +629,7 @@ void Engine::step(const Sample& s, Out& out) {
   }
   const Config& c = _cfg;
   char d[96];
+  if (s.utc) _lastUtc = s.utc;
 
   // --- geofences: new GNSS fix with usable HDOP, 2 consecutive fixes per side change
   bool newFix = s.gnss && (!_haveFix || s.fixId != _lastFix);
@@ -560,6 +706,9 @@ void Engine::step(const Sample& s, Out& out) {
   } else {
     _lvOn = false;
   }
+
+  // --- parked guard (§3.1) - before the ignition baseline below is updated
+  if (c.guard) guardStep(s, newFix, spdValid, spd, out);
 
   // --- tow: GNSS speed > 10 km/h for >= 60 s while the ignition is (known to be) off
   if (c.tow && s.ignKnown && !s.ign && s.gnss && s.gnssKmh > TOW_KMH) {

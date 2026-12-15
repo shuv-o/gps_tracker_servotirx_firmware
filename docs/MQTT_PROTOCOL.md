@@ -340,6 +340,8 @@ sealed data (delivered later with the original `ts`).
 | `dtc_new` | `codes` | stored codes not in the previous DTC read |
 | `harsh_accel` / `harsh_brake` | `kmh_s`, `kmh` | the existing driving events |
 | `tow` | – | ignition off and GNSS speed > 10 km/h for ≥ 60 s |
+| `guard_ignition` | – | parked guard armed (1.1.18): ignition seen on (not if it was on at arming); once per armed period |
+| `guard_move` | `m` | parked guard armed: 2 consecutive usable fixes > `move_m` from the parked position; once per armed period |
 
 `lat`/`lon` = last known position, `spd` = current speed; omitted when unknown; `ts` = `0`
 if the clock was unknown. Rate limit: one alert per (`kind`, `gf`) per 5 min and 30 per
@@ -576,13 +578,17 @@ get no reply (counter `e2ee_cmd_rej`).
 
 ### Alert rules (`alerts`, E2EE only)
 Web portal `docs/ALERTS.md` §2. Member class; the config travels in the command's `args`:
-`{"id","cmd":"alerts set","args":{AlertConfig v1},"ts","exp"}`, `alerts get`, `alerts clear`.
+`{"id","cmd":"alerts set","args":{AlertConfig v1},"ts","exp"}`, `alerts get`, `alerts clear`,
+`alerts guard on|off|status` (parked guard, 1.1.18, `docs/ALERTS.md` §3.1).
 
 | cmd | `ok` / `out` |
 |---|---|
-| `alerts set` | `true` / `"rev N"`; `false` / `"invalid <field>"` (`v rev geofences overspeed idle low_voltage ignition dtc harsh tow`, `"invalid field"` for an unknown key, `"invalid args"` for a missing / non-object `args`, `"invalid size"` > 4096 B), `"stale rev"` (rev ≤ highest rev ever stored), `"storage error"` |
+| `alerts set` | `true` / `"rev N"`; `false` / `"invalid <field>"` (`v rev geofences overspeed idle low_voltage ignition dtc harsh tow guard`, `"invalid field"` for an unknown key, `"invalid args"` for a missing / non-object `args`, `"invalid size"` > 4096 B), `"stale rev"` (rev ≤ highest rev ever stored), `"storage error"` |
 | `alerts get` | `true` / the stored AlertConfig JSON text (`"{}"` when none) |
-| `alerts clear` | `true` / `"cleared"` (the rev is kept, so an old config cannot be replayed) |
+| `alerts clear` | `true` / `"cleared"` (the rev is kept, so an old config cannot be replayed); disarms the guard |
+| `alerts guard on` | `true` / `"armed"`; `false` / `"no guard rule"` |
+| `alerts guard off` | `true` / `"disarmed"` (blocks auto-arming until the vehicle is driven) |
+| `alerts guard status` | `true` / `{"armed","auto","since","anchor","trig":[...]}` |
 
 Validation is complete before anything is stored; a refused config changes nothing. The
 config lives in NVS namespace `alerts` (fence state + DTC baseline too) and is never logged

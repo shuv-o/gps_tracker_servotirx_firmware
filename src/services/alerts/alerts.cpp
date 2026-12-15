@@ -11,6 +11,7 @@
 #include "services/e2ee/e2ee.h"
 #include "services/gnss.h"
 #include "services/obd/obd.h"
+#include "services/reporter.h"
 
 namespace alerts {
 
@@ -46,6 +47,7 @@ static DevicePlatform s_plat;
 static Engine s_eng(s_plat);
 static bool s_ok = false;
 static uint32_t s_dtcSeq = 0, s_harshSeq = 0;
+static uint32_t s_guardLiveUntil = 0;  // millis, 0 = no guard live reporting
 
 void begin() {
   s_plat.open = s_plat.nv.begin("alerts", false);
@@ -112,6 +114,20 @@ void tick() {
     }
   }
   emit(out);
+  // parked guard alert: report live for live_min (positions every rpt_live_s, modem awake).
+  // One live request is capped at report::LIVE_MAX_S, so it is renewed until the end.
+  if (uint32_t liveS = s_eng.takeLiveRequest()) {
+    s_guardLiveUntil = millis() + liveS * 1000UL;
+    if (!s_guardLiveUntil) s_guardLiveUntil = 1;
+  }
+  if (s_guardLiveUntil) {
+    const int32_t left = (int32_t)(s_guardLiveUntil - millis());
+    if (left <= 0) s_guardLiveUntil = 0;
+    else if (report::liveRemainingS() < 60) {
+      uint32_t sec = (uint32_t)left / 1000 + 1;
+      report::live(sec > report::LIVE_MAX_S ? report::LIVE_MAX_S : sec);
+    }
+  }
 }
 
 bool command(const std::string& line, const std::string& args, std::string& out) {
@@ -119,12 +135,17 @@ bool command(const std::string& line, const std::string& args, std::string& out)
     out = "alerts unavailable";
     return false;
   }
-  // "alerts <sub>" - the sub-command is the second word (case-insensitive)
+  // "alerts <sub> [<word>]" - everything after "alerts", lower case, single spaces
+  // ("set", "get", "clear", "guard on|off|status")
   std::string sub;
   size_t p = line.find_first_of(" \t");
-  if (p != std::string::npos) {
+  while (p != std::string::npos) {
     size_t q = line.find_first_not_of(" \t", p);
-    if (q != std::string::npos) sub = line.substr(q, line.find_first_of(" \t", q) - q);
+    if (q == std::string::npos) break;
+    size_t e = line.find_first_of(" \t", q);
+    if (!sub.empty()) sub += ' ';
+    sub += line.substr(q, e == std::string::npos ? std::string::npos : e - q);
+    p = e;
   }
   for (auto& c : sub) c = (char)tolower((unsigned char)c);
   return s_eng.command(sub, args, out);
@@ -134,7 +155,7 @@ void console(int argc, char** argv, Print& out) {
   if (!s_ok) { out.println("alerts unavailable"); return; }
   out.println(s_eng.summary().c_str());
   if (argc > 1)
-    out.println("alerts set|get|clear are E2EE commands only (the config is end-to-end encrypted data)");
+    out.println("alerts set|get|clear|guard are E2EE commands only (the config is end-to-end encrypted data)");
 }
 
 void eraseAll() {

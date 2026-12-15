@@ -11,6 +11,7 @@
 #include <ArduinoJson.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 #include <map>
 #include <string>
@@ -587,7 +588,226 @@ static void testRateAndPairing() {
         "logs carry no fence names or coordinates");
 }
 
+// ------------------------------------------------------------------ parked guard (§3.1)
+static std::string guardCfg(int rev, int autoMin = 0, int moveM = 150, int liveMin = 10) {
+  char b[160];
+  snprintf(b, sizeof b, "{\"v\":1,\"rev\":%d,\"guard\":{\"auto_min\":%d,\"move_m\":%d,\"live_min\":%d}}", rev,
+           autoMin, moveM, liveMin);
+  return b;
+}
+static std::string cmd(Engine& e, const char* sub, bool* okp = nullptr) {
+  std::string out;
+  bool ok = e.command(sub, "", out);
+  if (okp) *okp = ok;
+  return out;
+}
+static bool statusHas(Engine& e, const char* key, const char* val) {
+  JsonDocument d;
+  if (deserializeJson(d, cmd(e, "guard status"))) return false;
+  JsonVariantConst v = d[key];
+  if (!strcmp(val, "true") || !strcmp(val, "false")) return v.is<bool>() && v.as<bool>() == !strcmp(val, "true");
+  return false;
+}
+// vehicle sample: OBD ignition + optional GNSS fix (speed from GNSS)
+static Sample car(uint32_t mono, bool ign, bool withFix = false, double lat = HLAT, double lon = HLON,
+                  float kmh = 0, float hdop = 1.0f) {
+  Sample s = withFix ? fix(mono, lat, lon, hdop, kmh) : base(mono);
+  s.ignKnown = true;
+  s.ign = ign;
+  return s;
+}
+static const double M_PER_DEG_LAT = 111195.0;  // haversine metres per degree of latitude
+
+static void testGuard() {
+  // --- validation
+  {
+    Fake f;
+    Engine e(f);
+    e.begin();
+    CHECK(set(e, guardCfg(1)), "guard rule accepted");
+    CHECK(err(e, "{\"v\":1,\"rev\":2,\"guard\":true}") == "invalid guard", "guard must be an object");
+    CHECK(err(e, guardCfg(2, 1441)) == "invalid guard", "auto_min > 1440");
+    CHECK(err(e, guardCfg(2, 0, 49)) == "invalid guard", "move_m < 50");
+    CHECK(err(e, guardCfg(2, 0, 5001)) == "invalid guard", "move_m > 5000");
+    CHECK(err(e, guardCfg(2, 0, 150, 61)) == "invalid guard", "live_min > 60");
+    CHECK(err(e, "{\"v\":1,\"rev\":2,\"guard\":{\"auto_min\":0,\"move_m\":150}}") == "invalid guard",
+          "guard fields required");
+    CHECK(err(e, "{\"v\":1,\"rev\":2,\"guard\":{\"auto_min\":0,\"move_m\":150,\"live_min\":1,\"x\":1}}") ==
+              "invalid guard",
+          "guard closed schema");
+    CHECK(e.summary().find("guard") != std::string::npos, "summary names the guard rule");
+  }
+  // --- no rule: cannot arm
+  {
+    Fake f;
+    Engine e(f);
+    e.begin();
+    bool ok = true;
+    CHECK(cmd(e, "guard on", &ok) == "no guard rule" && !ok, "guard on without config");
+    set(e, fullCfg(1));
+    CHECK(cmd(e, "guard on", &ok) == "no guard rule" && !ok, "guard on without guard rule");
+    CHECK(cmd(e, "guard sideways", &ok).find("usage") == 0 && !ok, "unknown guard word");
+    CHECK(statusHas(e, "armed", "false"), "status when never armed");
+  }
+  // --- manual arm, anchor, move trigger, live request
+  {
+    Fake f;
+    Engine e(f);
+    e.begin();
+    set(e, guardCfg(1, 0, 150, 10));
+    Out o;
+    uint32_t t = 100;
+    e.step(car(t++, false), o);
+    CHECK(cmd(e, "guard on") == "armed" && e.guardArmed(), "manual arm");
+    CHECK(statusHas(e, "armed", "true") && statusHas(e, "auto", "false") && statusHas(e, "anchor", "false"),
+          "status after arming");
+    CHECK(f.logs.find("armed") == std::string::npos, "arming is never logged");
+    e.step(car(t++, false, true, HLAT, HLON, 0, 9.0f), o);  // bad HDOP: no anchor
+    CHECK(statusHas(e, "anchor", "false"), "bad fix is not the parked position");
+    e.step(car(t++, false, true), o);
+    CHECK(statusHas(e, "anchor", "true"), "first usable fix = parked position");
+    e.step(car(t++, false, true, HLAT + 100 / M_PER_DEG_LAT, HLON), o);  // 100 m: inside
+    e.step(car(t++, false, true, HLAT + 100 / M_PER_DEG_LAT, HLON), o);
+    CHECK(o.empty(), "moving less than move_m is fine (GNSS drift)");
+    e.step(car(t++, false, true, HLAT + 300 / M_PER_DEG_LAT, HLON), o);
+    CHECK(o.empty(), "one fix away is not enough (debounce)");
+    e.step(car(t++, false, true, HLAT + 300 / M_PER_DEG_LAT, HLON), o);
+    CHECK(countKind(o, "guard_move") == 1, "guard_move after 2 fixes away");
+    {
+      JsonDocument d;
+      deserializeJson(d, o.back());
+      double m = d["d"]["m"].as<double>();
+      CHECK(m > 290 && m < 310, "guard_move d.m = distance");
+      CHECK(d["lat"].is<double>(), "guard alert carries the position");
+    }
+    CHECK(e.takeLiveRequest() == 600 && e.takeLiveRequest() == 0, "live request once, live_min minutes");
+    o.clear();
+    for (int i = 0; i < 5; i++) e.step(car(t++, false, true, HLAT + 600 / M_PER_DEG_LAT, HLON), o);
+    CHECK(o.empty(), "guard_move once per armed period");
+    JsonDocument d;
+    deserializeJson(d, cmd(e, "guard status"));
+    CHECK(d["trig"].size() == 1 && d["trig"][0] == "move", "status lists the trigger");
+  }
+  // --- ignition trigger: not when armed with the engine running; once per period
+  {
+    Fake f;
+    Engine e(f);
+    e.begin();
+    set(e, guardCfg(1, 0, 150, 0));
+    Out o;
+    uint32_t t = 100;
+    e.step(car(t++, true), o);
+    cmd(e, "guard on");
+    e.step(car(t++, true), o);
+    CHECK(o.empty(), "armed with the ignition on: no alert");
+    e.step(car(t++, false), o);
+    e.step(car(t++, true), o);
+    CHECK(countKind(o, "guard_ignition") == 1, "guard_ignition on the next start");
+    CHECK(e.takeLiveRequest() == 0, "live_min 0: no live request");
+    e.step(car(t++, false), o);
+    e.step(car(t++, true), o);
+    CHECK(o.size() == 1, "guard_ignition once per armed period");
+    // disarm + re-arm starts a new period
+    CHECK(cmd(e, "guard off") == "disarmed" && !e.guardArmed(), "disarm");
+    t += KEY_GAP_S;  // past the per-kind rate limit (§3)
+    e.step(car(t++, false), o);
+    cmd(e, "guard on");
+    e.step(car(t++, true), o);
+    CHECK(countKind(o, "guard_ignition") == 2, "new armed period triggers again");
+  }
+  // --- persistence: a reboot (unplug) does not disarm; ignition on after reboot counts
+  {
+    Fake f;
+    {
+      Engine e(f);
+      e.begin();
+      set(e, guardCfg(1));
+      Out o;
+      e.step(car(100, false, true), o);
+      cmd(e, "guard on");
+      e.step(car(101, false, true), o);  // anchor
+    }
+    Engine e2(f);
+    e2.begin();
+    CHECK(e2.guardArmed() && statusHas(e2, "anchor", "true"), "armed state + position survive a reboot");
+    Out o;
+    e2.step(car(5, true), o);
+    CHECK(countKind(o, "guard_ignition") == 1, "ignition on right after reboot counts");
+    // trigger bits persist too
+    Engine e3(f);
+    e3.begin();
+    Out o3;
+    e3.step(car(5, true), o3);
+    CHECK(o3.empty(), "a trigger raised before the reboot is not repeated");
+  }
+  // --- auto-arm: standing auto_min minutes; guard off blocks until driven
+  {
+    Fake f;
+    Engine e(f);
+    e.begin();
+    set(e, guardCfg(1, 1));
+    Out o;
+    uint32_t t = 1000;
+    for (int i = 0; i < 60; i++) e.step(car(t++, false, true), o);  // 59 s standing
+    CHECK(!e.guardArmed(), "not armed before auto_min");
+    e.step(car(t++, false, true), o);
+    CHECK(e.guardArmed() && statusHas(e, "auto", "true"), "auto-armed after auto_min standing");
+    CHECK(cmd(e, "guard off") == "disarmed", "owner disarms while parked");
+    for (int i = 0; i < 200; i++) e.step(car(t++, false, true), o);
+    CHECK(!e.guardArmed(), "stays disarmed while still parked");
+    e.step(car(t++, true, true, HLAT, HLON, 0), o);  // driven: ignition on
+    for (int i = 0; i < 61; i++) e.step(car(t++, false, true), o);
+    CHECK(e.guardArmed(), "auto-arms again after the next drive");
+    CHECK(o.empty(), "no alert while the owner drives disarmed");
+    // standing is interrupted by movement
+    cmd(e, "guard off");
+    e.step(car(t++, true), o);
+    for (int i = 0; i < 30; i++) e.step(car(t++, false, true), o);
+    e.step(car(t++, false, true, HLAT, HLON, 20), o);  // rolling, ignition off
+    for (int i = 0; i < 40; i++) e.step(car(t++, false, true), o);
+    CHECK(!e.guardArmed(), "a break restarts the standing time");
+    // no speed source at all: never auto-arms
+    Fake f2;
+    Engine e2(f2);
+    e2.begin();
+    set(e2, guardCfg(1, 1));
+    Out o2;
+    for (uint32_t i = 0; i < 200; i++) e2.step(base(i), o2);
+    CHECK(!e2.guardArmed(), "without OBD or GNSS speed no auto-arming");
+  }
+  // --- rules without guard, clear, factory erase, unpaired
+  {
+    Fake f;
+    Engine e(f);
+    e.begin();
+    set(e, guardCfg(1));
+    cmd(e, "guard on");
+    set(e, guardCfg(2, 5));
+    CHECK(e.guardArmed(), "new config with a guard rule keeps the armed state");
+    set(e, fullCfg(3));
+    CHECK(!e.guardArmed() && !f.store.count("gd"), "config without guard disarms");
+    set(e, guardCfg(4));
+    cmd(e, "guard on");
+    cmd(e, "clear");
+    CHECK(!e.guardArmed(), "alerts clear disarms");
+    set(e, guardCfg(5));
+    cmd(e, "guard on");
+    e.eraseAll();
+    CHECK(!e.guardArmed() && !f.store.count("gd"), "factory erase disarms");
+    set(e, guardCfg(1));
+    cmd(e, "guard on");
+    Out o;
+    Sample s = car(10, false);
+    e.step(s, o);
+    s = car(11, true);
+    s.paired = false;
+    e.step(s, o);
+    CHECK(o.empty(), "unpaired: nothing evaluated");
+  }
+}
+
 int main() {
+  testGuard();
   testValidation();
   testRev();
   testGeometry();

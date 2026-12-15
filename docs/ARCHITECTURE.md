@@ -183,6 +183,10 @@ app task 1 Hz: gnss snapshot + obd (ign, speed, ecu_volt, DTC seq, harsh seq) �
 - Bounded memory: one Config (~3.6 KB, coordinates as int32 micro-degrees) + ~0.2 KB state;
   `alerts set` briefly allocates a second Config and the JSON parse (input ≤ 4096 B).
 - Inbound size: the MQTT RX buffer is 8 KB (a 4 KB config is a ~6 KB CmdEnvelope).
+- Parked guard (1.1.18, ALERTS.md §3.1): part of the engine; armed state + parked position
+  in NVS key `gd` (survives reboot / unplug). A guard alert asks the glue for `live_min`
+  minutes of live reporting; `alerts::tick` renews `report::live` (capped at 300 s per
+  request) until then. The armed state is never logged or published in plaintext.
 
 ## Full diagnosis (data path)
 ```
