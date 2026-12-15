@@ -2,6 +2,8 @@
 #include "drivers/wifi_radio.h"
 
 #include <WiFi.h>
+#include <esp_bt.h>
+#include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
@@ -23,8 +25,42 @@ void begin() {
   WiFi.persistent(false);  // never write Wi-Fi settings to flash
 }
 
+// Turning the radio off while Bluetooth LE is running (app local link, ble_en=1):
+// esp_wifi_deinit() then times out ("E wifi:timeout when WiFi un-init, type=4") - the
+// Wi-Fi/BT coexistence layer shares the one radio and does not let go - and the driver is
+// left half torn down: later scans failed to start (1.1.15: 8 errors in 7 scans and 1-3 of
+// 10 scans refused; with ble_en=0: 10/10 scans, 0 errors - measured 2026-12-15).
+// So with BT up the driver is only STOPPED (RF off, nothing transmitted) and kept
+// initialised; the next scan starts it again. Without BT it is fully de-initialised as
+// before (frees its RAM). Arduino keeps its own "started" flag, hence the direct
+// esp_wifi_start() on the way back.
+static constexpr uint32_t START_WAIT_MS = 500;
+static bool s_stopped = false;  // driver initialised but stopped by us (BT coexistence)
+
+static bool btUp() { return esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED; }
+
 static bool apply() {
   wifi_mode_t m = s_ap ? (s_sta ? WIFI_AP_STA : WIFI_AP) : (s_sta ? WIFI_STA : WIFI_OFF);
+  if (m == WIFI_OFF) {
+    if (WiFi.getMode() == WIFI_OFF) return true;
+    if (btUp()) {
+      esp_wifi_scan_stop();  // no-op without a running scan
+      s_stopped = esp_wifi_stop() == ESP_OK;
+      return s_stopped;
+    }
+    s_stopped = false;
+    return WiFi.mode(WIFI_OFF);
+  }
+  if (s_stopped) {  // stopped by us: set the mode, then start the driver again
+    WiFi.setAutoReconnect(false);  // the tracker never joins a network
+    bool ok = WiFi.mode(m) && esp_wifi_start() == ESP_OK;
+    s_stopped = !ok;
+    // a scan issued before the driver has processed its own start fails (SCAN_DONE with
+    // an error) - wait, bounded, for the STA/AP start events
+    int want = ((m & WIFI_MODE_STA) ? STA_STARTED_BIT : 0) | ((m & WIFI_MODE_AP) ? AP_STARTED_BIT : 0);
+    if (ok) WiFi.waitStatusBits(want, START_WAIT_MS);
+    return ok;
+  }
   if (m != WIFI_OFF) WiFi.setAutoReconnect(false);  // the tracker never joins a network
   return WiFi.mode(m);
 }

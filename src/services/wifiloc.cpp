@@ -41,7 +41,7 @@ void begin() {
 
 static void radioOff() {
   WiFi.scanDelete();
-  radio::staOff();  // radio fully off (RAM freed, RF stopped) unless the app's access point is up
+  radio::staOff();  // RF stopped (driver RAM freed only without BLE - wifi_radio.cpp) unless the app's AP is up
   s_radioOn = false;
   s_startedMs = 0;
 }

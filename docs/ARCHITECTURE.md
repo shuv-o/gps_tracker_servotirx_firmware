@@ -33,6 +33,8 @@ src/
     status_led.*        RGB LED driver (brightness led_bright, lamp test)
     led_logic.*         LED language: colour = category, rhythm = detail (docs/STATUS_LED.md)
     wifi_radio.*        Wi-Fi arbiter: STA scans (wifiloc) and the SoftAP (local link) share the radio
+                        off = driver stopped; de-initialised only while BLE is off (with BLE
+                        the deinit times out under Wi-Fi/BT coexistence and broke later scans)
   services/             behaviour
     cellular.*          network state machine, recovery, 4G→2G failover, delivery
     mqtt_client.*       A7672 native MQTT
