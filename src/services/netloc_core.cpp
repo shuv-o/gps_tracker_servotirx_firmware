@@ -26,7 +26,7 @@ bool cellFrom(const char* rat, const char* mccmnc, const char* tac, uint32_t cid
   if (sscanf(mccmnc, "%3u-%3u", &mcc, &mnc) != 2 || !mcc || mcc > 999 || mnc > 999) return false;
   uint32_t lac;
   if (!parseUint(tac, lac)) return false;
-  strncpy(out.radio, radio, sizeof out.radio - 1);
+  strlcpy(out.radio, radio, sizeof out.radio);
   out.mcc = (uint16_t)mcc;
   out.mnc = (uint16_t)mnc;
   out.lac = lac;

@@ -14,6 +14,7 @@
 // =============================================================================
 #include <Arduino.h>
 #include <esp_heap_caps.h>
+#include <driver/gpio.h>
 #include "core/deadline.h"
 #include "core/clock.h"
 #include "core/runtime.h"
@@ -89,6 +90,15 @@ void setup() {
   Serial.setTxBufferSize(4096);
   Serial.begin(115200);
   sup::startWatchdog();  // first: start-up itself is watched (30 s)
+  // GPIO interrupt service, ONCE, here - before any task starts. Arduino's attachInterrupt()
+  // installs it on first use with an unlocked "initialised" flag; the cell task (core 0,
+  // modem RI) and the OBD task (core 1, CAN nINT) attach at the same moment at boot, and
+  // when both raced into the install, one called gpio_isr_handler_add() before the service
+  // existed -> crash in esp_intr_get_cpu() (seen on hardware with the -O2 ESP-IDF build).
+  // Installing it here also fixes the core GPIO interrupts run on (this one, core 1)
+  // instead of whichever task came first. Same flags as Arduino, so its own call then
+  // returns ESP_ERR_INVALID_STATE, which it treats as "already installed".
+  esp_err_t isrErr = gpio_install_isr_service((int)ARDUINO_ISR_FLAG);
   uint32_t t0 = millis();
   while (!Serial && millis() - t0 < 1500) delay(10);  // don't block if no USB host
 
@@ -98,6 +108,8 @@ void setup() {
   immob::begin();  // relay GPIO to the released level first thing, then the saved state
   logx::setLevel(cfg().log_level);
   LOGI("MAIN", "%s %s %s build (%s %s) hw %s", FW_NAME, FW_VERSION, FW_BUILD, __DATE__, __TIME__, HW_REVISION);
+  if (isrErr != ESP_OK && isrErr != ESP_ERR_INVALID_STATE)
+    LOGE("MAIN", "GPIO interrupt service failed (%d): CAN and modem ring interrupts unavailable", (int)isrErr);
 
   sup::begin();
   sup::setMomentsSource(fillMoments);

@@ -486,7 +486,7 @@ static const Command COMMANDS[] = {
   {"factory",  "info | finish confirm (USB, factory station)",    cFactory},
   {"selftest", "report: test watchdog + error events to the portal", cSelftest},
   {"ver",      "firmware version",                                cVer},
-  {"e2ee",     "info | pairing-code | factory-reset confirm (USB)", e2ee::console},
+  {"e2ee",     "info | pairing-code | bench | factory-reset confirm (USB)", e2ee::console},
 };
 // clang-format on
 

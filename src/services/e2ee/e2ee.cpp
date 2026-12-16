@@ -3,6 +3,8 @@
 
 #include <Preferences.h>
 #include <bootloader_random.h>
+#include <esp_timer.h>
+#include "fw_version.h"
 
 #include "core/clock.h"
 #include "core/counters.h"
@@ -160,6 +162,77 @@ bool osRotate(const char* json, String& out) {
   return ok;
 }
 
+// ---- console `e2ee bench`: how long the tracker's crypto takes on this build / CPU clock.
+// Throwaway key and data only - the device's own keys are never touched. Runs in its own
+// short-lived task (12 KB stack: ECDSA needs more than the console task has spare), at
+// priority 1 so it never delays real work; results are wall-clock (preemption included).
+struct BenchResult {
+  uint32_t shaUs, gcmUs, signUs, verifyUs, ecdhUs, keygenUs;
+  bool ok;
+};
+static BenchResult s_bench;
+static SemaphoreHandle_t s_benchDone = nullptr;
+
+static void benchTask(void*) {
+  BenchResult r{};
+  r.ok = true;
+  static uint8_t buf[1024];
+  crypto::randomBytes(buf, sizeof buf);
+  uint8_t h[32], key[crypto::KEY_LEN], nonce[crypto::NONCE_LEN], sig[crypto::SIG_LEN], z[32];
+  crypto::randomBytes(key, sizeof key);
+  crypto::randomBytes(nonce, sizeof nonce);
+  int64_t t = esp_timer_get_time();
+  for (int i = 0; i < 50; i++) crypto::sha256(buf, sizeof buf, h);
+  r.shaUs = (uint32_t)((esp_timer_get_time() - t) / 50);
+  crypto::Bytes ct;
+  t = esp_timer_get_time();
+  for (int i = 0; i < 50; i++) r.ok &= crypto::aeadEncrypt(key, nonce, buf, sizeof buf, nullptr, 0, ct);
+  r.gcmUs = (uint32_t)((esp_timer_get_time() - t) / 50);
+  crypto::KeyPair a, b;
+  t = esp_timer_get_time();
+  r.ok &= crypto::generateKeyPair(a);
+  r.keygenUs = (uint32_t)(esp_timer_get_time() - t);
+  r.ok &= crypto::generateKeyPair(b);
+  t = esp_timer_get_time();
+  for (int i = 0; i < 4; i++) r.ok &= crypto::sign(a.d, buf, 256, sig);
+  r.signUs = (uint32_t)((esp_timer_get_time() - t) / 4);
+  t = esp_timer_get_time();
+  for (int i = 0; i < 4; i++) r.ok &= crypto::verify(a.pub, buf, 256, sig);
+  r.verifyUs = (uint32_t)((esp_timer_get_time() - t) / 4);
+  t = esp_timer_get_time();
+  for (int i = 0; i < 4; i++) r.ok &= crypto::ecdh(a.d, b.pub, z);
+  r.ecdhUs = (uint32_t)((esp_timer_get_time() - t) / 4);
+  a.wipe();
+  b.wipe();
+  crypto::wipe(key, sizeof key);
+  crypto::wipe(z, sizeof z);
+  crypto::wipe(ct);
+  s_bench = r;
+  xSemaphoreGive(s_benchDone);
+  vTaskDelete(nullptr);
+}
+
+static void bench(Print& out) {
+  if (!s_benchDone) s_benchDone = xSemaphoreCreateBinary();
+  if (xTaskCreatePinnedToCore(benchTask, "bench", 12288, nullptr, 1, nullptr, 1) != pdPASS) {
+    out.println("bench: no memory for the task");
+    return;
+  }
+  if (xSemaphoreTake(s_benchDone, pdMS_TO_TICKS(20000)) != pdTRUE) {
+    out.println("bench: timed out");
+    return;
+  }
+  const BenchResult& r = s_bench;
+  out.printf("crypto bench (%s build, cpu %u MHz)%s\n", FW_BUILD, (unsigned)getCpuFrequencyMhz(),
+             r.ok ? "" : "  - SOME OPERATIONS FAILED");
+  out.printf("  SHA-256 1 KB     %6lu us\n", (unsigned long)r.shaUs);
+  out.printf("  AES-GCM 1 KB     %6lu us\n", (unsigned long)r.gcmUs);
+  out.printf("  P-256 keygen     %6lu us\n", (unsigned long)r.keygenUs);
+  out.printf("  ECDSA sign       %6lu us\n", (unsigned long)r.signUs);
+  out.printf("  ECDSA verify     %6lu us\n", (unsigned long)r.verifyUs);
+  out.printf("  ECDH             %6lu us\n", (unsigned long)r.ecdhUs);
+}
+
 void console(int argc, char** argv, Print& out) {
   const char* sub = argc > 1 ? argv[1] : "info";
   if (!s_ok) { out.println("E2EE unavailable (see log)"); return; }
@@ -177,8 +250,10 @@ void console(int argc, char** argv, Print& out) {
     out.println(ok ? "E2EE keys, pins and DEKs erased; new identity generated - print a new label "
                      "('e2ee pairing-code')"
                    : "factory reset FAILED (see log)");
+  } else if (!strcasecmp(sub, "bench")) {
+    bench(out);
   } else {
-    out.println("e2ee info | pairing-code | factory-reset confirm   (USB console only)");
+    out.println("e2ee info | pairing-code | bench | factory-reset confirm   (USB console only)");
   }
 }
 

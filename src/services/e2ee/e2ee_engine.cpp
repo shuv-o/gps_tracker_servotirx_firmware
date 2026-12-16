@@ -220,7 +220,7 @@ bool Engine::rotate() {
   d.used = 1;
   randomBytes(d.dek, 32);
   randomBytes(d.kid, 8);
-  strncpy(d.grp, _pin.grp, sizeof d.grp - 1);
+  strlcpy(d.grp, _pin.grp, sizeof d.grp);
   d.epoch = _pin.epoch;
   d.gen = _gen++;
   if (!announce(d)) { wipe(&d, sizeof d); return false; }
