@@ -263,6 +263,13 @@ parked control units must not be woken:
   ignition, GNSS sees movement or an OTA starts (`services/power.*`, `status` shows it).
 - **Wi-Fi**: no-fix rescans in a parked car back off from `wifi_scan_s` doubling to 30 min.
 - **Reports**: `rpt_park_s` (5 min) while parked; network geolocation asks once per place.
+- **Battery mode** (1.1.19, web portal `docs/ALERTS.md` §3.2): the board has a backup
+  battery (BQ25616 charger; ESP 3.3 V regulator and modem run from it). Without vehicle
+  supply (`obd::vehicleSupply()` = absent: the CAN chip's VSUP comes from the vehicle)
+  `power::parked()` is true whatever the vehicle does - 80 MHz, modem sleep, slow GNSS
+  polling - and locations go out every `rpt_batt_s` (60 s). Live mode still wins (guard
+  alert, open live map). Health `pwr` = `battery`. The alert engine raises `power_cut` /
+  `power_restored` for the `power` rule or an armed guard.
 - **Modem sleep** (`modem_sleep` = 1, verified on the A7672SA over LTE 2026-12-04):
   `AT+CSCLK=1`; while parked, MQTT connected, nothing queued and no OTA, the cellular
   task releases DTR after 2 s without AT traffic and the modem sleeps. It wakes by

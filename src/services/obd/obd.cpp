@@ -703,10 +703,15 @@ static void pollTiers() {
 // still powered) and a chip that stays silent while GNSS shows the vehicle driving are
 // watchdog warnings (MQTT_PROTOCOL.md).
 enum class VPow : uint8_t { Unknown, Present, Absent };
-static VPow s_vpow = VPow::Unknown;
+static volatile VPow s_vpow = VPow::Unknown;  // read by power + alerts (other tasks)
 static uint32_t s_absentMovingMs = 0;  // since when absent while GNSS reports driving (0 = no)
 static bool s_silentReported = false;
 static bool s_uvsupRecheck = false;  // a lone UVSUP waits 3 s for a re-check (unplug or dip?)
+
+Supply vehicleSupply() {
+  VPow v = s_vpow;
+  return v == VPow::Present ? Supply::Present : v == VPow::Absent ? Supply::Absent : Supply::Unknown;
+}
 
 static const char* vpowName() {
   return s_vpow == VPow::Present ? "present" : s_vpow == VPow::Absent ? "absent" : "unknown";

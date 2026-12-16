@@ -21,13 +21,15 @@ constexpr const char* K_REV = "rev";  // uint64 highest accepted rev (kept acros
 constexpr const char* K_ST = "st";    // StateRec
 constexpr const char* K_GD = "gd";    // GuardRec (parked guard)
 constexpr uint8_t GUARD_VER = 1;
+constexpr const char* K_PW = "pw";    // PowerRec (power_cut raised, restore pending)
+constexpr uint8_t POWER_VER = 1;
 
 typedef std::lock_guard<std::mutex> Guard;
 
 const char* const KIND_NAMES[] = {"geofence_enter", "geofence_exit", "overspeed",  "idle",
                                   "ignition_on",    "ignition_off",  "low_voltage", "dtc_new",
                                   "harsh_accel",    "harsh_brake",   "tow",         "guard_ignition",
-                                  "guard_move"};
+                                  "guard_move",     "power_cut",     "power_restored"};
 static_assert(sizeof(KIND_NAMES) / sizeof(KIND_NAMES[0]) == (size_t)Kind::Count, "kind names");
 
 // ---------------------------------------------------------------- validation helpers
@@ -206,7 +208,7 @@ const char* parseConfig(const char* json, size_t len, Config& c) {
     return "invalid args";
   JsonObjectConst o = d.as<JsonObjectConst>();
   static const char* const TOP[] = {"v",           "rev", "geofences", "overspeed", "idle", "ignition",
-                                    "low_voltage", "dtc", "harsh",     "tow",       "guard"};
+                                    "low_voltage", "dtc", "harsh",     "tow",       "guard", "power"};
   if (!hasOnly(o, TOP, sizeof TOP / sizeof TOP[0])) return "invalid field";  // v1 is closed
   if (!o["v"].is<int>() || o["v"].as<int>() != 1 || o["v"].is<bool>()) return "invalid v";
   if (!o["rev"].is<uint64_t>() || o["rev"].is<bool>() || o["rev"].as<uint64_t>() > (1ULL << 53)) return "invalid rev";
@@ -270,9 +272,10 @@ const char* parseConfig(const char* json, size_t len, Config& c) {
     c.gLiveMin = (uint8_t)l;
   }
   struct { const char* key; bool* dst; } FLAGS[] = {
-      {"ignition", &c.ignition}, {"dtc", &c.dtc}, {"harsh", &c.harsh}, {"tow", &c.tow}};
-  static const char* const FLAG_ERR[] = {"invalid ignition", "invalid dtc", "invalid harsh", "invalid tow"};
-  for (size_t i = 0; i < 4; i++) {
+      {"ignition", &c.ignition}, {"dtc", &c.dtc}, {"harsh", &c.harsh}, {"tow", &c.tow}, {"power", &c.power}};
+  static const char* const FLAG_ERR[] = {"invalid ignition", "invalid dtc", "invalid harsh", "invalid tow",
+                                         "invalid power"};
+  for (size_t i = 0; i < 5; i++) {
     JsonVariantConst v = o[FLAGS[i].key];
     if (v.isUnbound()) continue;
     if (!v.is<bool>()) return FLAG_ERR[i];
@@ -293,6 +296,7 @@ void Engine::logf(int lvl, const char* fmt, ...) {
 
 void Engine::resetEpisodes() {
   _osOn = _osFired = _idleOn = _idleFired = _lvOn = _lvFired = _towOn = _towFired = false;
+  _pwOffRun = _pwOnRun = false;
   memset(_candN, 0, sizeof _candN);
 }
 
@@ -348,6 +352,12 @@ void Engine::begin() {
     if (r.ver == GUARD_VER) _gd = r;
   }
   if (_gd.armed && !(_has && _cfg.guard)) disarm(false);  // rule gone: nothing to guard
+  memset(&_pw, 0, sizeof _pw);
+  if (_p.read(K_PW, s, sizeof(PowerRec)) && s.size() == sizeof(PowerRec)) {
+    PowerRec r;
+    memcpy(&r, s.data(), sizeof r);
+    if (r.ver == POWER_VER) _pw = r;
+  }
   logf(3, "alerts: %s, rev %llu", _has ? "configured" : "none", (unsigned long long)_maxRev);
 }
 
@@ -370,6 +380,8 @@ bool Engine::command(const std::string& sub, const std::string& args, std::strin
     _p.erase(K_ST);
     resetState();
     if (_gd.armed) disarm(false);
+    memset(&_pw, 0, sizeof _pw);  // no rules: no power_restored either
+    _p.erase(K_PW);
     out = "cleared";
     logf(3, "alert config cleared (rev %llu kept)", (unsigned long long)_maxRev);
     return true;
@@ -424,7 +436,9 @@ void Engine::eraseAll() {
   _p.erase(K_REV);
   _p.erase(K_ST);
   _p.erase(K_GD);
+  _p.erase(K_PW);
   memset(&_gd, 0, sizeof _gd);
+  memset(&_pw, 0, sizeof _pw);
   _autoBlocked = _standOn = false;
   _liveReq = 0;
   _has = false;
@@ -497,11 +511,17 @@ std::string Engine::guardCommand(const std::string& sub, bool& ok) {
     return "disarmed";
   }
   if (w == "status" || w.empty()) {
-    char b[160];
-    snprintf(b, sizeof b, "{\"armed\":%s,\"auto\":%s,\"since\":%llu,\"anchor\":%s,\"trig\":[%s%s%s]}",
+    char trig[40] = "";
+    static const char* const TRIG[] = {"ignition", "move", "power"};
+    for (int i = 0; i < 3; i++) {
+      if (!(_gd.trig & (1 << i))) continue;
+      size_t n = strlen(trig);
+      snprintf(trig + n, sizeof trig - n, "%s\"%s\"", n ? "," : "", TRIG[i]);
+    }
+    char b[180];
+    snprintf(b, sizeof b, "{\"armed\":%s,\"auto\":%s,\"since\":%llu,\"anchor\":%s,\"trig\":[%s]}",
              _gd.armed ? "true" : "false", _gd.autoArmed ? "true" : "false", (unsigned long long)_gd.since,
-             _gd.anchor ? "true" : "false", (_gd.trig & 1) ? "\"ignition\"" : "",
-             (_gd.trig & 1) && (_gd.trig & 2) ? "," : "", (_gd.trig & 2) ? "\"move\"" : "");
+             _gd.anchor ? "true" : "false", trig);
     return b;
   }
   ok = false;
@@ -557,6 +577,50 @@ void Engine::guardStep(const Sample& s, bool newFix, bool spdValid, float spd, O
   }
 }
 
+// ------------------------------------------------------------------ power (§3.2)
+// Supply absent for POWER_HOLD_S -> power_cut (power rule, or guard armed: a guard trigger
+// with live reporting); back for POWER_HOLD_S after a cut -> power_restored. Before the
+// OBD task has probed the CAN chip the supply is unknown and nothing happens.
+void Engine::powerStep(const Sample& s, Out& out) {
+  if (!s.vpowKnown) {
+    _pwOffRun = _pwOnRun = false;
+    return;
+  }
+  const Config& c = _cfg;
+  if (!s.vpow) {
+    _pwOnRun = false;
+    if (!_pwOffRun) { _pwOffRun = true; _pwOffSince = s.mono; }
+    if (s.mono - _pwOffSince < POWER_HOLD_S) return;
+    const bool guardTrig = c.guard && _gd.armed && !(_gd.trig & 4);
+    if (_pw.cut && !guardTrig) return;  // already reported for this outage
+    if (!c.power && !guardTrig) return;
+    if (!_pw.cut) {
+      _pw.ver = POWER_VER;
+      _pw.cut = 1;
+      _pw.since = s.utc;
+      if (!_p.write(K_PW, &_pw, sizeof _pw)) logf(2, "power state not saved");
+      raise(Kind::PowerCut, -1, s, nullptr, out);
+    }
+    if (guardTrig) {
+      _gd.trig |= 4;
+      saveGuard();
+      if (c.gLiveMin) _liveReq = (uint32_t)c.gLiveMin * 60u;
+    }
+    return;
+  }
+  _pwOffRun = false;
+  if (!_pw.cut) { _pwOnRun = false; return; }
+  if (!_pwOnRun) { _pwOnRun = true; _pwOnSince = s.mono; }
+  if (s.mono - _pwOnSince < POWER_HOLD_S) return;
+  const uint64_t secs = s.utc && _pw.since && s.utc > _pw.since ? s.utc - _pw.since : 0;
+  memset(&_pw, 0, sizeof _pw);
+  _p.erase(K_PW);
+  _pwOnRun = false;
+  char d[32];
+  snprintf(d, sizeof d, "{\"s\":%llu}", (unsigned long long)secs);
+  raise(Kind::PowerRestored, -1, s, d, out);
+}
+
 std::string Engine::summary() {
   Guard g(_mtx);
   char b[200];
@@ -564,10 +628,11 @@ std::string Engine::summary() {
     snprintf(b, sizeof b, "alerts: none (last rev %llu)", (unsigned long long)_maxRev);
     return b;
   }
-  snprintf(b, sizeof b, "alerts: rev %llu, %u geofences, rules:%s%s%s%s%s%s%s%s", (unsigned long long)_cfg.rev,
+  snprintf(b, sizeof b, "alerts: rev %llu, %u geofences, rules:%s%s%s%s%s%s%s%s%s", (unsigned long long)_cfg.rev,
            (unsigned)_cfg.nFences, _cfg.overspeed ? " overspeed" : "", _cfg.idle ? " idle" : "",
            _cfg.ignition ? " ignition" : "", _cfg.lowVoltage ? " low_voltage" : "", _cfg.dtc ? " dtc" : "",
-           _cfg.harsh ? " harsh" : "", _cfg.tow ? " tow" : "", _cfg.guard ? " guard" : "");
+           _cfg.harsh ? " harsh" : "", _cfg.tow ? " tow" : "", _cfg.guard ? " guard" : "",
+           _cfg.power ? " power" : "");
   return b;
 }
 
@@ -709,6 +774,9 @@ void Engine::step(const Sample& s, Out& out) {
 
   // --- parked guard (§3.1) - before the ignition baseline below is updated
   if (c.guard) guardStep(s, newFix, spdValid, spd, out);
+
+  // --- power: unplugged / supply back (§3.2), after the guard so an arming this second counts
+  powerStep(s, out);
 
   // --- tow: GNSS speed > 10 km/h for >= 60 s while the ignition is (known to be) off
   if (c.tow && s.ignKnown && !s.ign && s.gnss && s.gnssKmh > TOW_KMH) {

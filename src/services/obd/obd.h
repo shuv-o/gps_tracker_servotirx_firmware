@@ -23,6 +23,10 @@ void start();                         // starts the task (skipped in safe mode)
 State state();
 const char* stateName();
 bool ignitionOn();
+// Vehicle supply, sensed through the CAN chip (its VSUP comes from the vehicle; without it
+// the chip does not answer). Unknown until the chip was probed once after boot.
+enum class Supply : uint8_t { Unknown, Present, Absent };
+Supply vehicleSupply();
 bool engineRunning();
 float speedKmh(bool* valid = nullptr);
 float rpm(bool* valid = nullptr);     // PID 0x0C if fresh (immobilizer: engine off / idling)

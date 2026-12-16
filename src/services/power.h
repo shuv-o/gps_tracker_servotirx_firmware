@@ -14,6 +14,11 @@
 // sleeps between network events; GNSS polling slows to gnss_park_s.
 // Other parked savings live with their owners: OBD probe backoff (obd.cpp, obd_off_*),
 // Wi-Fi rescan backoff (wifiloc.cpp), parked report interval (rpt_park_s).
+//
+// Battery mode (1.1.19, web portal docs/ALERTS.md §3.2): the board has a backup battery.
+// When the vehicle supply is gone (tracker unplugged, 12 V cut; sensed by the CAN chip,
+// obd::vehicleSupply) every parked saving applies at once - whatever the vehicle does -
+// and locations go out every rpt_batt_s. Live mode (live map, guard alert) still wins.
 #include <Arduino.h>
 
 namespace power {
@@ -22,6 +27,11 @@ bool eco();
 // Vehicle parked (ignition off >= 2 min, no GNSS movement) - read by cellular (modem
 // sleep, slower signal checks) and gnss (slower polling). Thread safe.
 bool parked();
+// Running on the backup battery: vehicle supply absent (parked() is then true too, unless
+// live). Thread safe.
+bool onBattery();
+// "battery" | "parked" | "active" (health pwr)
+const char* modeName();
 // Live mode (report::live, someone watches the live map): until `untilMs` (millis) the
 // vehicle never counts as parked - GNSS polls fast, the modem stays awake.
 void setLiveUntil(uint32_t untilMs);

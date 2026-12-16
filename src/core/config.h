@@ -34,6 +34,7 @@ struct Config {
   // ---- Reporting ----
   int32_t rpt_move_s;        // location interval while moving
   int32_t rpt_park_s;        // location interval while parked
+  int32_t rpt_batt_s;        // location interval on the backup battery (vehicle supply gone)
   int32_t rpt_obd_s;         // vehicle data interval (ignition on)
   int32_t rpt_health_s;      // device telemetry interval
   int32_t rpt_dist_m;        // extra location report after N metres

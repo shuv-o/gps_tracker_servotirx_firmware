@@ -255,7 +255,8 @@ The window enables NMEA on the AT port (`AT+CGNSSPORTSWITCH=0,1`, `AT+CGNSSTST=1
 GGA/RMC are never parsed, logged or sent.
 Ops only - the console shows these (web portal Console → device). **Never** in `health`:
 coordinates, altitude, speed, course, odometer, TAC, cell id, Wi-Fi BSSIDs (all E2EE, in
-`e2e/loc`). `pwr` = `parked` / `active` (power.cpp), `eco` = 80 MHz core, `cpu` = MHz,
+`e2e/loc`). `pwr` = `parked` / `active` / `battery` (power.cpp; `battery` since 1.1.19 =
+vehicle supply gone, running on the backup battery), `eco` = 80 MHz core, `cpu` = MHz,
 `q_bytes` = flash bytes used, `q_flash` = records waiting in flash (both queues),
 `q_prio` = of which in the priority queue, `q_cap` = queue capacity in bytes (since 1.1.13;
 depends on the partition layout), `nvs_used` / `nvs_total` = settings-storage (NVS) entries
@@ -342,6 +343,8 @@ sealed data (delivered later with the original `ts`).
 | `tow` | – | ignition off and GNSS speed > 10 km/h for ≥ 60 s |
 | `guard_ignition` | – | parked guard armed (1.1.18): ignition seen on (not if it was on at arming); once per armed period |
 | `guard_move` | `m` | parked guard armed: 2 consecutive usable fixes > `move_m` from the parked position; once per armed period |
+| `power_cut` | – | 1.1.19: vehicle supply (CAN chip VSUP) absent for 10 s, running on the backup battery; `power` rule or guard armed (then also live reporting); once per outage (state in NVS `pw`) |
+| `power_restored` | `s` | supply back for 10 s after a `power_cut`; `s` = seconds without supply |
 
 `lat`/`lon` = last known position, `spd` = current speed; omitted when unknown; `ts` = `0`
 if the clock was unknown. Rate limit: one alert per (`kind`, `gf`) per 5 min and 30 per
@@ -583,7 +586,7 @@ Web portal `docs/ALERTS.md` §2. Member class; the config travels in the command
 
 | cmd | `ok` / `out` |
 |---|---|
-| `alerts set` | `true` / `"rev N"`; `false` / `"invalid <field>"` (`v rev geofences overspeed idle low_voltage ignition dtc harsh tow guard`, `"invalid field"` for an unknown key, `"invalid args"` for a missing / non-object `args`, `"invalid size"` > 4096 B), `"stale rev"` (rev ≤ highest rev ever stored), `"storage error"` |
+| `alerts set` | `true` / `"rev N"`; `false` / `"invalid <field>"` (`v rev geofences overspeed idle low_voltage ignition dtc harsh tow guard power`, `"invalid field"` for an unknown key, `"invalid args"` for a missing / non-object `args`, `"invalid size"` > 4096 B), `"stale rev"` (rev ≤ highest rev ever stored), `"storage error"` |
 | `alerts get` | `true` / the stored AlertConfig JSON text (`"{}"` when none) |
 | `alerts clear` | `true` / `"cleared"` (the rev is kept, so an old config cannot be replayed); disarms the guard |
 | `alerts guard on` | `true` / `"armed"`; `false` / `"no guard rule"` |

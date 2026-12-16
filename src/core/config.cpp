@@ -39,6 +39,7 @@ static const CfgItem ITEMS[] = {
   // ---- Reporting ----
   I (rpt_move_s,     10, 1, 3600,   "location interval moving"),
   I (rpt_park_s,     300, 10, 86400, "location interval parked"),
+  I (rpt_batt_s,     60, 10, 3600,   "location interval on backup battery (unplugged / supply cut)"),
   I (rpt_obd_s,      30, 5, 3600,   "vehicle data interval"),
   I (rpt_health_s,   300, 30, 86400, "device telemetry interval"),
   I (rpt_dist_m,     250, 0, 100000, "report every N metres (0 off)"),

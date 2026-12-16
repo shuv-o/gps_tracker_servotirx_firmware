@@ -37,7 +37,13 @@
 //                   armed period: guard_ignition (ignition seen on, not if it was on when
 //                   armed) and guard_move (2 consecutive usable fixes > move_m away). After a
 //                   trigger takeLiveRequest() asks the glue for live_min minutes of live
-//                   reporting. The armed state is E2EE-class: never logged.
+//                   reporting. The armed state is E2EE-class: never logged. Losing the
+//                   vehicle supply while armed is a third trigger (power_cut, trig bit 4).
+//   Power (§3.2)    power_cut after the vehicle supply (sensed via the CAN chip) has been
+//                   absent for POWER_HOLD_S - the tracker runs on its backup battery - and
+//                   power_restored (d.s = seconds without supply) once it is back for
+//                   POWER_HOLD_S. "Cut raised" is in NVS ("pw"): a reboot on battery neither
+//                   repeats the cut nor loses the restore.
 //   Unpaired        the glue does not evaluate (there is no one to encrypt to) and the engine
 //                   resets its running episodes when it sees an unpaired sample.
 //
@@ -70,10 +76,11 @@ constexpr float TOW_KMH = 10.0f;
 constexpr uint32_t TOW_MIN_S = 60;
 constexpr int MAX_DTC = 16;                // same as the OBD service
 constexpr size_t DTC_LEN = 6;              // "P0301" + NUL
+constexpr uint32_t POWER_HOLD_S = 10;      // supply absent / back this long before an alert
 
 enum class Kind : uint8_t {
   GeofenceEnter, GeofenceExit, Overspeed, Idle, IgnitionOn, IgnitionOff, LowVoltage, DtcNew,
-  HarshAccel, HarshBrake, Tow, GuardIgnition, GuardMove, Count
+  HarshAccel, HarshBrake, Tow, GuardIgnition, GuardMove, PowerCut, PowerRestored, Count
 };
 const char* kindName(Kind k);
 
@@ -100,7 +107,7 @@ struct Config {
   bool idle = false; uint16_t idleMinS = 0;
   bool ignition = false;
   bool lowVoltage = false; float lvV = 0; uint16_t lvMinS = 0;
-  bool dtc = false, harsh = false, tow = false;
+  bool dtc = false, harsh = false, tow = false, power = false;
   bool guard = false; uint16_t gAutoMin = 0, gMoveM = 0; uint8_t gLiveMin = 0;
 };
 
@@ -137,6 +144,8 @@ struct Sample {
   float obdKmh = 0;
   bool voltValid = false;
   float volt = 0;
+  // vehicle supply (CAN chip VSUP): unknown until the OBD task has probed the chip
+  bool vpowKnown = false, vpow = false;  // vpow = supply present
 };
 
 class Platform {
@@ -191,11 +200,18 @@ class Engine {
 
   struct GuardRec {  // "gd": parked guard state (§3.1), independent of the config rev
     uint8_t ver;
-    uint8_t armed, autoArmed, anchor, trig;  // trig bits: 1 ignition, 2 move
+    uint8_t armed, autoArmed, anchor, trig;  // trig bits: 1 ignition, 2 move, 4 power
     uint8_t pad[3];
     int32_t lat, lon;  // parked position, micro-degrees
     uint64_t since;    // wall clock of arming (0 = unknown)
   };
+  struct PowerRec {  // "pw": a power_cut was raised and its power_restored is pending
+    uint8_t ver;
+    uint8_t cut;
+    uint8_t pad[6];
+    uint64_t since;  // wall clock of the cut (0 = unknown)
+  };
+  void powerStep(const Sample& s, Out& out);
   void arm(bool autoArmed);
   void disarm(bool manual);
   void saveGuard();
@@ -231,8 +247,12 @@ class Engine {
   uint32_t _standSince = 0, _liveReq = 0;
   uint8_t _gCandN = 0;
   uint64_t _lastUtc = 0;
+  // power (PowerRec persisted; debounce RAM only)
+  PowerRec _pw{};
+  bool _pwOffRun = false, _pwOnRun = false;
+  uint32_t _pwOffSince = 0, _pwOnSince = 0;
   // rate limits (RAM only)
-  static constexpr int SLOTS = 48;  // 11 non-fence kinds + 16 fences x 2 kinds = 43
+  static constexpr int SLOTS = 48;  // 15 non-fence kinds + 16 fences x 2 kinds = 47
   Slot _slots[SLOTS];
   int _nSlots = 0;
   uint32_t _hour[HOUR_MAX] = {0};

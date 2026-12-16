@@ -243,7 +243,7 @@ static bool sendHealth() {
     d["nvs_total"] = nv.total_entries;
   }
   // power (ops): parked state drives modem sleep / slower polling, eco = 80 MHz core
-  d["pwr"] = power::parked() ? "parked" : "active";
+  d["pwr"] = power::modeName();
   d["eco"] = power::eco();
   d["cpu"] = getCpuFrequencyMhz();
   runtime::healthJson(d["rt"].to<JsonObject>());  // powered time, modem sleep, power-ons (ops)
@@ -284,6 +284,7 @@ void buildInfo(String& out) {
   JsonObject r = d["rpt"].to<JsonObject>();
   r["move_s"] = cfg().rpt_move_s;
   r["park_s"] = cfg().rpt_park_s;
+  r["batt_s"] = cfg().rpt_batt_s;
   r["obd_s"] = cfg().rpt_obd_s;
   r["health_s"] = cfg().rpt_health_s;
   e2ee::infoJson(d["e2ee"].to<JsonObject>());  // public device keys + pairing state
@@ -372,9 +373,11 @@ static void schedule() {
       s_lastCourse = fix ? l.course : -1;
     }
   } else {
-    uint32_t interval = (s_moving ? c.rpt_move_s : c.rpt_park_s) * 1000UL;
+    // on the backup battery: one interval whatever the vehicle does (docs/ALERTS.md §3.2)
+    const bool batt = power::onBattery();
+    uint32_t interval = (batt ? c.rpt_batt_s : s_moving ? c.rpt_move_s : c.rpt_park_s) * 1000UL;
     bool due = now - s_lastLocMs >= interval || !s_lastLocMs;
-    if (!due && s_moving && fix) {
+    if (!due && s_moving && fix && !batt) {
       if (c.rpt_dist_m && distM(s_lastLat, s_lastLon, l.lat, l.lon) >= c.rpt_dist_m) due = true;
       if (c.rpt_head_deg && s_lastCourse >= 0 && l.speedKmh > 15) {
         float dh = fabsf(l.course - s_lastCourse);

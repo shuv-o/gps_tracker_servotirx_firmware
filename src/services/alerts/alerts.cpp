@@ -79,6 +79,9 @@ static void build(Sample& s) {
   // vehicle voltage: OBD ecu_volt only. The board has no vehicle-supply ADC (the modem's
   // VBAT is a regulated ~4 V rail), so without OBD data low_voltage is not evaluated.
   s.volt = obd::ecuVoltage(&s.voltValid);
+  obd::Supply sup = obd::vehicleSupply();  // unplugged alert (§3.2)
+  s.vpowKnown = sup != obd::Supply::Unknown;
+  s.vpow = sup == obd::Supply::Present;
 }
 
 static void emit(Out& out) {

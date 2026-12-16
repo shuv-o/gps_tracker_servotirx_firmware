@@ -14,6 +14,7 @@ static uint32_t s_offSince = 0;
 static bool s_off = false;  // ignition-off timer running
 static bool s_eco = false;
 static volatile bool s_parked = false;
+static volatile bool s_battery = false;
 
 // Parked = OBD reports the ignition off for >= 2 min and GNSS sees no movement. While
 // parked GNSS is polled slowly (gnss_park_s), so a GNSS speed up to 60 s old counts.
@@ -35,9 +36,16 @@ void setLiveUntil(uint32_t untilMs) {
 }
 bool live() { return s_liveOn && (int32_t)(s_liveUntil - millis()) > 0; }
 
-bool parked() { return s_parked && !live(); }
+bool parked() { return (s_parked || s_battery) && !live(); }
+bool onBattery() { return s_battery; }
+const char* modeName() { return s_battery ? "battery" : s_parked ? "parked" : "active"; }
 
 void tick() {
+  bool b = obd::vehicleSupply() == obd::Supply::Absent;
+  if (b != s_battery) {
+    s_battery = b;
+    LOGI(TAG, "%s", b ? "battery mode: vehicle supply gone, saving power" : "vehicle supply back: battery mode off");
+  }
   bool p = computeParked();
   if (p != s_parked) {
     s_parked = p;
@@ -55,7 +63,8 @@ void tick() {
 bool eco() { return s_eco; }
 
 void print(Print& out) {
-  out.printf("power: %s, cpu %u MHz, eco %s (pwr_eco=%ld), obd %s\n", s_parked ? "PARKED" : "active",
+  out.printf("power: %s, cpu %u MHz, eco %s (pwr_eco=%ld), obd %s\n",
+             s_battery ? "BATTERY (vehicle supply gone)" : s_parked ? "PARKED" : "active",
              (unsigned)getCpuFrequencyMhz(), s_eco ? "on" : "off", (long)cfg().pwr_eco, obd::stateName());
 }
 

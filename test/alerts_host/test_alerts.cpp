@@ -806,8 +806,169 @@ static void testGuard() {
   }
 }
 
+// ------------------------------------------------------------------ power (§3.2)
+static std::string powerCfg(int rev, bool power = true, bool guard = false) {
+  char b[200];
+  snprintf(b, sizeof b, "{\"v\":1,\"rev\":%d%s%s}", rev, power ? ",\"power\":true" : "",
+           guard ? ",\"guard\":{\"auto_min\":0,\"move_m\":150,\"live_min\":5}" : "");
+  return b;
+}
+// sample with a known vehicle supply (and a position, so the alert carries it)
+static Sample sup(uint32_t mono, bool present, bool known = true) {
+  Sample s = fix(mono, HLAT, HLON, 1.0f, 0);
+  s.vpowKnown = known;
+  s.vpow = present;
+  return s;
+}
+
+static void testPower() {
+  // --- validation
+  {
+    Fake f;
+    Engine e(f);
+    e.begin();
+    CHECK(set(e, powerCfg(1)), "power rule accepted");
+    CHECK(err(e, "{\"v\":1,\"rev\":2,\"power\":1}") == "invalid power", "power must be a boolean");
+    CHECK(e.summary().find("power") != std::string::npos, "summary names the power rule");
+  }
+  // --- cut after the hold time, once per outage; restored with the duration
+  {
+    Fake f;
+    Engine e(f);
+    e.begin();
+    set(e, powerCfg(1));
+    Out o;
+    uint32_t t = 100;
+    for (int i = 0; i < 5; i++) e.step(sup(t++, true, false), o);  // supply unknown (chip not probed)
+    for (int i = 0; i < 5; i++) e.step(sup(t++, true), o);
+    CHECK(o.empty(), "supply present: nothing");
+    for (uint32_t i = 0; i < POWER_HOLD_S; i++) e.step(sup(t++, false), o);
+    CHECK(o.empty(), "not before the hold time (plug wiggle, cranking dip)");
+    e.step(sup(t++, false), o);
+    CHECK(countKind(o, "power_cut") == 1, "power_cut after 10 s without supply");
+    {
+      JsonDocument d;
+      deserializeJson(d, o.back());
+      CHECK(d["lat"].is<double>(), "power_cut carries the position");
+    }
+    CHECK(f.store.count("pw") == 1, "cut stored (survives a reboot on battery)");
+    o.clear();
+    for (int i = 0; i < 400; i++) e.step(sup(t++, false), o);
+    CHECK(o.empty(), "power_cut once per outage");
+    for (uint32_t i = 0; i < POWER_HOLD_S; i++) e.step(sup(t++, true), o);
+    CHECK(o.empty(), "restored needs the hold time too");
+    e.step(sup(t++, true), o);
+    CHECK(countKind(o, "power_restored") == 1 && !f.store.count("pw"), "power_restored, state cleared");
+    {
+      JsonDocument d;
+      deserializeJson(d, o.back());
+      uint32_t secs = d["d"]["s"].as<uint32_t>();
+      CHECK(secs >= 400 && secs <= 430, "power_restored d.s = seconds without supply");
+    }
+    // short outage below the hold time: nothing at all
+    o.clear();
+    t += KEY_GAP_S;
+    for (int i = 0; i < 5; i++) e.step(sup(t++, false), o);
+    for (int i = 0; i < 30; i++) e.step(sup(t++, true), o);
+    CHECK(o.empty(), "a 5 s dip is not an alert");
+  }
+  // --- reboot on battery: no second cut, restore still raised; boot on battery cuts once
+  {
+    Fake f;
+    Out o;
+    uint32_t t = 100;
+    {
+      Engine e(f);
+      e.begin();
+      set(e, powerCfg(1));
+      for (int i = 0; i < 12; i++) e.step(sup(t++, false), o);
+      CHECK(countKind(o, "power_cut") == 1, "cut before the reboot");
+    }
+    o.clear();
+    Engine e(f);  // reboot: RAM gone, NVS kept
+    e.begin();
+    t = 5;
+    for (int i = 0; i < 30; i++) e.step(sup(t++, false), o);
+    CHECK(o.empty(), "no second power_cut after a reboot on battery");
+    for (int i = 0; i < 12; i++) e.step(sup(t++, true), o);
+    CHECK(countKind(o, "power_restored") == 1, "power_restored after the reboot");
+    Fake f2;
+    Engine e2(f2);
+    e2.begin();
+    set(e2, powerCfg(1));
+    Out o2;
+    for (uint32_t i = 0; i < 12; i++) e2.step(sup(i, false), o2);
+    CHECK(countKind(o2, "power_cut") == 1, "starting on battery (nothing raised yet) cuts once");
+  }
+  // --- no rule: nothing; guard armed: cut + guard trigger + live, without the rule
+  {
+    Fake f;
+    Engine e(f);
+    e.begin();
+    set(e, powerCfg(1, false, true));
+    Out o;
+    uint32_t t = 100;
+    for (int i = 0; i < 30; i++) e.step(sup(t++, false), o);
+    for (int i = 0; i < 30; i++) e.step(sup(t++, true), o);
+    CHECK(o.empty() && !f.store.count("pw"), "no power rule, guard disarmed: nothing");
+    cmd(e, "guard on");
+    for (int i = 0; i < 12; i++) e.step(sup(t++, false), o);
+    CHECK(countKind(o, "power_cut") == 1, "guard armed: power_cut without the power rule");
+    CHECK(e.takeLiveRequest() == 300, "guard power trigger asks for live_min of live reporting");
+    JsonDocument d;
+    deserializeJson(d, cmd(e, "guard status"));
+    CHECK(d["trig"].size() == 1 && d["trig"][0] == "power", "status lists the power trigger");
+    o.clear();
+    for (int i = 0; i < 12; i++) e.step(sup(t++, true), o);
+    CHECK(countKind(o, "power_restored") == 1, "restored follows a guard cut too");
+    t += KEY_GAP_S;
+    o.clear();
+    for (int i = 0; i < 12; i++) e.step(sup(t++, false), o);
+    CHECK(o.empty() && e.takeLiveRequest() == 0, "guard power trigger once per armed period");
+  }
+  // --- rule on and guard armed: one cut, also the guard trigger
+  {
+    Fake f;
+    Engine e(f);
+    e.begin();
+    set(e, powerCfg(1, true, true));
+    cmd(e, "guard on");
+    Out o;
+    for (uint32_t i = 0; i < 12; i++) e.step(sup(100 + i, false), o);
+    CHECK(countKind(o, "power_cut") == 1 && e.takeLiveRequest() == 300, "one power_cut, live requested");
+  }
+  // --- clear / erase drop the pending restore; unpaired is not evaluated
+  {
+    Fake f;
+    Engine e(f);
+    e.begin();
+    set(e, powerCfg(1));
+    Out o;
+    uint32_t t = 100;
+    for (int i = 0; i < 12; i++) e.step(sup(t++, false), o);
+    cmd(e, "clear");
+    CHECK(!f.store.count("pw"), "clear drops the pending restore");
+    set(e, powerCfg(2));
+    for (int i = 0; i < 12; i++) e.step(sup(t++, false), o);
+    e.eraseAll();
+    CHECK(!f.store.count("pw"), "factory erase drops the power state");
+    Fake f2;
+    Engine e2(f2);
+    e2.begin();
+    set(e2, powerCfg(1));
+    Out o2;
+    for (uint32_t i = 0; i < 20; i++) {
+      Sample s = sup(i, false);
+      s.paired = false;
+      e2.step(s, o2);
+    }
+    CHECK(o2.empty(), "unpaired: no power alerts");
+  }
+}
+
 int main() {
   testGuard();
+  testPower();
   testValidation();
   testRev();
   testGeometry();
