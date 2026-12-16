@@ -1,4 +1,5 @@
 #include "services/ota.h"
+#include "core/psram.h"
 #include <Update.h>
 #include "core/clock.h"
 #include "core/counters.h"
@@ -126,7 +127,7 @@ bool run(AtChannel& at, const Request& req, String& err) {
   static fwsig::Sha256Stream hash;  // static: the mbedTLS context stays off the task stack
   hash.reset();
 
-  static uint8_t buf[READ_BLOCK];
+  static uint8_t* const buf = (uint8_t*)psram::alloc(READ_BLOCK);  // download block, PSRAM
   size_t done = 0;
   long total = -1;
   bool wholeFileMode = false;

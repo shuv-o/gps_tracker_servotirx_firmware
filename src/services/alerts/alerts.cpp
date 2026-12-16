@@ -1,5 +1,7 @@
 // Alerts service - device glue (NVS, samples, sealing). Rules: alert_engine.h.
 #include "services/alerts/alerts.h"
+#include "core/psram.h"
+#include <new>
 
 #include <Preferences.h>
 
@@ -44,7 +46,8 @@ class DevicePlatform : public Platform {
 };
 
 static DevicePlatform s_plat;
-static Engine s_eng(s_plat);
+// 4.5 KB of rule state: lives in PSRAM (core/psram.h), constructed once, never destroyed.
+static Engine& s_eng = *new (psram::alloc(sizeof(Engine))) Engine(s_plat);
 static bool s_ok = false;
 static uint32_t s_dtcSeq = 0, s_harshSeq = 0;
 static uint32_t s_guardLiveUntil = 0;  // millis, 0 = no guard live reporting

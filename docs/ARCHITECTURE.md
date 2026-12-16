@@ -110,7 +110,18 @@ Stages, each flashed over USB and checked on the tracker before the next:
    per 1 KB). Image 1.30 -> 1.54 MB, internal heap free 110 -> 105 KB. Rejected: 32 KB
    I-cache (+1.5 % for 21 KB RAM). The -O2 timing exposed a boot race in Arduino's
    attachInterrupt (fixed for both builds in 1.1.26: GPIO ISR service installed in setup()).
-3. Next: power management + tickless idle (light sleep) with PM locks around the modem UART,
+3. Memory (done 2026-12-17, console `tasks` on the parked tracker, after Wi-Fi scans):
+   internal heap free 105 -> 128 KB, largest block 94 -> 119 KB, lowest since boot
+   88 -> 127 KB. (a) Wi-Fi buffers sized for what Wi-Fi does here (passive scans and the
+   app's small local-link frames, no throughput): static RX 8 -> 4, dynamic RX 32 -> 16,
+   static TX 8 -> 4, A-MPDU / CSI / FTM off: +6 KB, which matters because with BLE up the
+   driver stays initialised after the first scan (wifi_radio.cpp). (b) Long-lived buffers
+   moved from static .bss to PSRAM (`core/psram.h`): MQTT RX payload 8 KB, alert engine
+   4.5 KB, OBD values 2 KB, OTA block 2 KB: +16.7 KB, in both builds (static PSRAM .bss
+   via EXT_RAM_ATTR is not supported on the S3 in IDF 4.4). Not moved: task stacks (a
+   task with its stack in PSRAM must never run while the flash cache is off) and key
+   material.
+4. Next: power management + tickless idle (light sleep) with PM locks around the modem UART,
    CAN SPI and USB - after the parked current has been measured.
 
 Both builds use bootloaders from the same IDF (4.4.7) and the same partition table, so an

@@ -1,4 +1,5 @@
 #include "services/obd/obd.h"
+#include "core/psram.h"
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
 #include "core/clock.h"
@@ -52,7 +53,7 @@ static uint32_t s_primaryRx = 0;   // usually 0x7E8 (engine)
 
 // data
 struct Val { float v; uint32_t ms; };
-static Val s_vals[256];
+static Val* const s_vals = (Val*)psram::alloc(256 * sizeof(Val));  // 2 KB, PSRAM (core/psram.h)
 static uint8_t s_supported[32];    // mode 01 bitmap
 static uint32_t s_tierNext[4];
 static char s_vin[18] = "";
@@ -568,7 +569,7 @@ static void onIgnitionOff() {
   bus::event("ignition_off", nullptr);
   {
     Lock l;
-    for (auto& v : s_vals) v.ms = 0;  // stale
+    for (int i = 0; i < 256; i++) s_vals[i].ms = 0;  // stale
   }
   setState(State::IgnOff);
   s_can.configure(s_kbps ? s_kbps : 500, true, true, false);  // listen only

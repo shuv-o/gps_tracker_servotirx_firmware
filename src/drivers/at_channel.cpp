@@ -1,4 +1,5 @@
 #include "drivers/at_channel.h"
+#include "core/psram.h"
 #include "core/privacy.h"
 #include <stdarg.h>
 #include "core/counters.h"
@@ -189,9 +190,10 @@ void AtChannel::handleMqttRx() {
   sscanf(_line, "+CMQTTRXSTART: %d,%d,%d", &c, &tl, &pl);
   static char topic[160];
   // 8 KB: the largest inbound message is an E2EE "alerts set" CmdEnvelope (4096 B config
-  // -> ~6 KB after wrapping + base64, web portal docs/ALERTS.md §2.1). Static (.bss), only
-  // the cell task reads MQTT.
-  static char payload[8192];
+  // -> ~6 KB after wrapping + base64, web portal docs/ALERTS.md §2.1). Allocated once in
+  // PSRAM (core/psram.h); only the cell task reads MQTT.
+  static constexpr size_t PAYLOAD_CAP = 8192;
+  static char* const payload = (char*)psram::alloc(PAYLOAD_CAP);
   size_t topicLen = 0, payloadLen = 0;
   bool overflow = false;
   uint32_t t0 = millis();
@@ -210,7 +212,7 @@ void AtChannel::handleMqttRx() {
       topic[topicLen] = 0;
     } else if (!strncmp(_line, "+CMQTTRXPAYLOAD:", 16)) {
       sscanf(_line, "+CMQTTRXPAYLOAD: %*d,%d", &len);
-      size_t room = sizeof(payload) - 1 - payloadLen;
+      size_t room = PAYLOAD_CAP - 1 - payloadLen;
       size_t take = min((size_t)len, room);
       payloadLen += readRaw((uint8_t*)payload + payloadLen, take, 3000);
       if ((size_t)len > take) {
