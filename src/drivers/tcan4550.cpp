@@ -6,6 +6,8 @@
 
 static const char* TAG = "CAN";
 static SPIClass s_spi(FSPI);
+static bool s_spiReady = false;     // s_spi.begin() done (answers() needs the bus)
+static uint32_t s_quietWarnMs = 0;  // "not answering" warning: once, then every 5 min
 static const SPISettings SPI_CFG(8000000, MSBFIRST, SPI_MODE0);
 
 // ---- TCAN4550 device registers
@@ -117,15 +119,22 @@ bool Tcan4550::begin() {
   digitalWrite(PIN_CAN_RST, LOW);
   pinMode(PIN_CAN_INT, INPUT_PULLUP);
   s_spi.begin(PIN_CAN_SCLK, PIN_CAN_MISO, PIN_CAN_MOSI, -1);
+  s_spiReady = true;
   hardReset();
   uint32_t id0 = rd(REG_ID0), id1 = rd(REG_ID1), rev = rd(REG_REV);
   if (id0 != 0x4E414354 || id1 != 0x30353534) {
     // not an error by itself: without vehicle supply (VSUP, OBD pin 16 - tracker unplugged)
     // the chip cannot answer. The OBD task decides (event vehicle_power / watchdog can silent).
-    LOGW(TAG, "TCAN4550 not answering (id 0x%08lX 0x%08lX) - no vehicle supply?", (unsigned long)id0,
-         (unsigned long)id1);
+    // the OBD task retries every 30 s while unplugged: warn once, then every 5 min
+    if (!s_quietWarnMs || millis() - s_quietWarnMs >= 300000UL) {
+      s_quietWarnMs = millis();
+      if (!s_quietWarnMs) s_quietWarnMs = 1;
+      LOGW(TAG, "TCAN4550 not answering (id 0x%08lX 0x%08lX) - no vehicle supply?", (unsigned long)id0,
+           (unsigned long)id1);
+    }
     return false;
   }
+  s_quietWarnMs = 0;  // answering again: the next outage warns at once
   LOGI(TAG, "TCAN4550 rev 0x%08lX", (unsigned long)rev);
   if (keepAwake() < 0) LOGE(TAG, "TCAN4550 sleep timer could not be disabled");
   return true;
@@ -172,6 +181,10 @@ int Tcan4550::keepAwake() {
   wr(REG_MODE, v);
   uint32_t now = rd(REG_MODE);
   return (now & MODE_SWE_DIS) && !(now & MODE_WD_EN) ? 1 : -1;
+}
+
+bool Tcan4550::answers() {
+  return s_spiReady && rd(REG_ID0) == 0x4E414354 && rd(REG_ID1) == 0x30353534;
 }
 
 bool Tcan4550::setMode(uint32_t modeBits) {

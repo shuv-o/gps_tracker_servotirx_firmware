@@ -783,7 +783,7 @@ static void checkBus() {
 static void task(void*) {
   s_hb = sup::registerTask("obd", 60000);
   isotp::setHook(sniffHook);
-  uint32_t nextProbe = 0, nextChipTry = 0;
+  uint32_t nextProbe = 0, nextChipTry = 0, nextChipFull = 0;
   int32_t probeEveryS = cfg().obd_off_probe_s;  // ignition-off probe interval, grows while silent
   for (;;) {
     sup::beat(s_hb);
@@ -868,7 +868,15 @@ static void task(void*) {
         // Must sleep: this task runs at priority 6 on core 1. Spinning here (chip absent
         // or unpowered) starved the "app" task and tripped the task watchdog every ~60 s.
         if (!due(nextChipTry)) { vTaskDelay(pdMS_TO_TICKS(200)); break; }
-        nextChipTry = after(30000);
+        // Unplugged (on battery): a cheap ID read every 5 s notices the supply coming back
+        // within seconds (power_restored duration, battery mode off). The full init with
+        // reset pulses (~0.5 s) runs at once when the chip answers, else every 30 s.
+        nextChipTry = after(5000);
+        if (s_vpow == VPow::Absent && !s_can.answers() && !due(nextChipFull)) {
+          vTaskDelay(pdMS_TO_TICKS(200));
+          break;
+        }
+        nextChipFull = after(30000);
         sup::setNote(s_hb, "chip init");
         if (s_can.begin()) {
           setVehiclePower(true);

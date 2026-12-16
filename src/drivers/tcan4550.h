@@ -32,6 +32,9 @@ class Tcan4550 {
   CanStatus status();
   void recoverBusOff();
   bool alive();                       // SPI still talks to the chip
+  // Light check after begin() failed (tracker unplugged): are the ID registers readable?
+  // No reset pulse, ~10 us of SPI - cheap enough to poll every few seconds on battery.
+  bool answers();
   // PCB v0.3: the WAKE pin is not wired. RST wakes the chip from sleep (measured: 100 us
   // pulse, SPI after 2 ms, also after 5 min asleep), but the chip must still NEVER sleep:
   // keepAwake() (at begin() and every 30 s from the OBD task) keeps the sleep-wake-error

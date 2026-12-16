@@ -267,7 +267,8 @@ parked control units must not be woken:
   battery (BQ25616 charger; ESP 3.3 V regulator and modem run from it). Without vehicle
   supply (`obd::vehicleSupply()` = absent: the CAN chip's VSUP comes from the vehicle)
   `power::parked()` is true whatever the vehicle does - 80 MHz, modem sleep, slow GNSS
-  polling - and locations go out every `rpt_batt_s` (60 s). Live mode still wins (guard
+  polling - and locations go out every `rpt_batt_s` (60 s). The supply's return is noticed
+  within ~5 s (`Tcan4550::answers()` ID read every 5 s, full init every 30 s, 1.1.21). Live mode still wins (guard
   alert, open live map). Health `pwr` = `battery`. The alert engine raises `power_cut` /
   `power_restored` for the `power` rule or an armed guard.
 - **Modem sleep** (`modem_sleep` = 1, verified on the A7672SA over LTE 2026-12-04):

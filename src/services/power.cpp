@@ -41,22 +41,27 @@ bool onBattery() { return s_battery; }
 const char* modeName() { return s_battery ? "battery" : s_parked ? "parked" : "active"; }
 
 void tick() {
+  // One log line per change of what the tracker actually does: battery mode covers the
+  // vehicle's parked / active state (unknown without the CAN chip), so that is not logged
+  // while on battery - it read like "full power" right after "battery mode" before 1.1.21.
   bool b = obd::vehicleSupply() == obd::Supply::Absent;
+  bool p = computeParked();
   if (b != s_battery) {
     s_battery = b;
-    LOGI(TAG, "%s", b ? "battery mode: vehicle supply gone, saving power" : "vehicle supply back: battery mode off");
-  }
-  bool p = computeParked();
-  if (p != s_parked) {
     s_parked = p;
-    LOGI(TAG, "%s", p ? "parked: slow polling, modem may sleep" : "active");
+    if (b) LOGI(TAG, "battery mode: vehicle supply gone, saving power");
+    else LOGI(TAG, "vehicle supply back: battery mode off, %s", p ? "parked" : "active");
+  } else if (p != s_parked) {
+    s_parked = p;
+    if (!b) LOGI(TAG, "%s", p ? "parked: slow polling, modem may sleep" : "active");
   }
   if (s_liveOn && !live()) s_liveOn = false;
   bool want = parked() && cfg().pwr_eco && !ota::inProgress();
   if (want == s_eco) return;
   if (setCpuFrequencyMhz(want ? ECO_MHZ : FULL_MHZ)) {
     s_eco = want;
-    LOGI(TAG, "cpu %u MHz (%s)", (unsigned)getCpuFrequencyMhz(), want ? "parked" : "active");
+    LOGI(TAG, "cpu %u MHz (%s)", (unsigned)getCpuFrequencyMhz(),
+         want ? (s_battery ? "battery mode" : "parked") : live() ? "live" : "active");
   }
 }
 
