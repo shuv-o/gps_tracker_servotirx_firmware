@@ -103,8 +103,15 @@ Stages, each flashed over USB and checked on the tracker before the next:
    table. Only deliberate difference: PSRAM memory test at boot. Verified 2026-12-17 on
    Nabil-V0.3: NVS (pairing, settings, alert rules), the LittleFS queue and the RTC
    last-moments record all carry over from the Arduino build; online, CAN, BLE, console.
-2. Tuning (next): compiler optimisation for speed, 32 KB I-cache / 64 B lines, then power
-   management + tickless idle (light sleep) with PM locks around modem UART, CAN SPI and USB.
+2. Tuning (done 2026-12-17, measured with console `e2ee bench` at 240 MHz): `-O2` instead
+   of `-Os`, and mbedTLS bignum in software (the RSA accelerator is slower for P-256).
+   ECDSA sign 163 -> 114 ms, verify 324 -> 228 ms, ECDH 157 -> 110 ms (-30 %; these run per
+   command, pairing and key announcement - SHA / AES-GCM stay on their accelerators, ~0.5 ms
+   per 1 KB). Image 1.30 -> 1.54 MB, internal heap free 110 -> 105 KB. Rejected: 32 KB
+   I-cache (+1.5 % for 21 KB RAM). The -O2 timing exposed a boot race in Arduino's
+   attachInterrupt (fixed for both builds in 1.1.26: GPIO ISR service installed in setup()).
+3. Next: power management + tickless idle (light sleep) with PM locks around the modem UART,
+   CAN SPI and USB - after the parked current has been measured.
 
 Both builds use bootloaders from the same IDF (4.4.7) and the same partition table, so an
 OTA image of either kind is expected to run on a tracker flashed with the other - not yet
