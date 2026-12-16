@@ -81,7 +81,7 @@ static void printStorage(Print& out) {
 }
 
 static void cStatus(int, char**, Print& out) {
-  out.printf("%s %s  hw %s  up %lus  boot #%lu (%s)%s%s\n", FW_NAME, FW_VERSION, HW_REVISION,
+  out.printf("%s %s (%s)  hw %s  up %lus  boot #%lu (%s)%s%s\n", FW_NAME, FW_VERSION, FW_BUILD, HW_REVISION,
              (unsigned long)(millis() / 1000), (unsigned long)sup::bootCount(), sup::resetReason(),
              sup::safeMode() ? "  SAFE MODE" : "", sup::otaPendingVerify() ? "  OTA-UNCONFIRMED" : "");
   out.printf("device id %s  clock %s (%lu)\n", cell::deviceId(), clockx::sourceName(), (unsigned long)clockx::now());

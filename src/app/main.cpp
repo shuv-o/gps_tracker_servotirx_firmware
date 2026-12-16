@@ -97,7 +97,7 @@ void setup() {
   config::begin();
   immob::begin();  // relay GPIO to the released level first thing, then the saved state
   logx::setLevel(cfg().log_level);
-  LOGI("MAIN", "%s %s (%s %s) hw %s", FW_NAME, FW_VERSION, __DATE__, __TIME__, HW_REVISION);
+  LOGI("MAIN", "%s %s %s build (%s %s) hw %s", FW_NAME, FW_VERSION, FW_BUILD, __DATE__, __TIME__, HW_REVISION);
 
   sup::begin();
   sup::setMomentsSource(fillMoments);

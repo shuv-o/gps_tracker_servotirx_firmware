@@ -79,6 +79,37 @@ tools/fw_sign.py        release signing: keygen / sign / verify (private key sta
 docs/                   this file, MQTT_PROTOCOL.md
 ```
 
+## ESP-IDF build
+
+Two PlatformIO envs build the same sources:
+
+| env | framework | ESP-IDF configuration |
+|---|---|---|
+| `fleet_tracker` | Arduino-ESP32 2.0.17, prebuilt libraries | fixed (Arduino's: `-Os`, no power management, 16 KB I-cache) |
+| `fleet_tracker_idf` | Arduino-ESP32 2.0.17 as a component of ESP-IDF 4.4.7 (the IDF those libraries come from) | ours: `sdkconfig.defaults` |
+
+`fleet_tracker_idf` exists so the ESP-IDF configuration can be tuned (power management and
+light sleep, compiler optimisation, caches). Its files: `CMakeLists.txt` (board defines for
+Arduino's core too), `src/CMakeLists.txt` (all of `src/` except `src/test_fw/`),
+`sdkconfig.defaults`, and `components/esp_littlefs` (git submodule pinned to 41873c2 =
+esp_littlefs 1.14.1 / LittleFS 2.9, exactly what Arduino's prebuilt libraries contain, so the
+offline queue partition keeps its on-flash format when switching builds either way).
+`sdkconfig.fleet_tracker_idf` is generated from the defaults on the first build and then
+wins - delete it after changing `sdkconfig.defaults`. Console `status` and the boot log name
+the build (`idf` / `arduino`).
+
+Stages, each flashed over USB and checked on the tracker before the next:
+1. Parity: Arduino's own esp32s3 sdkconfig + qio_opi variant + 16 MB flash and our partition
+   table. Only deliberate difference: PSRAM memory test at boot. Verified 2026-12-17 on
+   Nabil-V0.3: NVS (pairing, settings, alert rules), the LittleFS queue and the RTC
+   last-moments record all carry over from the Arduino build; online, CAN, BLE, console.
+2. Tuning (next): compiler optimisation for speed, 32 KB I-cache / 64 B lines, then power
+   management + tickless idle (light sleep) with PM locks around modem UART, CAN SPI and USB.
+
+Both builds use bootloaders from the same IDF (4.4.7) and the same partition table, so an
+OTA image of either kind is expected to run on a tracker flashed with the other - not yet
+tested over the air: do that before the first ESP-IDF OTA rollout.
+
 ## Tasks
 | task | core | prio | owns | heartbeat |
 |---|---|---|---|---|
