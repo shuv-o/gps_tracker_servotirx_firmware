@@ -40,5 +40,9 @@ uint8_t noFixAps(Ap* out, uint8_t cap);
 // Ops summary (no BSSIDs): number of APs in the last scan, scan age, scans/failures.
 void toJson(JsonObject o);
 void print(Print& out);
+// For the supervisor's last-moments record (any task): a scan is running now (radio on),
+// and millis() of the last completed scan (0 = none yet).
+bool scanning();
+uint32_t lastScanMs();
 
 }  // namespace wifiloc

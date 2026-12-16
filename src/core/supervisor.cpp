@@ -12,6 +12,7 @@
 #include "core/log.h"
 #include "core/msgbus.h"
 #include "core/watch_logic.h"
+#include "core/last_moments.h"
 
 static const char* TAG = "SUP";
 
@@ -30,6 +31,13 @@ struct RtcInfo {
 };
 RTC_NOINIT_ATTR static RtcInfo s_rtc;
 static const uint32_t RTC_MAGIC = 0x5AFE0001;
+
+// "Last moments" record (core/last_moments.h): kept apart from s_rtc, which is wiped on a
+// power-on reset - this one must be read first to tell a real power loss from a glitch.
+RTC_NOINIT_ATTR static moments::Slot s_moments[2];
+static moments::Moments s_pre;       // record of the previous boot (valid if s_hasPre)
+static bool s_hasPre = false;
+static void (*s_momentsFn)(moments::Moments&) = nullptr;
 
 struct TaskSlot {
   const char*  name;
@@ -109,6 +117,11 @@ static void onError(const char* tag, const char* fmt);
 void begin() {
   esp_reset_reason_t rr = esp_reset_reason();
   strlcpy(s_reason, reasonStr(rr), sizeof s_reason);
+  if (const moments::Moments* m = moments::newest(s_moments)) {
+    s_pre = *m;
+    s_hasPre = true;
+  }
+  moments::invalidate(s_moments);  // report once; this boot writes its own from tick()
 
   if (s_rtc.magic != RTC_MAGIC || rr == ESP_RST_POWERON) {
     memset(&s_rtc, 0, sizeof s_rtc);
@@ -162,6 +175,12 @@ void begin() {
   if (s_crash[0]) LOGE(TAG, "last crash: %s", s_crash);
   if (s_stall[0]) LOGE(TAG, "rebooted because task '%s' stalled", s_stall);
   if (s_why[0]) LOGW(TAG, "previous reboot was deliberate: %s", s_why);
+  if (s_hasPre) {
+    char j[256];
+    if (moments::toJson(s_pre, j, sizeof j)) LOGI(TAG, "before this reset: %s", j);
+    if (rr == ESP_RST_POWERON)
+      LOGW(TAG, "power-on reset but RTC RAM kept its contents: supply dip or EN-pin pulse, not a power loss");
+  }
 }
 
 static portMUX_TYPE s_regMux = portMUX_INITIALIZER_UNLOCKED;
@@ -213,6 +232,17 @@ static void sendReports();
 
 void tick() {
   beat(s_mainId);  // the supervisor loop itself is alive (hardware watchdog)
+  if (s_momentsFn) {
+    moments::Moments m = {};
+    m.boot = s_bootCount;
+    m.upS = millis() / 1000;
+    m.mhz = (uint16_t)getCpuFrequencyMhz();
+    uint32_t kb = ESP.getFreeHeap() / 1024;
+    m.heapKb = kb > 0xFFFF ? 0xFFFF : (uint16_t)kb;
+    m.wifiAgoS = moments::NO_AGE;
+    s_momentsFn(m);  // the app fills modem / supply / power / Wi-Fi (main.cpp)
+    moments::store(s_moments, m);
+  }
   sendReports();   // due "watchdog" / "error" events -> flash queue
   uint32_t now = millis();
   for (int i = 0; i < s_nTasks; i++) {
@@ -314,6 +344,9 @@ uint32_t bootCount() { return s_bootCount; }
 const char* lastCrash() { return s_crash; }
 const char* lastStall() { return s_stall; }
 const char* lastRebootWhy() { return s_why; }
+void setMomentsSource(void (*fill)(moments::Moments&)) { s_momentsFn = fill; }
+bool lastMomentsJson(char* out, size_t len) { return s_hasPre && moments::toJson(s_pre, out, len) > 0; }
+bool rtcKept() { return s_hasPre && !strcmp(s_reason, "power_on"); }
 
 // ---- recovery and error reports (events "watchdog" / "error") ----------------------
 // report() and the LOGE hook only COUNT, under a spinlock: they run in any task, also

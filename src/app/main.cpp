@@ -35,6 +35,8 @@
 #include "services/offline_store.h"
 #include "services/power.h"
 #include "services/reporter.h"
+#include "services/wifiloc.h"
+#include "drivers/wifi_radio.h"
 
 Counters g_cnt;
 
@@ -58,6 +60,28 @@ static void setupMemory() {
   else s_noPsram = true;
 }
 
+// Last-moments source for the supervisor (called from loop() once a second): what the
+// tracker was doing, so the next boot can report it after an unexplained reset.
+static void fillMoments(moments::Moments& m) {
+  NetInfo n;
+  cell::snapshot(n);
+  float vb = n.vbat > 0 && n.vbat < 10 ? n.vbat : 0;
+  m.vbatCv = (uint16_t)(vb * 100 + 0.5f);
+  strlcpy(m.modem, cell::phaseName(n.phase), sizeof m.modem);
+  m.modemAsleep = cell::modemAsleep();
+  obd::Supply sup = obd::vehicleSupply();
+  m.vsup = sup == obd::Supply::Present ? moments::VSUP_PRESENT
+         : sup == obd::Supply::Absent  ? moments::VSUP_ABSENT
+                                       : moments::VSUP_UNKNOWN;
+  m.pwr = power::onBattery() ? moments::PWR_BATTERY : power::parked() ? moments::PWR_PARKED : moments::PWR_ACTIVE;
+  m.wifi = wifiloc::scanning() ? moments::WIFI_SCAN : radio::apActive() ? moments::WIFI_AP : moments::WIFI_OFF;
+  uint32_t last = wifiloc::lastScanMs();
+  if (last) {
+    uint32_t s = (millis() - last) / 1000;
+    m.wifiAgoS = s >= moments::NO_AGE ? moments::NO_AGE - 1 : (uint16_t)s;
+  }
+}
+
 void setup() {
   // USB console: TX does not use HWCDC's ring buffer any more - logx::usbWrite writes the
   // FIFO directly (core/log.cpp, docs/ARCHITECTURE.md). The 4 KB only covers a stray
@@ -76,6 +100,7 @@ void setup() {
   LOGI("MAIN", "%s %s (%s %s) hw %s", FW_NAME, FW_VERSION, __DATE__, __TIME__, HW_REVISION);
 
   sup::begin();
+  sup::setMomentsSource(fillMoments);
   runtime::begin(!strcmp(sup::resetReason(), "power_on"));  // totals across restarts
   led::begin();
   offline::begin();
@@ -99,10 +124,15 @@ void setup() {
   report::start();
   cmd::startConsole();
 
-  char d[360];
-  snprintf(d, sizeof d, "{\"fw\":\"%s\",\"rst\":\"%s\",\"boot\":%lu,\"safe\":%s,\"ota_pending\":%s,\"crash\":\"%s\",\"stall\":\"%s\",\"why\":\"%s\"}",
+  // "pre" = last moments of the previous boot, "rtc_kept" = power_on without a real power
+  // loss (core/last_moments.h). Both only when the record survived the reset.
+  char pre[256];
+  bool hasPre = sup::lastMomentsJson(pre, sizeof pre);
+  char d[640];
+  snprintf(d, sizeof d, "{\"fw\":\"%s\",\"rst\":\"%s\",\"boot\":%lu,\"safe\":%s,\"ota_pending\":%s,\"crash\":\"%s\",\"stall\":\"%s\",\"why\":\"%s\"%s%s%s}",
            FW_VERSION, sup::resetReason(), (unsigned long)sup::bootCount(), sup::safeMode() ? "true" : "false",
-           sup::otaPendingVerify() ? "true" : "false", sup::lastCrash(), sup::lastStall(), sup::lastRebootWhy());
+           sup::otaPendingVerify() ? "true" : "false", sup::lastCrash(), sup::lastStall(), sup::lastRebootWhy(),
+           hasPre ? ",\"pre\":" : "", hasPre ? pre : "", sup::rtcKept() ? ",\"rtc_kept\":true" : "");
   bus::event("boot", d);
 }
 

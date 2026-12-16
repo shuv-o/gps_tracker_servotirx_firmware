@@ -202,4 +202,7 @@ void print(Print& out) {
   }
 }
 
+bool scanning() { return s_startedMs != 0; }
+uint32_t lastScanMs() { return s_scanMs; }
+
 }  // namespace wifiloc

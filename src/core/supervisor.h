@@ -9,11 +9,14 @@
 //    rebooted on purpose (reboot(why) survives the reset; boot event "why")
 //  - report(src, act, why): every recovery action becomes an ops event "watchdog"
 //    (portal console "Watchdog & recovery"), rate limited per (src, act)
+//  - Last moments before a reset (supplies, power mode, modem, Wi-Fi) in RTC RAM, sent
+//    in the next boot event as "pre"; "rtc_kept" flags a power_on that was no power loss
 //  - Last resort for memory: internal heap low for 30 s -> reboot ("low heap")
 //  - Crash-loop detection -> SAFE MODE (only connectivity + OTA + commands run)
 //  - OTA rollback: new firmware must call markHealthy() (MQTT connected)
 //    within ota_confirm_s or the bootloader rolls back to the previous image.
 #include <Arduino.h>
+#include "core/last_moments.h"
 
 namespace sup {
 void startWatchdog();                             // very first call in setup()
@@ -37,6 +40,13 @@ uint32_t bootCount();
 const char* lastCrash();                          // "" if none
 const char* lastStall();                          // task that stalled before last reboot
 const char* lastRebootWhy();                      // reason of the last deliberate reboot ("" if none)
+// "Last moments" (core/last_moments.h): tick() asks `fill` once a second for the app's
+// state (modem VBAT, vehicle supply, power mode, modem phase/sleep, Wi-Fi) and keeps it in
+// RTC RAM. After the next reset: lastMomentsJson() = that record as JSON (false if none),
+// rtcKept() = power-on reset although RTC RAM survived (supply dip / EN pulse).
+void setMomentsSource(void (*fill)(moments::Moments&));
+bool lastMomentsJson(char* out, size_t len);
+bool rtcKept();
 // Recovery action -> event "watchdog" {src, act, why, n}. src: mcu | modem | mqtt | can |
 // system. At most one event per (src, act) per 10 min; n = occurrences since the last one.
 // src / act / why must be string literals (stored by pointer).

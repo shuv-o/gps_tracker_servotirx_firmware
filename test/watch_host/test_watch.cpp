@@ -1,6 +1,8 @@
 // Host test of core/watch_logic.h (heartbeat stall decision).
 #include <cstdio>
 #include "core/watch_logic.h"
+#include "core/last_moments.h"
+#include <cstring>
 static int fails = 0, n = 0;
 static void check(bool c, const char* what) { n++; if (!c) { fails++; std::printf("FAIL %s\n", what); } }
 int main() {
@@ -31,6 +33,42 @@ int main() {
   // stack margin
   check(watch::stackLow(800), "800 B free: low");
   check(!watch::stackLow(4096), "4 KB free: fine");
+  // last moments (RTC record of the previous boot)
+  {
+    using namespace moments;
+    Slot slots[2];
+    std::memset(slots, 0xA5, sizeof slots);  // random RAM after a real power loss
+    check(newest(slots) == nullptr, "random RAM: no record");
+    Moments m = {};
+    m.boot = 7; m.upS = 100; m.vbatCv = 475; m.mhz = 80; m.wifiAgoS = 81; m.heapKb = 108;
+    m.pwr = PWR_PARKED; m.vsup = VSUP_PRESENT; m.wifi = WIFI_OFF; m.modemAsleep = 1;
+    std::strcpy(m.modem, "online");
+    store(slots, m);
+    check(newest(slots) && newest(slots)->upS == 100, "first record readable");
+    m.upS = 101; store(slots, m);
+    m.upS = 102; store(slots, m);
+    check(newest(slots)->upS == 102, "newest of two slots wins");
+    // reset in the middle of a write: the slot being written is invalid, the other is kept
+    Slot torn[2]; std::memcpy(torn, slots, sizeof torn);
+    int older = torn[0].seq < torn[1].seq ? 0 : 1;
+    torn[older].magic = 0; torn[older].m.upS = 999;
+    check(newest(torn) && newest(torn)->upS == 102, "torn write: previous slot used");
+    std::memcpy(torn, slots, sizeof torn);
+    int newer = 1 - older;
+    torn[newer].m.vbatCv = 1;  // bit rot without CRC update
+    check(newest(torn) && newest(torn)->upS == 101, "corrupt newest: CRC rejects it, older used");
+    char j[256];
+    check(toJson(*newest(slots), j, sizeof j) > 0, "json fits");
+    check(std::strcmp(j, "{\"boot\":7,\"up\":102,\"vbat\":4.75,\"vsup\":\"present\",\"pwr\":\"parked\",\"mhz\":80,"
+                         "\"modem\":\"online\",\"msleep\":true,\"wifi\":\"off\",\"wifi_ago\":81,\"heap_kb\":108}") == 0,
+          "json content");
+    Moments bad = m; bad.vbatCv = 0; bad.wifiAgoS = NO_AGE; std::memcpy(bad.modem, "on\"l}ine\x01xx", 12);
+    check(toJson(bad, j, sizeof j) > 0 && std::strstr(j, "\"modem\":\"onlinexx\"") && std::strstr(j, "\"vbat\":null")
+          && std::strstr(j, "\"wifi_ago\":null"), "json: unknown values null, modem name sanitised");
+    check(toJson(m, j, 20) == 0, "json: too small buffer -> 0");
+    invalidate(slots);
+    check(newest(slots) == nullptr, "invalidated after reporting");
+  }
   std::printf("%d passed, %d failed\n", n - fails, fails);
   return fails ? 1 : 0;
 }
