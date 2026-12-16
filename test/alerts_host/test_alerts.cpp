@@ -863,7 +863,7 @@ static void testPower() {
       JsonDocument d;
       deserializeJson(d, o.back());
       uint32_t secs = d["d"]["s"].as<uint32_t>();
-      CHECK(secs >= 400 && secs <= 430, "power_restored d.s = seconds without supply");
+      CHECK(secs == 411, "power_restored d.s = real outage (first sample without -> first with supply)");
     }
     // short outage below the hold time: nothing at all
     o.clear();
@@ -871,6 +871,40 @@ static void testPower() {
     for (int i = 0; i < 5; i++) e.step(sup(t++, false), o);
     for (int i = 0; i < 30; i++) e.step(sup(t++, true), o);
     CHECK(o.empty(), "a 5 s dip is not an alert");
+  }
+  // --- rules arrive late (tracker already on battery): the duration still counts from the loss
+  {
+    Fake f;
+    Engine e(f);
+    e.begin();
+    Out o;
+    for (uint32_t t = 1000; t < 1300; t++) e.step(sup(t, false), o);  // no rules for 5 min
+    set(e, powerCfg(1));
+    for (uint32_t t = 1300; t < 1320; t++) e.step(sup(t, false), o);
+    CHECK(countKind(o, "power_cut") == 1, "late rules: power_cut once they arrive");
+    o.clear();
+    for (uint32_t t = 1320; t < 1340; t++) e.step(sup(t, true), o);
+    JsonDocument d;
+    CHECK(countKind(o, "power_restored") == 1 && !deserializeJson(d, o.back()) && d["d"]["s"] == 320,
+          "late rules: d.s from the real loss (1000) to the real return (1320)");
+  }
+  // --- clock unknown at the cut: duration from the uptime (same boot)
+  {
+    Fake f;
+    Engine e(f);
+    e.begin();
+    set(e, powerCfg(1));
+    Out o;
+    for (uint32_t t = 50; t < 200; t++) {
+      Sample s = sup(t, false);
+      s.utc = 0;
+      e.step(s, o);
+    }
+    o.clear();
+    for (uint32_t t = 200; t < 215; t++) e.step(sup(t, true), o);
+    JsonDocument d;
+    CHECK(countKind(o, "power_restored") == 1 && !deserializeJson(d, o.back()) && d["d"]["s"] == 150,
+          "no clock at the cut: d.s from the uptime");
   }
   // --- reboot on battery: no second cut, restore still raised; boot on battery cuts once
   {

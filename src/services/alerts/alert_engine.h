@@ -41,8 +41,8 @@
 //                   vehicle supply while armed is a third trigger (power_cut, trig bit 4).
 //   Power (§3.2)    power_cut after the vehicle supply (sensed via the CAN chip) has been
 //                   absent for POWER_HOLD_S - the tracker runs on its backup battery - and
-//                   power_restored (d.s = seconds without supply) once it is back for
-//                   POWER_HOLD_S. "Cut raised" is in NVS ("pw"): a reboot on battery neither
+//                   power_restored (d.s = the real outage, loss to return, not alert to
+//                   alert) once it is back for POWER_HOLD_S. "Cut raised" is in NVS ("pw"): a reboot on battery neither
 //                   repeats the cut nor loses the restore.
 //   Unpaired        the glue does not evaluate (there is no one to encrypt to) and the engine
 //                   resets its running episodes when it sees an unpaired sample.
@@ -211,6 +211,7 @@ class Engine {
     uint8_t pad[6];
     uint64_t since;  // wall clock of the cut (0 = unknown)
   };
+  void powerTrack(const Sample& s);
   void powerStep(const Sample& s, Out& out);
   void arm(bool autoArmed);
   void disarm(bool manual);
@@ -250,7 +251,9 @@ class Engine {
   // power (PowerRec persisted; debounce RAM only)
   PowerRec _pw{};
   bool _pwOffRun = false, _pwOnRun = false;
-  uint32_t _pwOffSince = 0, _pwOnSince = 0;
+  uint32_t _pwOffSince = 0, _pwOnSince = 0;  // uptime of the first sample of the current run
+  bool _pwLossValid = false;                  // _pwLossMono belongs to this boot's cut
+  uint32_t _pwLossMono = 0;
   // rate limits (RAM only)
   static constexpr int SLOTS = 48;  // 15 non-fence kinds + 16 fences x 2 kinds = 47
   Slot _slots[SLOTS];

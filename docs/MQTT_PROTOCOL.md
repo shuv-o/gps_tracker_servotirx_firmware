@@ -344,7 +344,7 @@ sealed data (delivered later with the original `ts`).
 | `guard_ignition` | – | parked guard armed (1.1.18): ignition seen on (not if it was on at arming); once per armed period |
 | `guard_move` | `m` | parked guard armed: 2 consecutive usable fixes > `move_m` from the parked position; once per armed period |
 | `power_cut` | – | 1.1.19: vehicle supply (CAN chip VSUP) absent for 10 s, running on the backup battery; `power` rule or guard armed (then also live reporting); once per outage (state in NVS `pw`) |
-| `power_restored` | `s` | supply back for 10 s after a `power_cut`; `s` = seconds without supply |
+| `power_restored` | `s` | supply back for 10 s after a `power_cut`; `s` = real outage, supply lost → back (1.1.20; 1.1.19 counted from the `power_cut` alert) |
 
 `lat`/`lon` = last known position, `spd` = current speed; omitted when unknown; `ts` = `0`
 if the clock was unknown. Rate limit: one alert per (`kind`, `gf`) per 5 min and 30 per

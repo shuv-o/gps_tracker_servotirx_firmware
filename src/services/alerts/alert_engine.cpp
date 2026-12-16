@@ -296,7 +296,6 @@ void Engine::logf(int lvl, const char* fmt, ...) {
 
 void Engine::resetEpisodes() {
   _osOn = _osFired = _idleOn = _idleFired = _lvOn = _lvFired = _towOn = _towFired = false;
-  _pwOffRun = _pwOnRun = false;
   memset(_candN, 0, sizeof _candN);
 }
 
@@ -381,6 +380,7 @@ bool Engine::command(const std::string& sub, const std::string& args, std::strin
     resetState();
     if (_gd.armed) disarm(false);
     memset(&_pw, 0, sizeof _pw);  // no rules: no power_restored either
+    _pwLossValid = false;
     _p.erase(K_PW);
     out = "cleared";
     logf(3, "alert config cleared (rev %llu kept)", (unsigned long long)_maxRev);
@@ -439,6 +439,7 @@ void Engine::eraseAll() {
   _p.erase(K_PW);
   memset(&_gd, 0, sizeof _gd);
   memset(&_pw, 0, sizeof _pw);
+  _pwLossValid = false;
   _autoBlocked = _standOn = false;
   _liveReq = 0;
   _has = false;
@@ -578,18 +579,30 @@ void Engine::guardStep(const Sample& s, bool newFix, bool spdValid, float spd, O
 }
 
 // ------------------------------------------------------------------ power (§3.2)
-// Supply absent for POWER_HOLD_S -> power_cut (power rule, or guard armed: a guard trigger
-// with live reporting); back for POWER_HOLD_S after a cut -> power_restored. Before the
-// OBD task has probed the CAN chip the supply is unknown and nothing happens.
-void Engine::powerStep(const Sample& s, Out& out) {
+// Supply runs are tracked on every sample - paired or not, rules or not - so an alert can
+// say when the supply really went and came back, even if the rules arrived later. Before
+// the OBD task has probed the CAN chip the supply is unknown and nothing is tracked.
+void Engine::powerTrack(const Sample& s) {
   if (!s.vpowKnown) {
     _pwOffRun = _pwOnRun = false;
     return;
   }
-  const Config& c = _cfg;
   if (!s.vpow) {
     _pwOnRun = false;
     if (!_pwOffRun) { _pwOffRun = true; _pwOffSince = s.mono; }
+  } else {
+    _pwOffRun = false;
+    if (!_pwOnRun) { _pwOnRun = true; _pwOnSince = s.mono; }
+  }
+}
+
+// Supply absent for POWER_HOLD_S -> power_cut (power rule, or guard armed: a guard trigger
+// with live reporting); back for POWER_HOLD_S after a cut -> power_restored with d.s = the
+// real outage: from the first sample without supply to the first sample with it again
+// (wall clock, stored with the cut so it survives a reboot; uptime if the clock was unknown).
+void Engine::powerStep(const Sample& s, Out& out) {
+  const Config& c = _cfg;
+  if (_pwOffRun) {
     if (s.mono - _pwOffSince < POWER_HOLD_S) return;
     const bool guardTrig = c.guard && _gd.armed && !(_gd.trig & 4);
     if (_pw.cut && !guardTrig) return;  // already reported for this outage
@@ -597,7 +610,9 @@ void Engine::powerStep(const Sample& s, Out& out) {
     if (!_pw.cut) {
       _pw.ver = POWER_VER;
       _pw.cut = 1;
-      _pw.since = s.utc;
+      _pw.since = s.utc ? s.utc - (s.mono - _pwOffSince) : 0;  // when the supply went
+      _pwLossMono = _pwOffSince;
+      _pwLossValid = true;
       if (!_p.write(K_PW, &_pw, sizeof _pw)) logf(2, "power state not saved");
       raise(Kind::PowerCut, -1, s, nullptr, out);
     }
@@ -608,14 +623,14 @@ void Engine::powerStep(const Sample& s, Out& out) {
     }
     return;
   }
-  _pwOffRun = false;
-  if (!_pw.cut) { _pwOnRun = false; return; }
-  if (!_pwOnRun) { _pwOnRun = true; _pwOnSince = s.mono; }
-  if (s.mono - _pwOnSince < POWER_HOLD_S) return;
-  const uint64_t secs = s.utc && _pw.since && s.utc > _pw.since ? s.utc - _pw.since : 0;
+  if (!_pwOnRun || !_pw.cut || s.mono - _pwOnSince < POWER_HOLD_S) return;
+  const uint64_t back = s.utc ? s.utc - (s.mono - _pwOnSince) : 0;  // when it came back
+  uint64_t secs = 0;
+  if (_pw.since && back > _pw.since) secs = back - _pw.since;
+  else if (_pwLossValid && _pwOnSince >= _pwLossMono) secs = _pwOnSince - _pwLossMono;  // same boot
   memset(&_pw, 0, sizeof _pw);
   _p.erase(K_PW);
-  _pwOnRun = false;
+  _pwLossValid = false;
   char d[32];
   snprintf(d, sizeof d, "{\"s\":%llu}", (unsigned long long)secs);
   raise(Kind::PowerRestored, -1, s, d, out);
@@ -688,6 +703,7 @@ void Engine::raise(Kind k, int gf, const Sample& s, const char* d, Out& out) {
 
 void Engine::step(const Sample& s, Out& out) {
   Guard g(_mtx);
+  powerTrack(s);  // always: the supply's history does not depend on rules or pairing
   if (!s.paired || !_has) {
     resetEpisodes();
     return;
