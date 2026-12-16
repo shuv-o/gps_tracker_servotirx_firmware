@@ -4,10 +4,19 @@
 
 namespace watch {
 
-// Heartbeat older than its limit? Unsigned arithmetic stays correct when millis() wraps
-// (every 49.7 days). maxSilenceMs 0 = no heartbeat check (hardware watchdog only).
+// Heartbeat older than its limit? The signed difference stays correct when millis() wraps
+// (every 49.7 days) and when another task beats between our millis() read and the check
+// (other core or a higher-priority task): that beat is "in the future" (now - lastBeat
+// = -1 ms) and must count as fresh, not as a 49-day silence that reboots the tracker.
+// maxSilenceMs 0 = no heartbeat check (hardware watchdog only).
 inline bool stalled(uint32_t now, uint32_t lastBeat, uint32_t maxSilenceMs) {
-  return maxSilenceMs != 0 && (uint32_t)(now - lastBeat) > maxSilenceMs;
+  return maxSilenceMs != 0 && (int32_t)(now - lastBeat) > (int32_t)maxSilenceMs;
+}
+
+// Age of a heartbeat for display; a beat newer than `now` (see above) shows as 0.
+inline uint32_t beatAge(uint32_t now, uint32_t lastBeat) {
+  int32_t d = (int32_t)(now - lastBeat);
+  return d > 0 ? (uint32_t)d : 0;
 }
 
 // Internal heap too low or too fragmented for normal operation (TLS records, JSON

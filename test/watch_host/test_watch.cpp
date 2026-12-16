@@ -10,6 +10,10 @@ int main() {
   check(!watch::stalled(5000, 4294960000u, 30000), "millis() wrap, recent beat");
   check(watch::stalled(40000, 4294960000u, 30000), "millis() wrap, old beat");
   check(!watch::stalled(4000000000u, 0, 0), "limit 0 = hardware watchdog only");
+  check(!watch::stalled(1000, 1001, 30000), "beat 1 ms after our millis() read is fresh, not a stall");
+  check(!watch::stalled(5, 4294967295u + 7u, 30000), "beat after read across the wrap is fresh");
+  check(watch::beatAge(1000, 1002) == 0, "age of a newer beat shows 0");
+  check(watch::beatAge(1000, 400) == 600, "age of an older beat");
   // heap guard
   check(!watch::heapLow(150000, 60000), "normal heap");
   check(watch::heapLow(19000, 10000), "free below 20 KB");

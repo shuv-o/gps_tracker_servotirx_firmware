@@ -220,7 +220,7 @@ void tick() {
     if (watch::stalled(now, t.lastBeat, t.maxSilence)) {
       CNT_INC(task_stalls);
       LOGE(TAG, "task '%s' stalled %lu ms (note: %s) -> reboot with core dump", t.name,
-           (unsigned long)(now - t.lastBeat), t.note ? t.note : "");
+           (unsigned long)watch::beatAge(now, t.lastBeat), t.note ? t.note : "");
       strlcpy(s_rtc.stalledTask, t.name, sizeof s_rtc.stalledTask);
       strlcpy(s_rtc.stalledNote, t.note ? t.note : "", sizeof s_rtc.stalledNote);
       strlcpy(s_rtc.rebootWhy, "task stall", sizeof s_rtc.rebootWhy);
@@ -450,7 +450,7 @@ void printTasks(Print& out) {
   for (int i = 0; i < s_nTasks; i++) {
     TaskSlot& t = s_tasks[i];
     out.printf("%-10s %8u %8lums  %s\n", t.name, (unsigned)uxTaskGetStackHighWaterMark(t.handle),
-               (unsigned long)(now - t.lastBeat), t.note ? t.note : "");
+               (unsigned long)watch::beatAge(now, t.lastBeat), t.note ? t.note : "");
   }
   out.printf("internal free %u min %u largest %u | psram free %u min %u (of %u)\n", (unsigned)ESP.getFreeHeap(),
              (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap(), (unsigned)ESP.getFreePsram(),
