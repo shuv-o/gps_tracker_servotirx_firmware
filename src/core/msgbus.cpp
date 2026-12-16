@@ -1,6 +1,7 @@
 #include "core/msgbus.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <freertos/task.h>
 #include "core/clock.h"
 #include "core/counters.h"
 #include "core/dataclass.h"
@@ -10,6 +11,12 @@
 namespace bus {
 
 static QueueHandle_t s_q;
+static volatile TaskHandle_t s_consumer = nullptr;
+
+void setConsumer(void* taskHandle) { s_consumer = (TaskHandle_t)taskHandle; }
+static inline void wakeConsumer() {
+  if (TaskHandle_t t = s_consumer) xTaskNotifyGive(t);
+}
 static PrivateSink s_sink = nullptr;
 static volatile Tap s_tap = nullptr;
 
@@ -53,9 +60,10 @@ bool publish(const char* suffix, const char* payload, uint8_t qos, bool retain, 
   if (len > MAX_PAYLOAD) { LOGE("BUS", "payload too large (%u) for %s", (unsigned)len, suffix); return false; }
   OutMsg* m = make(suffix, payload, len, qos, retain, persist);
   if (!m) { CNT_INC(msg_dropped); return false; }
-  if (s_q && xQueueSend(s_q, &m, 0) == pdTRUE) return true;
+  if (s_q && xQueueSend(s_q, &m, 0) == pdTRUE) { wakeConsumer(); return true; }
   // RAM queue full (network down for a while) -> straight to flash
   bool ok = persist && offline::store(m);
+  if (ok) wakeConsumer();
   if (!ok) CNT_INC(msg_dropped);
   release(m);
   return ok;
@@ -82,6 +90,7 @@ bool eventDurable(const char* name, const char* detailJson) {
   if (!m) { CNT_INC(msg_dropped); return false; }
   bool ok = offline::store(m);  // the flash queue is sent first once MQTT is up
   release(m);
+  if (ok) wakeConsumer();
   if (!ok) return publish("event", buf, 1, false, true);
   return true;
 }

@@ -162,11 +162,18 @@ Rules that keep it stable:
     at least one tick per loop so a streaming modem cannot keep it spinning.
   - Console `obd` and `net` show the counters (interrupts / events, woken, timed out,
     polled, and NOT WORKING if a fallback took over).
-  Only one task waits on each source (OBD task: CAN, cell task: modem), and nothing else
-  sends those tasks notifications except `cell::exec()` (harmless early wake).
+  Only one task waits on each source (OBD task: CAN, cell task: modem). Other notifications
+  are deliberate early wakes: `cell::exec()` and `bus` (every queued message, RAM or flash,
+  `bus::setConsumer`) wake the cell task; OBD requests (DTC read/clear, rescan, raw TX,
+  sleep test) wake the OBD task.
+  - Idle waits (1.1.25, measured parked: cell ~20 -> ~5 wakes/s, OBD 20 SPI reads/s -> 1,
+    local 20 -> 1): the cell task waits 250 ms when parked and connected (50 / 20 ms
+    otherwise); the OBD task with the ignition off sleeps in `waitRx()` until a frame, a
+    request, the next probe / keep-awake check or 1 s (GNSS movement check), then 50 ms
+    for the burst to collect; with no chip (unplugged) it sleeps until the next try.
   - Local link: `post()` / `tap()` notify the local task after queueing, so BLE / TCP
-    events and live-stream items are handled at once; its 10 / 50 ms step stays for the
-    polled TCP side (`wifilink::poll`).
+    events and live-stream items are handled at once; its 10 / 50 ms step stays while the
+    app's Wi-Fi AP is up or a session is open (polled TCP side, `wifilink::poll`), else 1 s.
   - Console: 20 ms while bytes arrive (2 s after the last one), 200 ms when idle.
 - **Periodic loops use `waitPeriod()`** (`core/deadline.h`): `vTaskDelayUntil` for a fixed
   period without drift (app task 100 ms, loop task 1 s), but after an overrun it restarts

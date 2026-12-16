@@ -28,6 +28,19 @@ static const char* TAG = "OBD";
 static Tcan4550 s_can;
 static SemaphoreHandle_t s_mtx;
 static int s_hb = -1;
+static TaskHandle_t s_task = nullptr;  // the OBD task: requests wake it from its idle waits
+// A request from another task (console, server command, raw TX): wake the OBD task now
+// instead of after its idle wait (up to 1 s while the ignition is off, 5 s with no chip).
+static inline void wakeTask() {
+  if (TaskHandle_t t = s_task) xTaskNotifyGive(t);
+}
+// Idle wait that requests (wakeTask) cut short. Not for RX: use s_can.waitRx() for that.
+static inline void idleWait(uint32_t ms) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms ? ms : 1)); }
+// Milliseconds until millis() reaches `at` (0 if due), capped.
+static inline uint32_t msUntil(uint32_t at, uint32_t cap) {
+  int32_t d = (int32_t)(at - millis());
+  return d <= 0 ? 0 : (uint32_t)d > cap ? cap : (uint32_t)d;
+}
 static volatile State s_state = State::NoChip;
 
 // protocol
@@ -786,6 +799,7 @@ static void checkBus() {
 
 static void task(void*) {
   s_hb = sup::registerTask("obd", 60000);
+  s_task = xTaskGetCurrentTaskHandle();
   isotp::setHook(sniffHook);
   uint32_t nextProbe = 0, nextChipTry = 0, nextChipFull = 0;
   int32_t probeEveryS = cfg().obd_off_probe_s;  // ignition-off probe interval, grows while silent
@@ -871,15 +885,14 @@ static void task(void*) {
         checkSilentWhileDriving();
         // Must sleep: this task runs at priority 6 on core 1. Spinning here (chip absent
         // or unpowered) starved the "app" task and tripped the task watchdog every ~60 s.
-        if (!due(nextChipTry)) { vTaskDelay(pdMS_TO_TICKS(200)); break; }
+        // Wait for the next try (requests wake it); GNSS "silent while driving" is a 2-min
+        // check, so looking once a second is plenty.
+        if (!due(nextChipTry)) { idleWait(msUntil(nextChipTry, 1000)); break; }
         // Unplugged (on battery): a cheap ID read every 5 s notices the supply coming back
         // within seconds (power_restored duration, battery mode off). The full init with
         // reset pulses (~0.5 s) runs at once when the chip answers, else every 30 s.
         nextChipTry = after(5000);
-        if (s_vpow == VPow::Absent && !s_can.answers() && !due(nextChipFull)) {
-          vTaskDelay(pdMS_TO_TICKS(200));
-          break;
-        }
+        if (s_vpow == VPow::Absent && !s_can.answers() && !due(nextChipFull)) break;  // waits above
         nextChipFull = after(30000);
         sup::setNote(s_hb, "chip init");
         if (s_can.begin()) {
@@ -944,7 +957,20 @@ static void task(void*) {
             sup::setNote(s_hb, "ign off");
           }
         }
-        vTaskDelay(pdMS_TO_TICKS(50));
+        // Event-driven listening (1.1.25): sleep until a frame arrives (nINT), a request
+        // (wakeTask), the next probe or keep-awake check, or 1 s for the GNSS movement
+        // check - instead of reading the RX FIFO over SPI every 50 ms. After a frame, give
+        // the burst 50 ms to collect so "activity" (> 3 frames) means what it did before.
+        // If waitRx returns at once without a frame (nINT held low, polling fallback, a
+        // request) the old 50 ms period applies, so this can never spin.
+        {
+          uint32_t waitMs = msUntil(nextProbe, 1000);
+          uint32_t check = msUntil(nextAwakeCheck, 1000);
+          if (check < waitMs) waitMs = check;
+          uint32_t t0 = millis();
+          bool frame = s_can.waitRx(waitMs ? waitMs : 1);
+          if (frame || millis() - t0 < 20) vTaskDelay(pdMS_TO_TICKS(50));
+        }
         break;
       }
 
@@ -1101,13 +1127,14 @@ void healthJson(JsonObject o) {
   if (s_lastErr[0]) o["err"] = s_lastErr;
 }
 
-void requestDtcRead() { r_dtcRead = true; }
-void requestDtcClear() { r_dtcClear = true; }
-void requestRescan() { r_rescan = true; }
+void requestDtcRead() { r_dtcRead = true; wakeTask(); }
+void requestDtcClear() { r_dtcClear = true; wakeTask(); }
+void requestRescan() { r_rescan = true; wakeTask(); }
 void requestSleepTest(uint32_t holdS) {
   s_sleepTest[0] = 0;
   r_sleepHoldS = holdS > 900 ? 900 : holdS;
   r_sleepTest = true;
+  wakeTask();
 }
 const char* sleepTestResult() { return s_sleepTest; }
 void setSniff(bool on) { s_sniff = on; if (on) LOGW(TAG, "sniff on: OBD response IDs only while polling, all IDs while ignition off"); }
@@ -1115,7 +1142,9 @@ void setSniff(bool on) { s_sniff = on; if (on) LOGW(TAG, "sniff on: OBD response
 bool sendRaw(uint32_t id, bool ext, const uint8_t* data, uint8_t len) {
   RawTx r{id, ext, (uint8_t)min<uint8_t>(len, 8), {0}};
   memcpy(r.d, data, r.len);
-  return xQueueSend(s_rawQ, &r, 0) == pdTRUE;
+  if (xQueueSend(s_rawQ, &r, 0) != pdTRUE) return false;
+  wakeTask();
+  return true;
 }
 
 void print(Print& out) {

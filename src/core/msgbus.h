@@ -48,6 +48,9 @@ void setPrivateSink(PrivateSink sink);
 typedef void (*Tap)(const char* type, const char* payload, size_t len);
 void setTap(Tap tap);
 // Consumer side (cellular task)
+// The consumer task is notified (xTaskNotifyGive) whenever a message is queued (RAM or
+// flash), so it can idle long instead of polling the queue (1.1.25).
+void setConsumer(void* taskHandle);
 OutMsg* take(uint32_t waitMs);
 void release(OutMsg* m);
 size_t pending();

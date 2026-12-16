@@ -741,6 +741,7 @@ static void task(void*) {
   s_at.setDtrControl(modemhw::setAwake);
   mqtt::init();
   mqtt::setConnectedHook(onMqttConnected);
+  bus::setConsumer(xTaskGetCurrentTaskHandle());  // queued messages wake the idle wait
   setPhase(NetPhase::Off);
 
   uint32_t lastOnlineMs = millis();
@@ -788,11 +789,13 @@ static void task(void*) {
     deliver();
     if (s_phase >= NetPhase::Sim && !sup::safeMode()) gnss::step(s_at, on && mqtt::connected());
     sleepTick();
-    // Idle until the next step is due (50 / 20 ms) - or earlier when the modem sends
-    // something (URC, incoming MQTT) or another task queues a job (exec notifies). At least
-    // one tick, so a modem that streams data cannot keep this task spinning.
+    // Idle until the next step is due - or earlier when the modem sends something (URC,
+    // incoming MQTT), another task queues a job (exec notifies) or a message to send
+    // (bus::setConsumer). Parked and online, every step is seconds apart (GNSS gnss_park_s,
+    // signal checks, modem sleep after 2 s idle), so 250 ms; else 50 / 20 ms as before.
+    // At least one tick, so a modem that streams data cannot keep this task spinning.
     uint32_t idleFrom = millis();
-    s_at.waitRx(on ? 50 : 20);
+    s_at.waitRx(on ? (power::parked() && mqtt::connected() ? 250 : 50) : 20);
     if (millis() == idleFrom) vTaskDelay(1);
   }
 }

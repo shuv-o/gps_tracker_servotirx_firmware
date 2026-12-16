@@ -10,6 +10,7 @@
 #include "core/log.h"
 #include "core/msgbus.h"
 #include "core/supervisor.h"
+#include "drivers/wifi_radio.h"
 #include "fw_version.h"
 #include "services/cmd_class.h"
 #include "services/e2ee/e2ee.h"
@@ -405,9 +406,11 @@ static void task(void*) {
       lastTick = millis();
       blelink::tick();
     }
-    // the step period stays (TCP accept / reads are polled by wifilink::poll); queued
-    // events and stream items wake the task early (wake())
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(s_anyReady ? 10 : 50));
+    // the step period stays while the app's Wi-Fi AP is up or a session is open (TCP
+    // accept / reads are polled by wifilink::poll, handshake / idle timeouts); with
+    // neither, only BLE events matter and they wake the task (wake()): 1 s for blelink::tick
+    bool busy = s_anyReady || radio::apActive() || s_slots[0].s || s_slots[1].s;
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(s_anyReady ? 10 : busy ? 50 : 1000));
   }
 }
 
