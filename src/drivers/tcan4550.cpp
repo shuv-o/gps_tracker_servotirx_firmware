@@ -112,12 +112,66 @@ bool Tcan4550::wakeTest(uint32_t& pulseUs, uint32_t& wakeMs) {
   return alive() && keepAwake() >= 0;
 }
 
+// ---------------------------------------------------------------- RX interrupt (nINT)
+// nINT is active low and level driven: it stays low while any enabled flag is set. The
+// ISR only counts and notifies the waiting task; all SPI work stays in task context.
+static TaskHandle_t s_rxWaiter = nullptr;
+static volatile uint32_t s_irqs = 0;
+static uint32_t s_woken = 0, s_polled = 0, s_timeouts = 0, s_missed = 0;
+static bool s_isrAttached = false;
+static bool s_irqOk = true;  // false once the interrupt proved not to work: poll as before
+
+static void IRAM_ATTR canIntIsr() {
+  s_irqs = s_irqs + 1;
+  TaskHandle_t t = s_rxWaiter;
+  if (!t) return;
+  BaseType_t woke = pdFALSE;
+  vTaskNotifyGiveFromISR(t, &woke);
+  if (woke) portYIELD_FROM_ISR();
+}
+
+Tcan4550::RxWaitStats Tcan4550::rxWaitStats() { return {s_irqs, s_woken, s_polled, s_timeouts, s_irqOk}; }
+
+bool Tcan4550::rxPending() { return (rd(M_RXF0S) & 0x7F) != 0; }
+
+bool Tcan4550::waitRx(uint32_t timeoutMs) {
+  if (rxPending()) return true;
+  if (!timeoutMs) return false;
+  wr(M_IR, 1u);                    // W1C RF0N: nINT can rise, so the next frame gives a new edge
+  if (rxPending()) return true;    // a frame that came in meanwhile (its edge may be gone)
+  if (!s_isrAttached || !s_irqOk || digitalRead(PIN_CAN_INT) == LOW) {
+    s_polled++;                    // no usable edge: behave like the old 1-tick polling
+    vTaskDelay(1);
+    return rxPending();
+  }
+  s_rxWaiter = xTaskGetCurrentTaskHandle();
+  uint32_t irqsBefore = s_irqs;
+  TickType_t ticks = pdMS_TO_TICKS(timeoutMs);
+  bool notified = ulTaskNotifyTake(pdTRUE, ticks ? ticks : 1) > 0;
+  bool got = rxPending();
+  if (notified) s_woken++;
+  else {
+    s_timeouts++;
+    // a frame arrived but no interrupt: count it; several in a row with no interrupt ever
+    // seen = nINT is not usable on this board -> keep polling (logged once)
+    if (got && s_irqs == irqsBefore && ++s_missed >= 8 && s_irqs == 0) {
+      s_irqOk = false;
+      LOGW(TAG, "nINT never fired - falling back to polling the RX FIFO");
+    }
+  }
+  return got;
+}
+
 bool Tcan4550::begin() {
   pinMode(PIN_CAN_CS, OUTPUT);
   digitalWrite(PIN_CAN_CS, HIGH);
   pinMode(PIN_CAN_RST, OUTPUT);
   digitalWrite(PIN_CAN_RST, LOW);
   pinMode(PIN_CAN_INT, INPUT_PULLUP);
+  if (!s_isrAttached) {  // begin() is retried while unplugged: attach once
+    attachInterrupt(digitalPinToInterrupt(PIN_CAN_INT), canIntIsr, FALLING);
+    s_isrAttached = true;
+  }
   s_spi.begin(PIN_CAN_SCLK, PIN_CAN_MISO, PIN_CAN_MOSI, -1);
   s_spiReady = true;
   hardReset();
@@ -270,6 +324,9 @@ bool Tcan4550::configure(uint16_t kbps, bool listenOnly, bool acceptAll, bool no
 
   wr(M_IE, (1u << 0) | (1u << 25));  // RX FIFO0 new message, bus-off
   wr(M_ILE, 1);
+  // device-level flags (power-on, wake, supply faults) must not hold nINT low: they are read
+  // by keepAwake()/faultFlags() every 30 s; nINT is for M_CAN (RX, bus-off) only
+  wr(REG_DEV_IE, 0);
   wr(M_IR, rd(M_IR));
 
   if (!setMode(MODE_NORMAL)) {

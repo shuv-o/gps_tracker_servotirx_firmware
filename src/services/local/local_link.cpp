@@ -64,6 +64,12 @@ static DevIdentity s_ident;
 static Slot s_slots[2] = {Slot(Transport::Ble), Slot(Transport::Tcp)};
 static QueueHandle_t s_tapQ = nullptr;
 static QueueHandle_t s_evtQ = nullptr;
+// the local task: producers notify it after queueing, so it handles a transport event or a
+// live-stream item at once instead of at its next 10 / 50 ms step
+static TaskHandle_t s_task = nullptr;
+static inline void wake() {
+  if (s_task) xTaskNotifyGive(s_task);
+}
 static volatile bool s_evtOverflow[2] = {false, false};
 static volatile bool s_anyReady = false;
 static uint32_t s_refuseUntil = 0, s_backoffMs = 0;
@@ -101,7 +107,9 @@ static void tap(const char* type, const char* payload, size_t len) {
   if (xQueueSend(s_tapQ, &it, 0) != pdTRUE) {
     free(it.payload);
     CNT_INC(local_drop);
+    return;
   }
+  wake();
 }
 
 // ------------------------------------------------------------------ transport events
@@ -121,6 +129,7 @@ static void post(Transport t, uint8_t kind, const uint8_t* p, size_t n) {
     free(e.data);
     s_evtOverflow[(int)t] = true;
   }
+  wake();  // also after an overflow: the task closes that session
 }
 
 void transportUp(Transport t) { post(t, 0, nullptr, 0); }
@@ -396,7 +405,9 @@ static void task(void*) {
       lastTick = millis();
       blelink::tick();
     }
-    vTaskDelay(pdMS_TO_TICKS(s_anyReady ? 10 : 50));
+    // the step period stays (TCP accept / reads are polled by wifilink::poll); queued
+    // events and stream items wake the task early (wake())
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(s_anyReady ? 10 : 50));
   }
 }
 
@@ -405,7 +416,7 @@ void begin() {
   s_tapQ = xQueueCreate(TAP_DEPTH, sizeof(TapItem));
   bus::setTap(tap);
   // ECDH / ECDSA (mbedTLS) and JSON need a roomy stack
-  xTaskCreatePinnedToCore(task, "local", 12288, nullptr, 3, nullptr, 0);
+  xTaskCreatePinnedToCore(task, "local", 12288, nullptr, 3, &s_task, 0);
 }
 
 void print(Print& out) {

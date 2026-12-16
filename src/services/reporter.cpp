@@ -1,4 +1,5 @@
 #include <nvs.h>
+#include "core/deadline.h"
 #include "services/reporter.h"
 #include <ArduinoJson.h>
 #include <math.h>
@@ -455,6 +456,7 @@ static void updateLed() {
 static void task(void*) {
   s_hb = sup::registerTask("app", 30000);
   uint32_t tick = 0;
+  TickType_t last = xTaskGetTickCount();
   for (;;) {
     sup::beat(s_hb);
     led::tick();
@@ -471,7 +473,8 @@ static void task(void*) {
         s_lastHealthMs = millis();
       }
     }
-    vTaskDelay(pdMS_TO_TICKS(100));
+    // fixed 100 ms period (LED patterns, 1 s schedule every 10th): no drift by run time
+    waitPeriod(last, pdMS_TO_TICKS(100));
   }
 }
 

@@ -64,7 +64,11 @@ int request(Tcan4550& can, bool ext, uint32_t txId, const uint8_t* req, uint8_t 
   uint8_t pendingExt = 0;
 
   while (!due(deadline)) {
-    if (!can.receive(f)) { vTaskDelay(1); continue; }
+    if (!can.receive(f)) {
+      uint32_t left = deadline - millis();  // due() is false: deadline is still ahead
+      can.waitRx(left > 20 ? 20 : (left ? left : 1));  // sleeps until nINT (capped: watchdog feed, deadline)
+      continue;
+    }
     if (f.ext != ext || !isResponseId(ext, f.id) || (rxFilter && f.id != rxFilter) || (lockedId && f.id != lockedId)) {
       if (s_hook) s_hook(f);
       continue;

@@ -439,7 +439,7 @@ static int passiveListen(uint16_t kbps, uint32_t ms, bool* errors) {
   CanFrame f;
   while (millis() - t0 < ms) {
     while (s_can.receive(f)) { n++; sniffHook(f); }
-    vTaskDelay(pdMS_TO_TICKS(5));
+    s_can.waitRx(5);
   }
   CanStatus st = s_can.status();
   *errors = st.rec > 0 || (st.lec != 0 && st.lec != 7);
@@ -462,7 +462,11 @@ static bool probe(uint16_t kbps, bool ext) {
   uint32_t ecus[8];
   uint32_t t0 = millis();
   while (millis() - t0 < 300) {
-    if (!s_can.receive(rx)) { vTaskDelay(1); continue; }
+    if (!s_can.receive(rx)) {
+      uint32_t left = 300 - (millis() - t0);
+      s_can.waitRx(left > 20 ? 20 : (left ? left : 1));
+      continue;
+    }
     if (rx.ext == ext && isotp::isResponseId(ext, rx.id) && rx.data[1] == 0x41 && rx.data[2] == 0x00) {
       bool dup = false;
       for (int i = 0; i < n; i++) dup |= ecus[i] == rx.id;
@@ -1130,6 +1134,10 @@ void print(Print& out) {
     out.printf("  CAN TEC %u REC %u LEC %u %s%s%s  bus-offs %lu  detect attempts %lu  last error '%s'\n", st.tec, st.rec,
                st.lec, st.busOff ? "BUS-OFF " : "", st.errPassive ? "ERR-PASSIVE " : "", st.errWarn ? "WARN" : "",
                (unsigned long)s_busOffs, (unsigned long)s_detectAttempts, s_lastErr);
+    Tcan4550::RxWaitStats w = Tcan4550::rxWaitStats();
+    out.printf("  RX wait: nINT %s, interrupts %lu, woken %lu, timed out %lu, polled %lu\n",
+               w.irqOk ? "in use" : "NOT WORKING (polling)", (unsigned long)w.irqs, (unsigned long)w.woken,
+               (unsigned long)w.timeouts, (unsigned long)w.polled);
   }
 }
 

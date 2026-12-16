@@ -577,10 +577,12 @@ static void consoleTask(void*) {
   int hb = sup::registerTask("console", 35 * 60000UL, false);
   char line[640];
   size_t n = 0;
+  uint32_t lastRx = 0;
   s_con.println("\nconsole ready - type 'help'");
   for (;;) {
     sup::beat(hb);
     while (Serial.available()) {
+      lastRx = millis();
       char c = Serial.read();
       if (c == '\r' || c == '\n') {
         if (!n) continue;
@@ -595,7 +597,10 @@ static void consoleTask(void*) {
         line[n++] = c;
       }
     }
-    vTaskDelay(pdMS_TO_TICKS(20));
+    // 20 ms while someone is typing / a script is sending (2 s after the last byte), else
+    // 200 ms: the console is idle nearly always, and fewer wake-ups let the CPU rest. (The
+    // USB RX event would need Arduino's extra HWCDC event-loop task - not worth it here.)
+    vTaskDelay(pdMS_TO_TICKS(millis() - lastRx < 2000 ? 20 : 200));
   }
 }
 

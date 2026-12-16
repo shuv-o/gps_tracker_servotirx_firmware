@@ -66,11 +66,56 @@ bool AtResp::first(char* out, size_t outLen) const {
   return false;
 }
 
+// ---------------------------------------------------------------- RX event -> task
+// HardwareSerial::onReceive runs in Arduino's UART event task (one per port, started by
+// onReceive) on every RX event: FIFO threshold reached or the line idle for one symbol
+// after data. The callback only notifies the task waiting in waitRx().
+static TaskHandle_t s_rxWaiter = nullptr;
+static volatile uint32_t s_rxEvents = 0;
+static uint32_t s_woken = 0, s_waitTimeouts = 0, s_polled = 0, s_missed = 0;
+static bool s_eventsOk = true;
+
+static void onModemRx() {
+  s_rxEvents = s_rxEvents + 1;
+  TaskHandle_t t = s_rxWaiter;
+  if (t) xTaskNotifyGive(t);
+}
+
+AtChannel::RxWaitStats AtChannel::rxWaitStats() { return {s_rxEvents, s_woken, s_waitTimeouts, s_polled, s_eventsOk}; }
+
+bool AtChannel::waitRx(uint32_t timeoutMs) {
+  if (_port->available() > 0) return true;
+  if (!timeoutMs) return false;
+  if (!s_eventsOk) {
+    s_polled++;
+    vTaskDelay(1);
+    return _port->available() > 0;
+  }
+  s_rxWaiter = xTaskGetCurrentTaskHandle();
+  if (_port->available() > 0) return true;  // bytes that came between the checks
+  uint32_t before = s_rxEvents;
+  TickType_t ticks = pdMS_TO_TICKS(timeoutMs);
+  bool notified = ulTaskNotifyTake(pdTRUE, ticks ? ticks : 1) > 0;
+  bool got = _port->available() > 0;
+  if (notified) s_woken++;
+  else {
+    s_waitTimeouts++;
+    // data but no event, again and again, and never any event: the callback is not
+    // running (event task missing) -> poll as before, logged once
+    if (got && s_rxEvents == before && ++s_missed >= 8 && s_rxEvents == 0) {
+      s_eventsOk = false;
+      LOGW(TAG, "UART RX events not arriving - falling back to polling");
+    }
+  }
+  return got;
+}
+
 // ---------------------------------------------------------------- AtChannel
 void AtChannel::begin(HardwareSerial& port, int rxPin, int txPin, uint32_t baud) {
   _port = &port;
   _port->setRxBufferSize(8192);
   _port->begin(baud, SERIAL_8N1, rxPin, txPin);
+  _port->onReceive(onModemRx, false);  // every RX event (FIFO threshold or line idle)
   _err[0] = 0;
 }
 
@@ -97,9 +142,11 @@ AtChannel::ReadKind AtChannel::readLine(uint32_t timeoutMs, bool allowPrompt) {
       }
       if (_lineLen < sizeof(_line) - 1) _line[_lineLen++] = c;
     }
-    if (millis() - t0 >= timeoutMs) return NONE;
+    uint32_t spent = millis() - t0;
+    if (spent >= timeoutMs) return NONE;
     sup::feed();
-    vTaskDelay(1);
+    uint32_t left = timeoutMs - spent;
+    waitRx(left > 100 ? 100 : left);  // sleeps until bytes arrive (capped: watchdog feed)
   }
 }
 
@@ -126,7 +173,8 @@ size_t AtChannel::readRaw(uint8_t* dst, size_t n, uint32_t timeoutMs) {
       _lastRx = millis();
     } else {
       sup::feed();
-      vTaskDelay(1);
+      uint32_t left = timeoutMs - (millis() - t0);
+      if (left && left <= timeoutMs) waitRx(left > 100 ? 100 : left);
     }
   }
   return got;

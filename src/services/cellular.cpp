@@ -788,7 +788,12 @@ static void task(void*) {
     deliver();
     if (s_phase >= NetPhase::Sim && !sup::safeMode()) gnss::step(s_at, on && mqtt::connected());
     sleepTick();
-    vTaskDelay(pdMS_TO_TICKS(on ? 50 : 20));
+    // Idle until the next step is due (50 / 20 ms) - or earlier when the modem sends
+    // something (URC, incoming MQTT) or another task queues a job (exec notifies). At least
+    // one tick, so a modem that streams data cannot keep this task spinning.
+    uint32_t idleFrom = millis();
+    s_at.waitRx(on ? 50 : 20);
+    if (millis() == idleFrom) vTaskDelay(1);
   }
 }
 
@@ -808,6 +813,7 @@ bool exec(Job job, uint32_t timeoutMs) {
   (*sp)->fn = std::move(job);
   std::shared_ptr<JobBox> mine = *sp;  // keep alive even if we time out
   if (xQueueSend(s_jobQ, &sp, pdMS_TO_TICKS(1000)) != pdTRUE) { delete sp; return false; }
+  xTaskNotifyGive(s_task);  // wake the idle cell task now instead of at its next step
   return xSemaphoreTake(mine->done, pdMS_TO_TICKS(timeoutMs)) == pdTRUE;
 }
 
@@ -889,6 +895,10 @@ void print(Print& out) {
                n.blockedHttp);
   out.printf("  modem %s fw %s  IMEI %s  ICCID %s  VBAT %.2f V  %d C  RI pulses %lu\n", n.model, n.modemFw, n.imei,
              n.iccid, n.vbat, n.modemTemp, (unsigned long)modemhw::ringCount());
+  AtChannel::RxWaitStats w = AtChannel::rxWaitStats();
+  out.printf("  UART RX wait: events %s, %lu events, woken %lu, timed out %lu, polled %lu\n",
+             w.eventsOk ? "in use" : "NOT WORKING (polling)", (unsigned long)w.events, (unsigned long)w.woken,
+             (unsigned long)w.timeouts, (unsigned long)w.polled);
   out.printf("  modem sleep %s (modem_sleep=%ld, %s)  releases %lu  wakes %lu  wake failures %lu\n",
              s_at.released() ? "ALLOWED" : "held awake", (long)cfg().modem_sleep,
              power::parked() ? "parked" : "not parked", (unsigned long)s_sleepReleases,

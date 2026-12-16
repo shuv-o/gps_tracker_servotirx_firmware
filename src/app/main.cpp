@@ -14,6 +14,7 @@
 // =============================================================================
 #include <Arduino.h>
 #include <esp_heap_caps.h>
+#include "core/deadline.h"
 #include "core/clock.h"
 #include "core/runtime.h"
 #include "core/config.h"
@@ -105,9 +106,13 @@ void setup() {
   bus::event("boot", d);
 }
 
+// Arduino's loop task (priority 1, 12 KB stack, registered with the hardware watchdog in
+// setup()): the 1 s supervisor / power / runtime tick. waitPeriod keeps the period
+// fixed (no drift by the tick's own run time).
 void loop() {
+  static TickType_t s_last = xTaskGetTickCount();
   sup::tick();
   power::tick();
   runtime::tick();
-  delay(1000);
+  waitPeriod(s_last, pdMS_TO_TICKS(1000));
 }

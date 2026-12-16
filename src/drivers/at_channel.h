@@ -63,6 +63,12 @@ class AtChannel {
   void poll();
   // Quick "AT" check.
   bool ping(uint32_t timeoutMs = 600);
+  // Block the calling (cellular) task until UART bytes are buffered or timeoutMs passes.
+  // Event driven: the UART driver's RX event (FIFO threshold / line idle) runs onReceive ->
+  // task notification. Falls back to 1-tick polling if the event never comes.
+  bool waitRx(uint32_t timeoutMs);
+  struct RxWaitStats { uint32_t events, woken, timeouts, polled; bool eventsOk; };
+  static RxWaitStats rxWaitStats();
   // Raw passthrough for the debug console (bypasses parsing).
   void writeRaw(const char* s) { ensureAwake(); _port->print(s); }
 

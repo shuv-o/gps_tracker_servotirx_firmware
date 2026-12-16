@@ -29,6 +29,16 @@ class Tcan4550 {
   bool configure(uint16_t kbps, bool listenOnly, bool acceptAll, bool noRetransmit);
   bool send(const CanFrame& f);
   bool receive(CanFrame& f);          // non blocking
+  // Block the calling task until RX FIFO0 holds a frame or timeoutMs passes (true = frame
+  // waiting). Event driven: nINT (PIN_CAN_INT) falls on "new frame" -> ISR -> FreeRTOS task
+  // notification, so the OBD task sleeps instead of reading the FIFO over SPI every tick.
+  // Falls back to a 1-tick sleep while nINT is held low by another flag, and to polling for
+  // good if the interrupt never arrives (pin not wired / chip variant) - never slower than
+  // the old polling. Only one task (the OBD task) may wait.
+  bool waitRx(uint32_t timeoutMs);
+  // console: interrupts seen, waits woken by them, waits that fell back to polling
+  struct RxWaitStats { uint32_t irqs, woken, polled, timeouts; bool irqOk; };
+  static RxWaitStats rxWaitStats();
   CanStatus status();
   void recoverBusOff();
   bool alive();                       // SPI still talks to the chip
@@ -64,4 +74,5 @@ class Tcan4550 {
   bool setMode(uint32_t modeBits);
   bool enterInit();
   uint16_t _kbps = 0;
+  bool rxPending();
 };

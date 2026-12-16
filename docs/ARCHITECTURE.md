@@ -146,6 +146,32 @@ Rules that keep it stable:
 - No object > ~1 KB on a stack: static, member or heap (PSRAM). Reset big structs from a
   static empty instance, never `x = Big()`.
 - Long waits call `sup::feed()` (the AT driver does this automatically).
+- **Wait for events, do not poll** (FreeRTOS-native, 1.1.22). A task that waits for I/O
+  blocks on a task notification given by the I/O event, always with a timeout cap so the
+  watchdog is fed and deadlines hold, and always with a fallback to the old 1-tick polling:
+  - CAN RX: TCAN4550 nINT (GPIO4, active low) -> `canIntIsr` (IRAM, counts + notifies the
+    waiting OBD task) -> `Tcan4550::waitRx()`. Before sleeping it clears RF0N (W1C) and
+    re-checks the FIFO, so a frame that arrived meanwhile is never missed. DEV_IE = 0: only
+    M_CAN (RX, bus-off) drives nINT; device flags are read by keepAwake() every 30 s. While
+    nINT is held low (a flag still set) it sleeps 1 tick; if the interrupt never fires
+    (8 frames found after timeouts, 0 interrupts) it logs once and polls for good.
+  - Modem UART: `HardwareSerial::onReceive` (Arduino's UART event task, every RX event:
+    FIFO threshold or line idle) -> notifies the cell task waiting in `AtChannel::waitRx()`
+    (readLine / readRaw, capped at 100 ms). The cell task's idle step waits there too, and
+    `cell::exec()` notifies it, so URCs, incoming MQTT and queued jobs are handled at once;
+    at least one tick per loop so a streaming modem cannot keep it spinning.
+  - Console `obd` and `net` show the counters (interrupts / events, woken, timed out,
+    polled, and NOT WORKING if a fallback took over).
+  Only one task waits on each source (OBD task: CAN, cell task: modem), and nothing else
+  sends those tasks notifications except `cell::exec()` (harmless early wake).
+  - Local link: `post()` / `tap()` notify the local task after queueing, so BLE / TCP
+    events and live-stream items are handled at once; its 10 / 50 ms step stays for the
+    polled TCP side (`wifilink::poll`).
+  - Console: 20 ms while bytes arrive (2 s after the last one), 200 ms when idle.
+- **Periodic loops use `waitPeriod()`** (`core/deadline.h`): `vTaskDelayUntil` for a fixed
+  period without drift (app task 100 ms, loop task 1 s), but after an overrun it restarts
+  the period and yields one tick instead of catching up with back-to-back runs. The Arduino
+  loop task stays on purpose: it is the task registered with the hardware watchdog.
 
 ## End-to-end encryption (data path)
 ```
