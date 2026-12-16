@@ -32,3 +32,6 @@ test/usbout_host/build/
 # build - delete it after changing sdkconfig.defaults, or the old values stay
 sdkconfig.fleet_tracker_idf
 sdkconfig.fleet_tracker_idf.old
+
+# soak runs (tools/soak_monitor.py): days of console logs, kept locally
+soak-logs/
