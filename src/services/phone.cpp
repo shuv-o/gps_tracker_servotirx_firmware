@@ -39,7 +39,7 @@ static uint16_t s_used = 0, s_total = 0;  // SIM storage, from the last sweep
 static bool s_storageKnown = false;
 static uint32_t s_rx = 0, s_bad = 0, s_other = 0, s_kept = 0, s_calls = 0, s_rejected = 0, s_unsealed = 0;
 
-// ---- SMS control / SMS alerts / USSD (since 1.1.29). s_mtx guards everything below that
+// ---- SMS control / SMS alerts / USSD (since 1.2.0). s_mtx guards everything below that
 // other tasks touch: settings, the SMS outbox, the budget and the USSD request.
 static std::mutex s_mtx;
 typedef std::lock_guard<std::mutex> Lock;

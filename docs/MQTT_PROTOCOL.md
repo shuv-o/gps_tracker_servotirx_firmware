@@ -80,7 +80,7 @@ after reconnect, so `ts` can be in the past. Order by `ts`, not by arrival time.
 ### Offline queue (since 1.1.13; `src/services/offline_logic.h`, `offline_store.cpp`)
 
 * **Two queues** in LittleFS. *Priority*: sealed `e2e/alert`, `e2e/event` (ignition,
-  trips, harsh driving), `e2e/dtc`, `e2e/sms` and `e2e/call` (1.1.28), `e2e/ussd` (1.1.29) - small and rare, the ones an owner must not lose.
+  trips, harsh driving), `e2e/dtc`, `e2e/sms` and `e2e/call` (1.1.28), `e2e/ussd` (1.2.0) - small and rare, the ones an owner must not lose.
   *Main*: everything else (positions, OBD, info, health, plaintext ops events - a crash
   loop's thousands of `boot` events must not push alerts out). After reconnect the
   priority queue is sent first, then the main queue, each oldest-first.
@@ -446,7 +446,7 @@ recorded (counter `call_unsealed`). Counters `call_rx`, `call_rejected`.
 and PDU hex lines are replaced in the AT trace whether paired or not. No notification is
 sent (the server sees only that an `sms` / `call` envelope arrived - metadata).
 
-### SMS control, SMS alerts and USSD (since 1.1.29; `services/phone.cpp`, rules `services/phone_ctl.cpp`)
+### SMS control, SMS alerts and USSD (since 1.2.0; `services/phone.cpp`, rules `services/phone_ctl.cpp`)
 Three owner-controlled uses of the SIM. All are **off** until an owner / admin switches them
 on in the portal (E2EE command `phone set`, signer **org**). Host test `test/sms_host/test_phone.cpp`.
 

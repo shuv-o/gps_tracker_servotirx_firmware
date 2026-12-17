@@ -13,7 +13,7 @@
 // Numbers and text are personal data: never logged (privacy::personalAtLine redacts the AT
 // trace), console output shows counters only.
 //
-// Since 1.1.29 also (docs/MQTT_PROTOCOL.md "SMS control, SMS alerts and USSD"; rules in
+// Since 1.2.0 also (docs/MQTT_PROTOCOL.md "SMS control, SMS alerts and USSD"; rules in
 // phone_ctl.h):
 //   * SMS commands "LOC|STATUS|HELP <PIN>" from authorized numbers are answered by SMS
 //     (works with no internet); the inbox copy is masked ("LOC ****");
