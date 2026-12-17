@@ -1,5 +1,6 @@
 // Alerts service - device glue (NVS, samples, sealing). Rules: alert_engine.h.
 #include "services/alerts/alerts.h"
+#include "services/phone.h"
 #include "core/psram.h"
 #include <new>
 
@@ -92,6 +93,7 @@ static void emit(Out& out) {
     // sealed into e2e/alert (QoS 1, persisted offline); withheld if pairing just ended
     if (bus::publishPrivate("alert", a.c_str(), 1, false, true)) CNT_INC(alert_raised);
     else LOGW(TAG, "alert not queued");
+    phone::notifyAlert(a.c_str());  // SMS alert, if the owner chose this kind (docs/ALERTS.md §7)
     std::fill(a.begin(), a.end(), '\0');
   }
   out.clear();

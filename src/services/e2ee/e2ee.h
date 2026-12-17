@@ -22,6 +22,7 @@ namespace e2ee {
 bool begin();                                    // setup(): after offline::begin() + bus::begin()
 void tick();                                     // cellular task loop (self-throttled)
 bool paired();
+std::string pinnedOrg();                       // "" when unpaired (services/phone settings owner)
 void infoJson(JsonObject o);                     // info.e2ee (public keys only)
 void onPair(const char* json, size_t len);       // <root>/<id>/pair
 void onCmd(const char* json, size_t len);        // <root>/<id>/e2e/cmd

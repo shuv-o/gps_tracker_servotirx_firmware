@@ -80,7 +80,7 @@ after reconnect, so `ts` can be in the past. Order by `ts`, not by arrival time.
 ### Offline queue (since 1.1.13; `src/services/offline_logic.h`, `offline_store.cpp`)
 
 * **Two queues** in LittleFS. *Priority*: sealed `e2e/alert`, `e2e/event` (ignition,
-  trips, harsh driving), `e2e/dtc`, `e2e/sms` and `e2e/call` (1.1.28) - small and rare, the ones an owner must not lose.
+  trips, harsh driving), `e2e/dtc`, `e2e/sms` and `e2e/call` (1.1.28), `e2e/ussd` (1.1.29) - small and rare, the ones an owner must not lose.
   *Main*: everything else (positions, OBD, info, health, plaintext ops events - a crash
   loop's thousands of `boot` events must not push alerts out). After reconnect the
   priority queue is sent first, then the main queue, each oldest-first.
@@ -109,7 +109,7 @@ after reconnect, so `ts` can be in the past. Order by `ts`, not by arrival time.
 | `event` | 1 | no | ops events (see below) |
 | `cmd/resp` | 1 | no | reply to a plaintext command |
 | `keyx` | 1 | yes | E2EE key announcement (signed DEK, see *End-to-end encryption*) |
-| `e2e/<type>` | 1 | no | E2EE envelope; `type` ∈ `loc obd dtc event info cmdresp log alert diag sms call` |
+| `e2e/<type>` | 1 | no | E2EE envelope; `type` ∈ `loc obd dtc event info cmdresp log alert diag sms call ussd` |
 | `pair/resp` | 1 | no | E2EE PairResponse |
 
 **E2EE-class data is never published in plaintext.** `loc`, `obd`, `dtc`, the vehicle
@@ -446,6 +446,91 @@ recorded (counter `call_unsealed`). Counters `call_rx`, `call_rejected`.
 and PDU hex lines are replaced in the AT trace whether paired or not. No notification is
 sent (the server sees only that an `sms` / `call` envelope arrived - metadata).
 
+### SMS control, SMS alerts and USSD (since 1.1.29; `services/phone.cpp`, rules `services/phone_ctl.cpp`)
+Three owner-controlled uses of the SIM. All are **off** until an owner / admin switches them
+on in the portal (E2EE command `phone set`, signer **org**). Host test `test/sms_host/test_phone.cpp`.
+
+> **An SMS is not end-to-end encrypted.** It travels through the mobile operator in plain
+> text. The SMS command replies and SMS alerts below are the one place where the tracker
+> sends vehicle data outside an E2EE envelope - only to numbers the owner entered, only
+> when the owner switched it on. Servotrix's server is not involved (the tracker sends the
+> SMS itself). Immobilizer and guard arming state are never put in an SMS.
+
+**Settings** (`phone set`, args = JSON; `phone get` answers the same without the PIN;
+`phone clear`). Stored in NVS `phone`, bound to the organization that set them: after a
+transfer to another organization they are inert until the new owner saves their own, and
+the E2EE factory reset erases them.
+```json
+{"v":1,"name":"DHA-METRO-1004","tz":360,"pin":"4821","cmd":true,"auth":["+8801712345678"],
+ "notify":true,"to":["+8801712345678"],"kinds":["power_cut","guard_move","tow"],
+ "when":"offline","loc":true,"max_day":20}
+```
+| key | meaning |
+|---|---|
+| `name`, `tz` | vehicle name (≤ 48 bytes UTF-8) and local-time offset in minutes (−720..840) used in the texts |
+| `cmd`, `pin`, `auth` | SMS commands on; PIN 4-8 digits (not 1111 / 1234 / 9876-style); up to 5 authorized numbers. `pin` may be omitted to keep the stored one (`phone get` returns only `pin_set`) |
+| `notify`, `to`, `kinds` | SMS alerts on; up to 3 numbers; alert kinds (ALERTS.md §2 names) |
+| `when` | `always`, or `offline` = only while the tracker has no portal connection |
+| `loc` | add a map link to SMS alerts |
+| `max_day` | SMS budget per 24 h, 1..100 (default 20); also at most 10 per hour, hard limit |
+
+Unknown keys, invalid numbers, weak PINs etc. are refused (`ok:false` + reason). `phone get`
+adds `"set":true|false` and `sent_day` (SMS sent in the last 24 h).
+
+**SMS commands** - work with **no internet** at all. An SMS from an authorized number whose
+text is exactly `<COMMAND> <PIN>` is answered by SMS:
+
+| command | reply |
+|---|---|
+| `LOC <PIN>` (or `WHERE`) | position + time + source (GPS / network ±m / cell / last known), map link, speed, ignition |
+| `STATUS <PIN>` | vehicle power (or UNPLUGGED, on tracker battery), ignition / engine / speed, GPS fix, operator + signal, internet ok / NO internet, map link |
+| `HELP <PIN>` | the command list |
+
+Numbers match in national and international form (last 10 digits). Caller ids can be
+spoofed, hence the PIN. A wrong PIN gets **no reply**; 5 wrong PINs from one number in an
+hour lock that number for an hour, 15 from any numbers lock all commands for an hour.
+Replies count against the budget (over budget: no reply). Other SMS from authorized numbers
+(and everything from other numbers) are ordinary inbox SMS. The inbox copy of a command is
+masked and carries the outcome:
+```json
+{"ts":1762339200,"sent":1762339195,"from":"+8801712345678","text":"LOC ****","cmd":{"c":"loc","st":"replied"}}
+```
+`st` = `replied` (answer queued), `bad_pin`, `locked`, `limited` (over budget), `busy`
+(outbox full). A command SMS is deleted from the SIM even if its inbox copy cannot be queued
+(it must not be answered twice).
+
+**SMS alerts.** Every on-device alert (`alert` above) whose kind is in `kinds` is also sent as
+an SMS to each `to` number (`when: offline`: only while the portal connection is down), e.g.
+`DHA-METRO-1004: Tracker unplugged from vehicle power (17 Dec 10:00)` + map link if `loc`.
+
+**Sending.** One outbox of 8 SMS in the cellular task; PDU mode `AT+CMGS` (GSM 7-bit, or
+UCS-2 when the text needs it; up to 3 concatenated parts), 3 tries. Counters `sms_tx`,
+`sms_tx_fail`, `sms_limited`, `sms_cmd`, `sms_cmd_refused`; console `phone`.
+
+**USSD** (E2EE command, class admin, signer **org**; feature `remote_commands`):
+`ussd send <code>` (`*123#`: digits `* # +`, ends with `#`), `ussd reply <text>` (menu
+answer, 1-64 printable characters), `ussd cancel`. The command answers at once (`ussd
+queued`, or `ussd busy` / `no USSD menu open` / a menu is open - reply or cancel it first);
+the network's answer follows as a sealed
+`e2e/ussd`:
+```json
+{"ts":1762339200,"req":"<command id>","act":"send","st":"menu","code":"*123#","text":"1. Balance\n2. Packs"}
+```
+| field | meaning |
+|---|---|
+| `req` | id of the command it answers (`""` for a network-initiated message, `act` `net`) |
+| `act` | `send`, `reply`, `cancel`, `net` |
+| `st` | `menu` (session open: reply within ~3 min), `done`, `ended` (network ended it), `other`, `unsupported`, `timeout`, `cancelled`, `expired` (menu closed after 3 min), `error` |
+| `code` / `in` | what was dialled: the code; a menu reply, shown as `*` when it is 4+ digits (likely a PIN) |
+| `text` | the network's text, UTF-8 (`\n` between menu lines) |
+| `err` | reason for `error` / `timeout` |
+
+One session at a time (the modem cannot run two). While it runs the modem character set is
+`UCS2` (`AT+CSCS`), so a multi-line menu arrives as one hex line; it returns to `IRA` after.
+Answer wait 40 s (60 s on 2G). Codes, menus and replies are never logged (`AT+CUSD` /
+`+CUSD` are redacted in the AT trace). USB console `ussd send|reply|cancel` for hardware
+tests (the answer is printed to the log only while unpaired).
+
 ### Immobilizer (`immobilize on|off|status`)
 Normative: web portal `docs/DIAGNOSTICS.md` §2. A relay on a tracker GPIO cuts the starter /
 fuel circuit. **Not fitted by default**: `immob_gpio -1` → every `immobilize` command answers
@@ -537,8 +622,8 @@ The command set is the same as the USB console – send `help`. The most useful 
 |---|---|---|---|
 | ops | `status net obd mqtt tasks counters queue logs log config list/get modem rat report ver can help` | yes – once paired, positions / cell ids / VIN / trip in the output are replaced by `<e2ee>` | signer group or org |
 | ops-admin | `reboot ota config set/reset queue clear log <n> mqtt reconnect/newpass modem recover rat <m> safemode <x> gps <restart>` | yes | signer **org** |
-| member | `gnss gps pids dtc dtc read alerts diag immobilize status` | only while unpaired (`diag`: never ³) | signer group or org |
-| admin | `dtc clear at can <args> immobilize on/off geofence` | only while unpaired (`immobilize`: never ³) | signer **org** |
+| member | `gnss gps pids dtc dtc read alerts diag immobilize status phone get` | only while unpaired (`diag`: never ³) | signer group or org |
+| admin | `dtc clear at can <args> immobilize on/off geofence ussd phone set/clear` | only while unpaired (`immobilize`, `ussd`, `phone set/clear`: never ³) | signer **org** |
 | local | `e2ee ...`, `config set immob_*` | never | never (USB console only) |
 
 ³ `cmdclass::e2eOnly`: `diag` (its result is a sealed report) and `immobilize` other than

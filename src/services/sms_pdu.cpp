@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <vector>
+
 namespace sms {
 namespace {
 
@@ -281,6 +283,20 @@ bool parseClip(const char* line, char* out, size_t cap) {
   const char* e = strchr(q + 1, '"');
   if (!e) return true;
   size_t k = 0;
+  // While a USSD session runs the character set is UCS2 (phone.cpp) and the modem prints
+  // the number as UCS-2 hex ("002B0038..."): decode it when every unit is 00xx.
+  size_t len = (size_t)(e - q - 1);
+  bool ucs2 = len >= 8 && len % 4 == 0;
+  for (const char* s = q + 1; ucs2 && s < e; s += 4)
+    ucs2 = s[0] == '0' && s[1] == '0' && hexVal(s[2]) >= 0 && hexVal(s[3]) >= 0;
+  if (ucs2) {
+    for (const char* s = q + 1; s < e && k + 1 < cap; s += 4) {
+      char c = (char)(hexVal(s[2]) * 16 + hexVal(s[3]));
+      if ((c >= '0' && c <= '9') || c == '+' || c == '*' || c == '#') out[k++] = c;
+    }
+    out[k] = 0;
+    return true;
+  }
   for (const char* s = q + 1; s < e && k + 1 < cap; s++)
     if ((*s >= '0' && *s <= '9') || *s == '+' || *s == '*' || *s == '#') out[k++] = *s;  // digits only
   out[k] = 0;
@@ -342,6 +358,205 @@ bool CallTracker::finish(uint32_t now, char* number, size_t cap) {
   _haveLast = true;
   _lastEnd = now;
   return isNew;
+}
+
+// ---------------------------------------------------------------- outgoing (SMS-SUBMIT)
+namespace {
+
+// UTF-8 -> code points (invalid sequences become U+FFFD). Returns the count (<= cap).
+size_t utf8Decode(const char* s, uint32_t* cp, size_t cap) {
+  size_t n = 0;
+  const unsigned char* p = (const unsigned char*)s;
+  while (*p && n < cap) {
+    uint32_t c = *p;
+    int extra = c < 0x80 ? 0 : (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : -1;
+    if (extra < 0) { cp[n++] = 0xFFFD; p++; continue; }
+    if (extra) c &= (0x3F >> extra);
+    p++;
+    bool ok = true;
+    for (int i = 0; i < extra; i++) {
+      if ((*p & 0xC0) != 0x80) { ok = false; break; }
+      c = (c << 6) | (*p++ & 0x3F);
+    }
+    if (!ok || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) c = 0xFFFD;
+    cp[n++] = c;
+  }
+  return n;
+}
+
+// Code point -> GSM 7-bit septets (1, or 2 with the 0x1B escape). 0 = not in the alphabet.
+int toGsm7(uint32_t c, uint8_t* out) {
+  if (c == '\f') { out[0] = 0x1B; out[1] = 0x0A; return 2; }
+  for (int i = 0; i < 128; i++)
+    if (GSM7[i] == c && i != 0x1B) { out[0] = (uint8_t)i; return 1; }
+  static const uint8_t EXT[] = {0x14, 0x28, 0x29, 0x2F, 0x3C, 0x3D, 0x3E, 0x40, 0x65};
+  for (uint8_t e : EXT)
+    if (gsm7Ext(e) == c) { out[0] = 0x1B; out[1] = e; return 2; }
+  return 0;
+}
+
+void hexByte(std::string& o, uint8_t b) {
+  static const char H[] = "0123456789ABCDEF";
+  o += H[b >> 4];
+  o += H[b & 15];
+}
+
+// Pack septets into octets, the first septet starting at bit `fill` (UDH alignment).
+void pack7(const uint8_t* s, size_t n, unsigned fill, std::string& o) {
+  uint32_t acc = 0;
+  unsigned bits = fill;
+  for (size_t i = 0; i < n; i++) {
+    acc |= (uint32_t)(s[i] & 0x7F) << bits;
+    bits += 7;
+    while (bits >= 8) { hexByte(o, (uint8_t)acc); acc >>= 8; bits -= 8; }
+  }
+  if (bits) hexByte(o, (uint8_t)acc);
+}
+
+}  // namespace
+
+size_t encodeSubmit(const char* number, const char* text, uint8_t ref, Submit* out, size_t maxParts,
+                    const char** err) {
+  const char* dummy;
+  if (!err) err = &dummy;
+  *err = "";
+  if (!number || !text || !out || maxParts == 0) { *err = "bad args"; return 0; }
+  // destination: optional '+', 3..20 digits
+  const char* d = number[0] == '+' ? number + 1 : number;
+  size_t nd = strlen(d);
+  if (nd < 3 || nd > 20) { *err = "bad number"; return 0; }
+  for (size_t i = 0; i < nd; i++)
+    if (d[i] < '0' || d[i] > '9') { *err = "bad number"; return 0; }
+
+  // heap, bounded (the cellular task stack cannot hold ~6 KB of scratch)
+  static constexpr size_t MAXCP = 640;
+  std::vector<uint32_t> cpv(MAXCP);
+  uint32_t* cp = cpv.data();
+  size_t ncp = utf8Decode(text, cp, MAXCP);
+  if (ncp == 0) { *err = "empty text"; return 0; }
+  if (text[0] && ncp == MAXCP) { *err = "text too long"; return 0; }
+
+  // GSM 7-bit if every character fits, else UCS-2.
+  std::vector<uint8_t> septv(MAXCP * 2);
+  uint8_t* sept = septv.data();
+  size_t ns = 0;
+  bool gsm = true;
+  for (size_t i = 0; i < ncp && gsm; i++) {
+    uint8_t b[2];
+    int k = toGsm7(cp[i], b);
+    if (!k) gsm = false;
+    for (int j = 0; j < k; j++) sept[ns++] = b[j];
+  }
+  std::vector<uint16_t> unitsv(gsm ? 0 : MAXCP * 2);
+  uint16_t* units = unitsv.data();
+  size_t nu = 0;
+  if (!gsm)
+    for (size_t i = 0; i < ncp; i++) {
+      uint32_t c = cp[i];
+      if (c >= 0x10000) {
+        c -= 0x10000;
+        units[nu++] = (uint16_t)(0xD800 | (c >> 10));
+        units[nu++] = (uint16_t)(0xDC00 | (c & 0x3FF));
+      } else {
+        units[nu++] = (uint16_t)c;
+      }
+    }
+
+  // Split into parts: single 160 septets / 70 units, concatenated 153 / 67 per part, never
+  // splitting an escape pair or a surrogate pair.
+  size_t start[8], len[8], parts = 0;
+  size_t total = gsm ? ns : nu, single = gsm ? 160 : 70, per = gsm ? 153 : 67;
+  if (total <= single) {
+    start[0] = 0; len[0] = total; parts = 1;
+  } else {
+    size_t pos = 0;
+    while (pos < total) {
+      if (parts >= maxParts || parts >= 8) { *err = "text too long"; return 0; }
+      size_t l = total - pos < per ? total - pos : per;
+      if (pos + l < total) {
+        if (gsm && sept[pos + l - 1] == 0x1B) l--;
+        if (!gsm && (units[pos + l - 1] & 0xFC00) == 0xD800) l--;
+      }
+      start[parts] = pos; len[parts] = l; parts++;
+      pos += l;
+    }
+  }
+  if (parts > maxParts) { *err = "text too long"; return 0; }
+
+  for (size_t p = 0; p < parts; p++) {
+    std::string& o = out[p].hex;
+    o = "00";  // SMSC: use the one stored on the SIM
+    std::string t;
+    bool udh = parts > 1;
+    hexByte(t, (uint8_t)(0x01 | (udh ? 0x40 : 0)));  // SMS-SUBMIT, no validity period
+    hexByte(t, 0x00);                                // TP-MR (the modem assigns it)
+    hexByte(t, (uint8_t)nd);
+    hexByte(t, number[0] == '+' ? 0x91 : 0x81);
+    for (size_t i = 0; i < nd; i += 2) {
+      uint8_t lo = (uint8_t)(d[i] - '0'), hi = i + 1 < nd ? (uint8_t)(d[i + 1] - '0') : 0x0F;
+      hexByte(t, (uint8_t)(hi << 4 | lo));
+    }
+    hexByte(t, 0x00);              // TP-PID
+    hexByte(t, gsm ? 0x00 : 0x08);  // TP-DCS
+    std::string ud;
+    if (udh) {
+      hexByte(ud, 0x05); hexByte(ud, 0x00); hexByte(ud, 0x03);
+      hexByte(ud, ref); hexByte(ud, (uint8_t)parts); hexByte(ud, (uint8_t)(p + 1));
+    }
+    if (gsm) {
+      // 6 header octets = 48 bits -> 1 fill bit, the text starts at septet 7
+      hexByte(t, (uint8_t)(len[p] + (udh ? 7 : 0)));
+      std::string packed;
+      pack7(sept + start[p], len[p], udh ? 1 : 0, packed);  // after the header: 1 fill bit
+      t += ud;
+      t += packed;
+    } else {
+      hexByte(t, (uint8_t)(len[p] * 2 + (udh ? 6 : 0)));
+      t += ud;
+      for (size_t i = 0; i < len[p]; i++) { hexByte(t, (uint8_t)(units[start[p] + i] >> 8)); hexByte(t, (uint8_t)units[start[p] + i]); }
+    }
+    out[p].tpduLen = (unsigned)(t.size() / 2);
+    o += t;
+  }
+  return parts;
+}
+
+bool ucs2HexToUtf8(const char* hex, char* out, size_t cap) {
+  if (!hex || !out || cap == 0) return false;
+  Utf8 w(out, cap);
+  size_t n = strlen(hex);
+  if (n % 4) return false;
+  for (size_t i = 0; i < n; i++)
+    if (hexVal(hex[i]) < 0) return false;
+  for (size_t i = 0; i < n; i += 4) {
+    uint32_t u = (uint32_t)(hexVal(hex[i]) << 12 | hexVal(hex[i + 1]) << 8 | hexVal(hex[i + 2]) << 4 | hexVal(hex[i + 3]));
+    if ((u & 0xFC00) == 0xD800 && i + 8 <= n) {
+      uint32_t l = (uint32_t)(hexVal(hex[i + 4]) << 12 | hexVal(hex[i + 5]) << 8 | hexVal(hex[i + 6]) << 4 | hexVal(hex[i + 7]));
+      if ((l & 0xFC00) == 0xDC00) { w.put(0x10000 + ((u - 0xD800) << 10) + (l - 0xDC00)); i += 4; continue; }
+    }
+    if ((u & 0xF800) == 0xD800) u = 0xFFFD;  // lone surrogate
+    if (u == '\r') continue;                 // menus use CR LF: keep LF only
+    w.put(u);
+  }
+  return !w.full;
+}
+
+bool utf8ToUcs2Hex(const char* text, std::string& out) {
+  out.clear();
+  uint32_t cp[200];
+  size_t n = utf8Decode(text ? text : "", cp, 200);
+  if (text && strlen(text) && n == 200) return false;
+  for (size_t i = 0; i < n; i++) {
+    uint32_t c = cp[i];
+    if (c >= 0x10000) {
+      c -= 0x10000;
+      uint16_t hi = (uint16_t)(0xD800 | (c >> 10)), lo = (uint16_t)(0xDC00 | (c & 0x3FF));
+      hexByte(out, (uint8_t)(hi >> 8)); hexByte(out, (uint8_t)hi); hexByte(out, (uint8_t)(lo >> 8)); hexByte(out, (uint8_t)lo);
+    } else {
+      hexByte(out, (uint8_t)(c >> 8)); hexByte(out, (uint8_t)c);
+    }
+  }
+  return true;
 }
 
 }  // namespace sms

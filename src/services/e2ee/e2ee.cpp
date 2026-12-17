@@ -19,6 +19,7 @@
 #include "services/immob/immob.h"
 #include "services/obd/obd.h"
 #include "services/offline_store.h"
+#include "services/phone.h"
 #include "services/reporter.h"
 
 namespace e2ee {
@@ -104,6 +105,8 @@ void tick() {
 
 bool paired() { return s_ok && s_eng.paired(); }
 
+std::string pinnedOrg() { return s_ok ? s_eng.pinnedOrg() : std::string(); }
+
 void infoJson(JsonObject o) {
   if (s_ok) s_eng.infoJson(o);
 }
@@ -129,6 +132,7 @@ bool execCommand(const std::string& id, const std::string& line, const std::stri
   if (first("alerts")) return alerts::command(line, args, out);
   if (first("diag")) return obd::diagCommand(id, line, out);
   if (first("immobilize")) return immob::command(line, out);
+  if (first("ussd") || (first("phone") && line.size() > 5)) return phone::command(id, line, args, out);
   String o;
   bool ok = cmd::runCaptured(line.c_str(), o);
   out.assign(o.c_str(), o.length());
@@ -247,6 +251,7 @@ void console(int argc, char** argv, Print& out) {
     immob::factoryReset();  // DIAGNOSTICS.md §2 rule 4: relay released, state erased
     bool ok = s_eng.factoryReset();
     alerts::eraseAll();  // fences / rules / rev belong to the previous owner
+    phone::eraseAll();   // SMS control numbers / PIN too
     out.println(ok ? "E2EE keys, pins and DEKs erased; new identity generated - print a new label "
                      "('e2ee pairing-code')"
                    : "factory reset FAILED (see log)");

@@ -14,7 +14,7 @@ static const char* const URC_PREFIXES[] = {
     "+CMQTTCONNLOST", "+CMQTTNONET", "+CMQTTRXSTART", "+CMQTTPING", "+CMTI", "+CGEV", "RING", "*ATREADY",
     "RDY", "+CPIN", "SMS DONE", "PB DONE", "+CGNSSPWR", "NO CARRIER", "+CREG", "+CEREG", "+CGREG",
     "+CTZV", "*PSUTTZ", "DST:", "+HTTP_PEER_CLOSED", "+HTTP_NONET_EVENT", "+IPCLOSE", "+CIPEVENT",
-    "+CLIP", "+CPMUTEMP", "+NETCLOSE",
+    "+CLIP", "+CPMUTEMP", "+NETCLOSE", "+CUSD",
     "$"};  // NMEA (AT+CGNSSTST=1 sky window, services/gnss_sky.h): never part of a response
 
 // ---------------------------------------------------------------- AtResp
@@ -324,7 +324,9 @@ void AtChannel::sendCmd(const char* fmt, va_list ap) {
     _cmdPrefix[i] = 0;
   }
   _err[0] = 0;
-  LOGV(TAG, ">> %s", buf);
+  // USSD codes / replies (AT+CUSD) are personal: same filter as the received lines
+  LOGV(TAG, ">> %s",
+       privacy::personalAtLine(buf) || (privacy::active() && privacy::sensitiveAtLine(buf)) ? privacy::REDACTED : buf);
   _port->print(buf);
   _port->print('\r');
   _lastTx = millis();

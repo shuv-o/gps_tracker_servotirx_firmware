@@ -854,6 +854,13 @@ static void testClassifier() {
   CHECK(e2eOnly("immobilize on") && e2eOnly("IMMOBILIZE off") && e2eOnly("diag read") && !e2eOnly("immobilize status") &&
             e2eOnly("immobilize") && !e2eOnly("dtc clear confirm") && !e2eOnly("status"),
         "e2e-only commands");
+  // SIM (services/phone): USSD and SMS settings are admin + E2EE only; reading settings is
+  // member; bare "phone" (counters) stays an ops read
+  CHECK(classify("ussd send *123#") == ADMIN && classify("USSD cancel") == ADMIN && classify("phone set") == ADMIN &&
+            classify("phone clear") == ADMIN && classify("phone get") == MEMBER && classify("phone") == OPS_READ &&
+            e2eOnly("ussd send *123#") && e2eOnly("phone set") && e2eOnly("phone get") && !e2eOnly("phone") &&
+            !allowedE2e(classify("ussd send *123#"), false) && allowedE2e(classify("ussd send *123#"), true),
+        "SIM commands");
   CHECK(allowedPlain(OPS_READ, true) && allowedPlain(OPS_ADMIN, true) && !allowedPlain(MEMBER, true) &&
             !allowedPlain(ADMIN, true) && allowedPlain(MEMBER, false) && !allowedPlain(LOCAL, false),
         "plaintext gate");

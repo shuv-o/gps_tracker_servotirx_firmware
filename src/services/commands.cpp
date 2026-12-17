@@ -322,6 +322,7 @@ static void cRat(int argc, char** argv, Print& out) {
 
 // SIM inbox counters only - numbers and text are E2EE-class (docs/MQTT_PROTOCOL.md "sms")
 static void cPhone(int, char**, Print& out) { phone::print(out); }
+static void cUssd(int argc, char** argv, Print& out) { phone::console(argc, argv, out); }
 
 static void cGps(int argc, char** argv, Print& out) {
   if (argc < 2) { gnss::print(out); out.println("gps cold|warm|hot|power|agnss|lbs|wifi|net|sky"); return; }
@@ -465,7 +466,8 @@ static const Command COMMANDS[] = {
   {"mqtt",     "broker connection [reconnect|newpass <pw>]",     cMqtt},
   {"gnss",     "location / fix details",                          cGnss},
   {"gps",      "cold|warm|hot|power|agnss|lbs|wifi|net|sky",      cGps},
-  {"phone",    "SIM inbox: SMS / call counters, SIM storage",     cPhone},
+  {"phone",    "SIM inbox, SMS control / alerts, USSD: counters",  cPhone},
+  {"ussd",     "USSD test: ussd send *123# | reply 1 | cancel",   cUssd},
   {"obd",      "vehicle bus state",                               cObd},
   {"pids",     "live OBD-II values",                              cPids},
   {"dtc",      "fault codes [read | clear confirm]",              cDtc},

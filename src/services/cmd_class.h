@@ -8,9 +8,10 @@
 //                                                         while paired)
 //   OPS_ADMIN  reboot, ota, config set, queue clear, log  yes                  org
 //   MEMBER     gnss, gps, pids, dtc (read), alerts,        only while unpaired  group or org
-//              diag, immobilize status
+//              diag, immobilize status, phone get
 //   ADMIN      dtc clear, can send/sniff/rescan, at,       only while unpaired  org
-//              immobilize on|off, geofence (future)
+//              immobilize on|off, geofence (future),
+//              ussd, phone set|clear
 //   LOCAL      e2ee (keys, pairing code, factory reset),   never                never (USB only)
 //              config set immob_* (relay wiring)
 //
@@ -20,6 +21,8 @@
 // E2EE-only lines (e2eOnly): "immobilize on|off" (web portal docs/DIAGNOSTICS.md §2 - signer
 // org only) and "diag" (its result is a sealed e2e/diag report) are refused on plaintext MQTT
 // even while unpaired: the ops server alone must never be able to cut a car's engine.
+// "ussd" (dials codes: credit, mobile money) and "phone set|get|clear" (who may locate the
+// car by SMS) are E2EE-only for the same reason.
 // The relay wiring (immob_gpio / immob_active_high) is set on the USB console by the
 // installer only: a wrong level or pin applied by a remote "config set" + "reboot" could
 // energize the relay of a moving car.
@@ -72,6 +75,11 @@ inline Cls classify(const char* line) {
   if (is("gps")) return arg ? OPS_ADMIN : MEMBER;
   if (is("dtc")) return !strcmp(w1, "clear") ? ADMIN : MEMBER;
   if (is("at") || is("mobilize") || is("geofence")) return ADMIN;
+  // SIM: "ussd" dials codes (can spend credit / reach mobile money) and "phone set|clear"
+  // decides who may locate the car by SMS -> admin; "phone get" lists those numbers -> member;
+  // bare "phone" = counters
+  if (is("ussd")) return ADMIN;
+  if (is("phone")) return !arg ? OPS_READ : !strcmp(w1, "get") ? MEMBER : ADMIN;
   if (is("can")) return arg ? ADMIN : OPS_READ;
   if (is("ota") || is("reboot") || is("keyupdate") || is("osrotate")) return OPS_ADMIN;
   if (is("config") && !strcmp(w1, "set") && !strncmp(w2, "immob", 5)) return LOCAL;
@@ -86,6 +94,7 @@ inline bool e2eOnly(const char* line) {
   char w0[16] = "", w1[16] = "", w2[16] = "";
   words3(line, w0, w1, w2);
   if (!strcmp(w0, "diag")) return true;
+  if (!strcmp(w0, "ussd") || (!strcmp(w0, "phone") && w1[0])) return true;  // services/phone
   return !strcmp(w0, "immobilize") && strcmp(w1, "status") != 0;
 }
 

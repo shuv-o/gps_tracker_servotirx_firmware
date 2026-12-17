@@ -19,6 +19,7 @@
   X(alert_raised) X(alert_drop) \
   X(diag_sent) X(diag_fail) X(diag_refused) X(immob_changes) \
   X(sms_rx) X(sms_bad) X(sms_kept) X(call_rx) X(call_rejected) X(call_unsealed) \
+  X(sms_tx) X(sms_tx_fail) X(sms_limited) X(sms_cmd) X(sms_cmd_refused) X(ussd_tx) \
   X(local_sessions) X(local_auth_fail) X(local_drop) X(local_cmds) X(local_wifi_on)
 
 struct Counters {

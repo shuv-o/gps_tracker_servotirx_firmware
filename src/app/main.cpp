@@ -26,6 +26,7 @@
 #include "drivers/status_led.h"
 #include "fw_version.h"
 #include "services/alerts/alerts.h"
+#include "services/phone.h"
 #include "services/cellular.h"
 #include "services/commands.h"
 #include "services/e2ee/e2ee.h"
@@ -128,6 +129,7 @@ void setup() {
   // crash in an optional feature during start-up cannot keep the tracker in a boot loop.
   if (!sup::safeMode()) alerts::begin();  // after e2ee + obd: NVS "alerts" (docs/ALERTS.md)
   else LOGW("MAIN", "SAFE MODE: on-device alerts not loaded");
+  phone::begin();  // SMS control / SMS alert settings (NVS "phone") - also in safe mode: SMS works without internet
   local::begin();   // after e2ee: app local link over BLE / Wi-Fi (E2EE_PROTOCOL §14)
 
   cell::start();

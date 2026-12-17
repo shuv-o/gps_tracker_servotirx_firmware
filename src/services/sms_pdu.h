@@ -76,4 +76,23 @@ class CallTracker {
   bool _haveNumber = false;
 };
 
+// ---- outgoing SMS (SMS-SUBMIT), for replies and SMS alerts (services/phone)
+// One part of an encoded SMS: hex PDU for AT+CMGS in PDU mode ("00" = SIM's SMSC, then the
+// TPDU) and the TPDU length in octets (the AT+CMGS=<length> argument).
+struct Submit {
+  std::string hex;
+  unsigned tpduLen = 0;
+};
+// Encode `text` (UTF-8) to `number` ("+8801..." international, else national digits).
+// GSM 7-bit when every character is in the default alphabet / extension table, else
+// UCS-2 (Bangla, emoji). Longer texts are split into concatenated parts (8-bit reference
+// `ref`), never more than maxParts. Returns the part count, 0 on error (*err says why:
+// bad number, empty text, text too long).
+size_t encodeSubmit(const char* number, const char* text, uint8_t ref, Submit* out, size_t maxParts,
+                    const char** err = nullptr);
+
+// UCS-2 hex (AT+CSCS="UCS2" strings: USSD) <-> UTF-8. CR is dropped (menus use CR LF).
+bool ucs2HexToUtf8(const char* hex, char* out, size_t cap);
+bool utf8ToUcs2Hex(const char* text, std::string& out);
+
 }  // namespace sms

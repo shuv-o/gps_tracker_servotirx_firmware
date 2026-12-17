@@ -12,7 +12,21 @@
 //     them (nothing can be sealed and there is no plaintext fallback).
 // Numbers and text are personal data: never logged (privacy::personalAtLine redacts the AT
 // trace), console output shows counters only.
+//
+// Since 1.1.29 also (docs/MQTT_PROTOCOL.md "SMS control, SMS alerts and USSD"; rules in
+// phone_ctl.h):
+//   * SMS commands "LOC|STATUS|HELP <PIN>" from authorized numbers are answered by SMS
+//     (works with no internet); the inbox copy is masked ("LOC ****");
+//   * SMS alerts: alerts::emit -> notifyAlert() -> SMS to the chosen numbers;
+//   * USSD (E2EE command "ussd send|reply|cancel", admin): dialled here, the network's
+//     answer sealed as e2e/ussd. While a session runs the character set is UCS2 so menus
+//     (multi-line text) arrive as one hex line;
+//   * settings: E2EE command "phone set|get|clear" (args = JSON), NVS namespace "phone".
+// command() and notifyAlert() run in other tasks (MQTT RX inside AT parsing, alerts): they
+// only queue under a mutex; every AT command is sent from step() in the cellular task.
 #include <Arduino.h>
+
+#include <string>
 
 class AtChannel;
 
@@ -26,5 +40,18 @@ bool onUrc(const char* line);
 void step(AtChannel& at);
 // Console `phone`: counters and SIM storage use (no numbers, no text).
 void print(Print& out);
+
+// setup(): load the SMS settings (NVS "phone").
+void begin();
+// E2EE commands "phone set|get|clear" and "ussd send <code>|reply <text>|cancel" (class
+// already checked by the caller). Never blocks: USSD is queued, its answer is e2e/ussd.
+bool command(const std::string& id, const std::string& line, const std::string& args, std::string& out);
+// Alert record raised on the device (alerts.cpp emit): SMS it if the owner chose this kind.
+void notifyAlert(const char* alertJson);
+// E2EE factory reset: settings belong to the previous owner.
+void eraseAll();
+// USB console "ussd send|reply|cancel" (hardware test). The answer is sealed as usual; it
+// is printed to the log only while unpaired.
+void console(int argc, char** argv, Print& out);
 
 }  // namespace phone

@@ -139,6 +139,8 @@ static void privacyLines() {
   CHECK(privacy::personalAtLine("+CMGR: 0,,25"));
   CHECK(privacy::personalAtLine("<< +CLIP: \"+8801712345678\",145"));
   CHECK(privacy::personalAtLine("+CMT: ,25"));
+  CHECK(privacy::personalAtLine(">> AT+CUSD=1,\"002A0032003400370023\",15"));  // USSD code / PIN reply
+  CHECK(privacy::personalAtLine("+CUSD: 1,\"0031002E\",72"));
   CHECK(privacy::personalAtLine(VECS[0].pdu));
   CHECK(!privacy::personalAtLine("+CMTI: \"SM\",3"));   // index only
   CHECK(!privacy::personalAtLine("RING"));
@@ -150,6 +152,7 @@ static void privacyLines() {
 static void priority() {
   CHECK(offline_logic::isPriority("e2e/sms"));
   CHECK(offline_logic::isPriority("e2e/call"));
+  CHECK(offline_logic::isPriority("e2e/ussd"));
   CHECK(!offline_logic::isPriority("e2e/loc"));
 }
 

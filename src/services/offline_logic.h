@@ -33,7 +33,7 @@ constexpr uint32_t MAX_DELAY_S = 400u * 86400u;  // cap (a clock error must not 
 constexpr uint32_t MIN_VALID_EPOCH = 1700000000;  // 2023-11: anything earlier = clock not set
 
 inline bool isPriority(const char* suffix) {
-  static const char* const P[] = {"e2e/alert", "e2e/event", "e2e/dtc", "e2e/sms", "e2e/call"};
+  static const char* const P[] = {"e2e/alert", "e2e/event", "e2e/dtc", "e2e/sms", "e2e/call", "e2e/ussd"};
   if (!suffix) return false;
   for (const char* p : P)
     if (!strcmp(suffix, p)) return true;

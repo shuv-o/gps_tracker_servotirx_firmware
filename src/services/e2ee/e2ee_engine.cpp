@@ -560,6 +560,11 @@ void Engine::wipeState() {
   _pinImei.clear();
 }
 
+std::string Engine::pinnedOrg() {
+  Guard g(_mtx);
+  return _paired ? std::string(_pin.org) : std::string();
+}
+
 bool Engine::factoryReset() {
   bool ok;
   {

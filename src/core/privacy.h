@@ -50,7 +50,8 @@ inline bool sensitiveAtLine(const char* line) {
 // personal data, redacted whether paired or not. Covers the SMS / caller-id answers and
 // URCs and the PDU line itself (a long run of hex digits).
 inline bool personalAtLine(const char* line) {
-  static const char* const P[] = {"+CMGR", "+CMGL", "+CMT:", "+CLIP", "+CLCC", "+CCWA", "+CDS:"};
+  // AT+CUSD / +CUSD: USSD codes, menus and replies (a reply can be a mobile-money PIN)
+  static const char* const P[] = {"+CMGR", "+CMGL", "+CMT:", "+CLIP", "+CLCC", "+CCWA", "+CDS:", "+CUSD", "AT+CUSD"};
   if (!line) return false;
   while (*line == '<' || *line == '>' || *line == ' ') line++;
   for (const char* p : P)

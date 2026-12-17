@@ -151,6 +151,9 @@ class Engine {
   void tick();
 
   bool paired();
+  // Organization the tracker is paired with ("" when unpaired): settings bound to an owner
+  // (services/phone SMS control) are only honoured for the organization that set them.
+  std::string pinnedOrg();
   // Local link (E2EE_PROTOCOL §14, services/local): the pinned trust anchors (imei, group,
   // epoch, gks_pub, OS key + version) and a signature with the device key DS.
   bool localPins(local::Pins& out);
