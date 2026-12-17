@@ -46,5 +46,21 @@ inline bool sensitiveAtLine(const char* line) {
   // AT+CLBS / AT+CGNSSINFO commands themselves are harmless, their answers are not
   return false;
 }
+// Modem lines that carry someone's phone number or SMS text (SIM inbox, services/phone):
+// personal data, redacted whether paired or not. Covers the SMS / caller-id answers and
+// URCs and the PDU line itself (a long run of hex digits).
+inline bool personalAtLine(const char* line) {
+  static const char* const P[] = {"+CMGR", "+CMGL", "+CMT:", "+CLIP", "+CLCC", "+CCWA", "+CDS:"};
+  if (!line) return false;
+  while (*line == '<' || *line == '>' || *line == ' ') line++;
+  for (const char* p : P)
+    if (!strncmp(line, p, strlen(p))) return true;
+  size_t n = 0;
+  for (const char* s = line; *s; s++, n++) {
+    char c = *s;
+    if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return n >= 20;  // PDU (an SMS PDU has at least ~26 hex digits)
+}
 
 }  // namespace privacy

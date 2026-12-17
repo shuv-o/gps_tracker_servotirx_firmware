@@ -19,6 +19,7 @@
 #include "services/mqtt_client.h"
 #include "services/offline_store.h"
 #include "services/ota.h"
+#include "services/phone.h"
 #include "services/power.h"
 #include "services/reporter.h"
 
@@ -119,10 +120,10 @@ static void onUrc(const char* line) {
     f_pdpLost = true;
   } else if (!strncmp(line, "+CTZV", 5) || !strncmp(line, "*PSUTTZ", 7)) {
     f_timeUpdate = true;
-  } else if (!strncmp(line, "+CMTI", 5)) {
-    LOGI(TAG, "SMS received: %s", line);
+  } else if (phone::onUrc(line)) {  // RING / +CLIP / +CMTI: handled in phone::step
   }
-  LOGD(TAG, "URC %s", privacy::active() && privacy::sensitiveAtLine(line) ? privacy::REDACTED : line);
+  LOGD(TAG, "URC %s",
+       privacy::personalAtLine(line) || (privacy::active() && privacy::sensitiveAtLine(line)) ? privacy::REDACTED : line);
 }
 
 static void onMqttRx(const char* topic, const char* payload, size_t len) { mqtt::onRx(topic, payload, len); }
@@ -331,8 +332,9 @@ static void initModem() {
   s_at.cmd(1000, nullptr, "AT+CEREG=0");
   s_at.cmd(1000, nullptr, "AT+CGREG=0");
   s_at.cmd(1000, nullptr, "AT+CGEREP=2,0");
-  s_at.cmd(1000, nullptr, "AT+CMGF=1");
-  s_at.cmd(1000, nullptr, "AT+CNMI=2,1,0,0,0");
+  // SMS (PDU mode, SIM storage, +CMTI) and caller id are applied by phone::step once the
+  // SIM is ready - CPMS needs it.
+  phone::modemReset();
   // CSCLK=1: the modem sleeps only while DTR is released (sleepTick); DTR is held awake
   // otherwise, so this alone changes nothing. modem_sleep=0 keeps the old behaviour.
   s_at.cmd(1000, nullptr, "AT+CSCLK=%d", cfg().modem_sleep ? 1 : 0);
@@ -788,6 +790,8 @@ static void task(void*) {
     e2ee::tick();  // DEK lifetime (boot / 24 h), IMEI, kept-DEK cleanup
     deliver();
     if (s_phase >= NetPhase::Sim && !sup::safeMode()) gnss::step(s_at, on && mqtt::connected());
+    // SIM inbox: reject calls, deliver SMS (sealed) - from registration on, data not needed
+    if (s_phase >= NetPhase::Register && s_phase != NetPhase::Recover && !sup::safeMode()) phone::step(s_at);
     sleepTick();
     // Idle until the next step is due - or earlier when the modem sends something (URC,
     // incoming MQTT), another task queues a job (exec notifies) or a message to send

@@ -133,7 +133,10 @@ AtChannel::ReadKind AtChannel::readLine(uint32_t timeoutMs, bool allowPrompt) {
         if (_lineLen == 0) continue;
         _line[_lineLen] = 0;
         _lineLen = 0;
-        LOGV(TAG, "<< %s", privacy::active() && privacy::sensitiveAtLine(_line) ? privacy::REDACTED : _line);
+        LOGV(TAG, "<< %s",
+             privacy::personalAtLine(_line) || (privacy::active() && privacy::sensitiveAtLine(_line))
+                 ? privacy::REDACTED
+                 : _line);
         return LINE;
       }
       if (allowPrompt && _lineLen == 0 && c == '>') {

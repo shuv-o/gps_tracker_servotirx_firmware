@@ -80,7 +80,7 @@ after reconnect, so `ts` can be in the past. Order by `ts`, not by arrival time.
 ### Offline queue (since 1.1.13; `src/services/offline_logic.h`, `offline_store.cpp`)
 
 * **Two queues** in LittleFS. *Priority*: sealed `e2e/alert`, `e2e/event` (ignition,
-  trips, harsh driving) and `e2e/dtc` - small and rare, the ones an owner must not lose.
+  trips, harsh driving), `e2e/dtc`, `e2e/sms` and `e2e/call` (1.1.28) - small and rare, the ones an owner must not lose.
   *Main*: everything else (positions, OBD, info, health, plaintext ops events - a crash
   loop's thousands of `boot` events must not push alerts out). After reconnect the
   priority queue is sent first, then the main queue, each oldest-first.
@@ -109,7 +109,7 @@ after reconnect, so `ts` can be in the past. Order by `ts`, not by arrival time.
 | `event` | 1 | no | ops events (see below) |
 | `cmd/resp` | 1 | no | reply to a plaintext command |
 | `keyx` | 1 | yes | E2EE key announcement (signed DEK, see *End-to-end encryption*) |
-| `e2e/<type>` | 1 | no | E2EE envelope; `type` ∈ `loc obd dtc event info cmdresp log alert diag` |
+| `e2e/<type>` | 1 | no | E2EE envelope; `type` ∈ `loc obd dtc event info cmdresp log alert diag sms call` |
 | `pair/resp` | 1 | no | E2EE PairResponse |
 
 **E2EE-class data is never published in plaintext.** `loc`, `obd`, `dtc`, the vehicle
@@ -399,6 +399,52 @@ off before the read could start (`{"ts","req","errors":["ignition off"]}`):
 are dropped from the end first, then `freeze` frames, and `"truncated":true` is added. A
 typical report is 1–3 KB. Never logged (the log only shows its size). Counters `diag_sent
 diag_fail diag_refused`.
+
+### `sms` and `call` (sealed as `e2e/sms` / `e2e/call`, since 1.1.28) - SIM inbox
+The tracker's SIM receives SMS (operator balance / data-package messages, anyone who texts
+the number) and calls. The owner reads them in the portal; the server never sees number or
+text (E2EE class, SYSTEM_DESIGN §5). Firmware: `src/services/phone.cpp`, PDU decoder
+`src/services/sms_pdu.cpp` (host test `test/sms_host`).
+
+**SMS.** The modem stores each incoming SMS on the SIM (`AT+CMGF=0` PDU mode,
+`AT+CPMS="SM","SM","SM"`, `AT+CNMI=2,1` → `+CMTI`). The cellular task reads every stored
+message (`AT+CMGD=?` for the indices, `AT+CMGR=<i>`), decodes the PDU, publishes one sealed
+`e2e/sms` per SMS part and deletes it from the SIM **only after** the envelope is queued
+(RAM or flash). It sweeps the SIM on `+CMTI`, after the SIM is ready and every 10 min (a
+`+CMTI` lost while the modem slept or the ESP restarted). **While unpaired** nothing can be
+sealed: messages stay on the SIM until the tracker is paired (no plaintext fallback).
+```json
+{"ts":1762339200,"sent":1762339195,"from":"+8801712345678","text":"Your data pack expires today","part":{"ref":42,"n":3,"i":1}}
+```
+| field | meaning |
+|---|---|
+| `ts` | device time when the tracker read it (`0` = clock unknown) |
+| `sent` | service-centre time stamp from the PDU, Unix UTC (`0` if invalid) |
+| `from` | sender: `+<digits>` (international), digits (national / short code) or the decoded alphanumeric name (`"Robi"`); `""` if absent |
+| `text` | message text as UTF-8: GSM 7-bit default alphabet + extension table, UCS-2 (Bangla etc., surrogate pairs joined) |
+| `bin` | `true` when the SMS is 8-bit data: `text` is then the payload in hex |
+| `part` | only for a long (concatenated) SMS: `ref` (reference, same for all parts), `n` parts, `i` this part (1-based). The **browser** joins parts with the same `from` + `ref` (parts may arrive in any order or days apart; the tracker keeps no reassembly state) |
+| `pdu`, `err` | only if the PDU could not be decoded: the raw PDU (hex) and the reason - the message is still delivered instead of lost |
+
+Only SMS-DELIVER PDUs are published; status reports / stored outgoing messages are deleted
+(counter `sms_other`). Counters `sms_rx` (published), `sms_bad` (undecodable, sent as `pdu`),
+`sms_kept` (left on the SIM: unpaired or queue full). Console `phone` shows the counters and SIM
+storage use, never numbers or text.
+
+**Calls.** Nobody can talk to the tracker: every incoming call is **rejected at once**
+(`AT+CLIP=1` for the caller id; on `RING` / `+CLIP` the cellular task sends `AT+CHUP`), and
+one sealed `e2e/call` per call is published (the repeated `RING`s of one call within 15 s
+count once):
+```json
+{"ts":1762339200,"from":"+8801712345678","act":"rejected"}
+```
+`from` = caller id (`""` = withheld / unknown); `act` = `rejected`, or `failed` if `AT+CHUP`
+returned an error (the call then rang out). While unpaired the call is rejected but not
+recorded (counter `call_unsealed`). Counters `call_rx`, `call_rejected`.
+
+**Privacy.** Numbers and text are never logged: the `+CMGR`, `+CMGL`, `+CMT`, `+CLIP` lines
+and PDU hex lines are replaced in the AT trace whether paired or not. No notification is
+sent (the server sees only that an `sms` / `call` envelope arrived - metadata).
 
 ### Immobilizer (`immobilize on|off|status`)
 Normative: web portal `docs/DIAGNOSTICS.md` §2. A relay on a tracker GPIO cuts the starter /

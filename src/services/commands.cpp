@@ -28,6 +28,7 @@
 #include "services/obd/obd.h"
 #include "services/offline_store.h"
 #include "services/ota.h"
+#include "services/phone.h"
 #include "services/power.h"
 #include "services/reporter.h"
 
@@ -319,6 +320,9 @@ static void cRat(int argc, char** argv, Print& out) {
   out.printf("network mode -> %s\n", m == 1 ? "LTE only" : m == 2 ? "GSM only" : "auto");
 }
 
+// SIM inbox counters only - numbers and text are E2EE-class (docs/MQTT_PROTOCOL.md "sms")
+static void cPhone(int, char**, Print& out) { phone::print(out); }
+
 static void cGps(int argc, char** argv, Print& out) {
   if (argc < 2) { gnss::print(out); out.println("gps cold|warm|hot|power|agnss|lbs|wifi|net|sky"); return; }
   String how = argv[1];
@@ -461,6 +465,7 @@ static const Command COMMANDS[] = {
   {"mqtt",     "broker connection [reconnect|newpass <pw>]",     cMqtt},
   {"gnss",     "location / fix details",                          cGnss},
   {"gps",      "cold|warm|hot|power|agnss|lbs|wifi|net|sky",      cGps},
+  {"phone",    "SIM inbox: SMS / call counters, SIM storage",     cPhone},
   {"obd",      "vehicle bus state",                               cObd},
   {"pids",     "live OBD-II values",                              cPids},
   {"dtc",      "fault codes [read | clear confirm]",              cDtc},

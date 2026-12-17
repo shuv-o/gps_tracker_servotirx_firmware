@@ -10,7 +10,7 @@
 // unambiguous.
 //
 // Two queues (docs/MQTT_PROTOCOL.md "Offline queue"):
-//   * priority - sealed alerts, driving/trip events and DTCs: small and rare, but the ones
+//   * priority - sealed alerts, driving/trip events, DTCs, SMS and calls: small and rare, but the ones
 //     an owner must not lose; replayed first, dropped only when this queue itself is full;
 //   * main     - everything else (positions, OBD, health, ops events); its oldest segment
 //     is dropped when full, so the newest data survives a long outage.
@@ -33,7 +33,7 @@ constexpr uint32_t MAX_DELAY_S = 400u * 86400u;  // cap (a clock error must not 
 constexpr uint32_t MIN_VALID_EPOCH = 1700000000;  // 2023-11: anything earlier = clock not set
 
 inline bool isPriority(const char* suffix) {
-  static const char* const P[] = {"e2e/alert", "e2e/event", "e2e/dtc"};
+  static const char* const P[] = {"e2e/alert", "e2e/event", "e2e/dtc", "e2e/sms", "e2e/call"};
   if (!suffix) return false;
   for (const char* p : P)
     if (!strcmp(suffix, p)) return true;

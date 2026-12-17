@@ -18,6 +18,7 @@
   X(e2ee_bundle_ok) X(e2ee_bundle_rej) X(e2ee_cmd_ok) X(e2ee_cmd_rej) \
   X(alert_raised) X(alert_drop) \
   X(diag_sent) X(diag_fail) X(diag_refused) X(immob_changes) \
+  X(sms_rx) X(sms_bad) X(sms_kept) X(call_rx) X(call_rejected) X(call_unsealed) \
   X(local_sessions) X(local_auth_fail) X(local_drop) X(local_cmds) X(local_wifi_on)
 
 struct Counters {

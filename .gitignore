@@ -27,6 +27,7 @@ test/runtime_host/build/
 dist/
 test/offline_host/build/
 test/usbout_host/build/
+test/sms_host/build/
 
 # ESP-IDF build (env:fleet_tracker_idf): generated from sdkconfig.defaults on the first
 # build - delete it after changing sdkconfig.defaults, or the old values stay
