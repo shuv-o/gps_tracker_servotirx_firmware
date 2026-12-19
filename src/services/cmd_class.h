@@ -6,7 +6,8 @@
 //   class      examples                                   plaintext cmd        e2e/cmd signer
 //   OPS_READ   status, net, obd, counters, logs, report   yes (output redacted  group or org
 //                                                         while paired)
-//   OPS_ADMIN  reboot, ota, config set, queue clear, log  yes                  org
+//   OPS_ADMIN  reboot, ota, config set, queue clear, log, yes                  org
+//              release <org> (forget the owner, since 1.3.0)
 //   MEMBER     gnss, gps, pids, dtc (read), alerts,        only while unpaired  group or org
 //              diag, immobilize status, phone get
 //   ADMIN      dtc clear, can send/sniff/rescan, at,       only while unpaired  org
@@ -82,6 +83,9 @@ inline Cls classify(const char* line) {
   if (is("phone")) return !arg ? OPS_READ : !strcmp(w1, "get") ? MEMBER : ADMIN;
   if (is("can")) return arg ? ADMIN : OPS_READ;
   if (is("ota") || is("reboot") || is("keyupdate") || is("osrotate")) return OPS_ADMIN;
+  // staff release (E2EE_PROTOCOL.md §4 step 4b): forgets the owner, reads nothing and keeps
+  // the immobilizer as it is - availability risk only, accepted by the user 2026-12-19
+  if (is("release")) return OPS_ADMIN;
   if (is("config") && !strcmp(w1, "set") && !strncmp(w2, "immob", 5)) return LOCAL;
   if (is("config")) return (!arg || !strcmp(w1, "list") || !strcmp(w1, "get")) ? OPS_READ : OPS_ADMIN;
   if (is("mqtt") || is("modem") || is("rat") || is("log") || is("safemode")) return arg ? OPS_ADMIN : OPS_READ;

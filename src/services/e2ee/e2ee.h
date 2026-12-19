@@ -29,6 +29,9 @@ void onCmd(const char* json, size_t len);        // <root>/<id>/e2e/cmd
 bool keyUpdate(const char* bundleJson, String& out);
 bool osRotate(const char* json, String& out);
 void console(int argc, char** argv, Print& out);
+// "release <org-id>" (plaintext from the server, since 1.3.0): forget the owner, keep the
+// identity / pairing code. out = "released" or "error: unpaired|org|args".
+bool release(const char* org, String& out);
 // Runs an authenticated, class-checked command (E2EE command or local link session).
 bool execCommand(const std::string& id, const std::string& line, const std::string& args, std::string& out);
 // Local link (services/local, E2EE_PROTOCOL §14)

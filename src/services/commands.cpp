@@ -453,6 +453,16 @@ static void cLive(int argc, char** argv, Print& out) {
     out.println("live off");
 }
 
+// release <org-id>: staff released the tracker from its owner (E2EE_PROTOCOL.md §4 step
+// 4b, since 1.3.0). Plaintext from the server, an org-signed e2e/cmd, or USB. Forgets the
+// owner only when <org-id> is the pinned organization; the pairing code stays the same.
+static void cRelease(int argc, char** argv, Print& out) {
+  if (argc != 2) { out.println("release <org-id>   (forget the owner; the label code stays valid)"); return; }
+  String r;
+  e2ee::release(argv[1], r);
+  out.println(r);
+}
+
 static void cVer(int, char**, Print& out) {
   out.printf("%s %s built %s %s, hw %s\n", FW_NAME, FW_VERSION, __DATE__, __TIME__, HW_REVISION);
 }
@@ -492,6 +502,7 @@ static const Command COMMANDS[] = {
   {"reboot",   "restart the device",                              cReboot},
   {"factory",  "info | finish confirm (USB, factory station)",    cFactory},
   {"selftest", "report: test watchdog + error events to the portal", cSelftest},
+  {"release",  "forget the owner (server release): release <org-id>", cRelease},
   {"ver",      "firmware version",                                cVer},
   {"e2ee",     "info | pairing-code | bench | factory-reset confirm (USB)", e2ee::console},
 };

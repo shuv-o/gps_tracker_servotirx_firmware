@@ -110,6 +110,8 @@ class Platform {
   virtual bool load(const char* key, void* buf, size_t len) = 0;
   virtual bool save(const char* key, const void* buf, size_t len) = 0;
   virtual void eraseAll() = 0;
+  // Delete one record (remote release). false = not supported: the caller overwrites it.
+  virtual bool remove(const char* key) { return false; }
   // Outgoing MQTT message <root>/<imei>/<suffix> (queued; offline-buffered if persist).
   virtual bool publish(const char* suffix, const std::string& payload, uint8_t qos, bool retain, bool persist) = 0;
   virtual uint64_t now() = 0;        // UTC seconds, 0 = clock unknown
@@ -162,6 +164,11 @@ class Engine {
   bool pairingCode(std::string& out);
   std::string describe();       // console "e2ee info"
   bool factoryReset();
+  // Remote release (E2EE_PROTOCOL.md §4 step 4b, since 1.3.0): forget the owner - pin,
+  // DEKs, pairing-attempt count - but KEEP the identity (DK, DS, pairing code), so the
+  // same label pairs the next owner. Refused unless `org` is the pinned organization.
+  // err: "unpaired" | "org" | "args".
+  bool release(const char* org, std::string& err);
 
   // test hooks
   void testSetSeq(uint64_t s);

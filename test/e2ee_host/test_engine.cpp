@@ -82,6 +82,12 @@ struct Fake : Platform {
     return true;
   }
   void eraseAll() override { store.clear(); }
+  bool canRemove = true;  // false: a platform without remove() (zero-record fallback)
+  bool remove(const char* k) override {
+    if (!canRemove) return false;
+    store.erase(k);
+    return true;
+  }
   bool publish(const char* s, const std::string& p, uint8_t q, bool r, bool per) override {
     out.push_back({s, p, q, r, per});
     return true;
@@ -818,6 +824,36 @@ static void testFactoryReset() {
   CHECK(!e2.paired(), "reset persists");
 }
 
+static void testRelease(bool canRemove) {
+  Paired p;
+  p.f.canRemove = canRemove;
+  JsonDocument a;
+  p.e.infoJson(a.to<JsonObject>());
+  std::string code1, err;
+  p.e.pairingCode(code1);
+  CHECK(!p.e.release("other-org", err) && err == "org" && p.e.paired(), "release for another org refused");
+  CHECK(!p.e.release("", err) && err == "args" && p.e.paired(), "empty org refused");
+  int changes = p.f.changes;
+  CHECK(p.e.release(ORG.c_str(), err), "release by the pinned org");
+  JsonDocument b;
+  p.e.infoJson(b.to<JsonObject>());
+  std::string code2;
+  CHECK(!p.e.paired() && !p.f.lastPaired && p.f.changes == changes + 1 && b["paired"] == false,
+        "unpaired, state change published");
+  CHECK(a["dk"] == b["dk"] && a["ds"] == b["ds"] && p.e.pairingCode(code2) && code2 == code1,
+        "identity kept: same DK/DS and the SAME pairing code (label stays valid)");
+  CHECK(p.e.testKeptDeks() == 0 && !p.e.seal("loc", "{}", 2, 1, false, true), "DEKs gone: data withheld again");
+  CHECK(!p.e.release(ORG.c_str(), err) && err == "unpaired", "second release: unpaired");
+  Engine e2(p.f);
+  e2.begin();
+  std::string code3;
+  CHECK(!e2.paired() && e2.pairingCode(code3) && code3 == code1, "release persists, identity survives reboot");
+  // the next owner pairs with the same label
+  Bytes pc = hex(V["pairing"]["pairing_code_hex"].as<const char*>());
+  std::string r = pairRequest(pc, p.dk.pub, p.ds.pub, p.os, p.gke, p.gks);
+  CHECK(e2.onPair(r.data(), r.size()) == nullptr && e2.paired(), "paired again with the same code");
+}
+
 static void testClassifier() {
   using namespace cmdclass;
   CHECK(classify("status") == OPS_READ && classify("STATUS") == OPS_READ && classify("") == OPS_READ, "ops read");
@@ -837,6 +873,7 @@ static void testClassifier() {
         "admin");
   CHECK(classify("alerts set") == MEMBER && classify("ALERTS get") == MEMBER && classify("alerts") == MEMBER,
         "alerts is a member command (never plaintext once paired)");
+  CHECK(classify("release 7f0c") == OPS_ADMIN && classify("RELEASE x") == OPS_ADMIN, "release: ops admin (server)");
   CHECK(classify("e2ee pairing-code") == LOCAL && classify("  E2EE info") == LOCAL, "local");
   CHECK(classify("factory info") == LOCAL && classify("factory finish confirm") == LOCAL, "factory local");
   // phase 3 (web portal docs/DIAGNOSTICS.md): diag = member; immobilize on/off = admin,
@@ -928,6 +965,8 @@ int main(int argc, char** argv) {
   testPairOsv();
   testOsRotate();
   testFactoryReset();
+  testRelease(true);
+  testRelease(false);
   testClassifier();
   testSanitizer();
   printf("engine: %d passed, %d failed\n", g_pass, g_fail);

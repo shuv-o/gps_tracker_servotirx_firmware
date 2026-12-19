@@ -41,6 +41,7 @@ class DevicePlatform : public Platform {
   void eraseAll() override {
     if (open) nv.clear();
   }
+  bool remove(const char* key) override { return open && (!nv.isKey(key) || nv.remove(key)); }
   bool publish(const char* suffix, const std::string& payload, uint8_t qos, bool retain, bool persist) override {
     return bus::publish(suffix, payload.c_str(), qos, retain, persist);
   }
@@ -235,6 +236,26 @@ static void bench(Print& out) {
   out.printf("  ECDSA sign       %6lu us\n", (unsigned long)r.signUs);
   out.printf("  ECDSA verify     %6lu us\n", (unsigned long)r.verifyUs);
   out.printf("  ECDH             %6lu us\n", (unsigned long)r.ecdhUs);
+}
+
+// Remote release (E2EE_PROTOCOL.md §4 step 4b): plaintext "release <org-id>" from the
+// server when staff release the tracker from its owner. Forgets the owner (pin, DEKs,
+// alert rules + geofences, SMS control numbers / PIN) and keeps the identity, so the
+// printed label pairs the next owner. The immobilizer is NOT touched: a server alone must
+// never be able to set a car free that its owner immobilized (DIAGNOSTICS.md §2) - the
+// next owner switches it off after pairing.
+bool release(const char* org, String& out) {
+  if (!s_ok) { out = "error: e2ee unavailable"; return false; }
+  std::string err;
+  if (!s_eng.release(org, err)) {
+    out = (std::string("error: ") + err).c_str();  // unpaired | org | args
+    return false;
+  }
+  alerts::eraseAll();  // rules + fences belong to the previous owner
+  phone::eraseAll();   // SMS control numbers / PIN too
+  bus::event("e2ee_released", "{}");
+  out = "released";
+  return true;
 }
 
 void console(int argc, char** argv, Print& out) {

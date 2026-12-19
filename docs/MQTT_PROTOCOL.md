@@ -321,6 +321,7 @@ Pure logic: `src/drivers/led_logic.h` (`netLed`, `ReportGate`), host test `test/
 | `ota` | state start/progress/installed/failed, pct, err |
 | `ota_confirmed` | new firmware passed its health check (rollback cancelled) |
 | `dtc_clear`, `reboot` | – |
+| `e2ee_released` | since 1.3.0: the tracker forgot its owner after `release <org>` (staff release); `info.e2ee.paired` is false again, the identity and pairing code are unchanged |
 
 ¹ E2EE-class: only ever sent sealed as `e2e/event` (same JSON inside).
 
@@ -614,6 +615,7 @@ The command set is the same as the USB console – send `help`. The most useful 
 | `can sniff on` / `can rescan` | CAN bus debugging |
 | `ota <url> version=x.y.z size=<n> sha256=<hex> sig=<b64u>` | signed firmware update (USB console also: unsigned / `force`) |
 | `safemode on\|off`, `reboot` | |
+| `release <org-id>` | since 1.3.0, staff release (web portal E2EE_PROTOCOL.md §4 step 4b): forget the owner (pin, DEKs, alert rules/fences, SMS control) if `<org-id>` is the pinned organization; keeps DK/DS and the pairing code (same label) and the immobilizer state. Answer `released` or `error: unpaired\|org\|args`; event `e2ee_released`. 1.2.0 answers `unknown command` |
 | `mqtt newpass <password>` / `mqtt reconnect` | remote password change with fallback (see *Provisioning*) |
 
 **Command classes** (`src/services/cmd_class.h`, E2EE_PROTOCOL §8.2):
@@ -621,7 +623,7 @@ The command set is the same as the USB console – send `help`. The most useful 
 | class | commands | plaintext `cmd` | E2EE `e2e/cmd` |
 |---|---|---|---|
 | ops | `status net obd mqtt tasks counters queue logs log config list/get modem rat report ver can help` | yes – once paired, positions / cell ids / VIN / trip in the output are replaced by `<e2ee>` | signer group or org |
-| ops-admin | `reboot ota config set/reset queue clear log <n> mqtt reconnect/newpass modem recover rat <m> safemode <x> gps <restart>` | yes | signer **org** |
+| ops-admin | `reboot ota release <org> config set/reset queue clear log <n> mqtt reconnect/newpass modem recover rat <m> safemode <x> gps <restart>` | yes | signer **org** |
 | member | `gnss gps pids dtc dtc read alerts diag immobilize status phone get` | only while unpaired (`diag`: never ³) | signer group or org |
 | admin | `dtc clear at can <args> immobilize on/off geofence ussd phone set/clear` | only while unpaired (`immobilize`, `ussd`, `phone set/clear`: never ³) | signer **org** |
 | local | `e2ee ...`, `config set immob_*` | never | never (USB console only) |

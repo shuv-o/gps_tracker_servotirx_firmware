@@ -583,6 +583,36 @@ bool Engine::factoryReset() {
   return ok;
 }
 
+bool Engine::release(const char* org, std::string& err) {
+  {
+    Guard g(_mtx);
+    if (!org || !*org || strlen(org) >= sizeof _pin.org) { err = "args"; return false; }
+    if (!_paired) { err = "unpaired"; return false; }
+    // constant-time compare is not needed (the org id is public); exact match is
+    if (strcmp(_pin.org, org) != 0) { err = "org"; return false; }
+    // only the owner's records; "id" (DK, DS, PC) and "imei" stay - the label stays valid
+    for (const char* key : {"pin", "deks", "patt"}) {
+      if (!_p.remove(key)) {
+        // platform without remove(): an all-zero record fails its version check at boot
+        static const uint8_t zero[sizeof(rec::Deks) > sizeof(rec::Pin) ? sizeof(rec::Deks) : sizeof(rec::Pin)] = {0};
+        size_t n = !strcmp(key, "pin") ? sizeof(rec::Pin) : !strcmp(key, "deks") ? sizeof(rec::Deks) : sizeof _pairCount;
+        _p.save(key, zero, n);
+      }
+    }
+    wipe(&_deks, sizeof _deks);
+    _deks.ver = DEK_VER;
+    wipe(&_pin, sizeof _pin);
+    _pairCount = 0;
+    _cur = -1;
+    _paired = false;
+    _needRotate = false;
+    _pinImei.clear();
+    logf(2, "E2EE released by the server: owner forgotten, identity kept (same pairing code)");
+  }
+  _p.stateChanged(false);
+  return true;
+}
+
 void Engine::testSetSeq(uint64_t s) {
   Guard g(_mtx);
   if (_cur >= 0) _deks.r[_cur].seq = s;
