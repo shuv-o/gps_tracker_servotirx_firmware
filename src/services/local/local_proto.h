@@ -21,6 +21,14 @@
 //                 reliable). The device glue (local_link.cpp) owns transports, timeouts,
 //                 back-off and what the messages mean (commands, live stream, Wi-Fi).
 //   advTag        the rotating BLE advertising tag (§14.4).
+//   claimTag      the tag an UNPAIRED tracker advertises (§14.7, since 1.4.0); only the
+//                 holder of the label (pairing code -> PK) can compute it.
+//
+// Unpaired tracker (§14.7, firmware 1.4.0): instead of the handshake the app may send one
+// plaintext {"t":"pair","v":1,"req":<PairRequest>}; the tracker answers
+// {"t":"pair","v":1,"resp":<PairResponse>} (state Done - the glue closes the link 2 s
+// later) or {"t":"err","e":"paired"|"rate"|"auth"|"proto"|"version"|"busy"} and closes.
+// The PairRequest is checked by the E2EE engine exactly like one from MQTT (§4).
 //
 // Secrets: the ephemeral DE scalar lives only until the keys are derived; session keys
 // are wiped when the Session is destroyed or closed.
@@ -59,6 +67,10 @@ class Identity {
   virtual bool pins(Pins& out) = 0;
   // ECDSA P-256 with the device signing key DS (P1363 r||s).
   virtual bool signDs(const uint8_t* msg, size_t len, uint8_t sig[64]) = 0;
+  // §14.7: hand a PairRequest (JSON) to the E2EE engine. nullptr = paired, `resp` holds the
+  // PairResponse JSON; otherwise the engine's reason ("already paired", "rate limited",
+  // "mac", ...). Default: pairing over the local link not supported.
+  virtual const char* pair(const char* reqJson, size_t len, std::string& resp) { return "unsupported"; }
 };
 
 class FrameReader {
@@ -80,7 +92,8 @@ bool frame(const uint8_t* body, size_t len, Bytes& out);
 
 class Session {
  public:
-  enum class St : uint8_t { WaitHello, WaitAuth, Ready, Closed };
+  // Done: answered a pairing request (§14.7); further input ignored, the glue closes.
+  enum class St : uint8_t { WaitHello, WaitAuth, Ready, Done, Closed };
   // Writes one complete frame (u16be length included) to the transport.
   typedef std::function<bool(const uint8_t*, size_t)> Writer;
   // A decrypted message of an established session (UTF-8 JSON object).
@@ -119,6 +132,7 @@ class Session {
   bool onBody(const Bytes& body, const OnMessage& onMsg);
   bool onHello(JsonObjectConst o);
   bool onAuth(JsonObjectConst o);
+  bool onPair(JsonObjectConst o);
   bool sendPlain(const char* json);
   bool fail(const char* errForPeer, const char* reason);
   void wipeKeys();
@@ -142,5 +156,10 @@ class Session {
 bool advKey(const Pins& p, uint8_t key[32]);
 void advTag(const uint8_t key[32], uint64_t slot, uint8_t tag[8]);
 inline uint64_t advSlot(uint64_t unixS) { return unixS ? unixS / ADV_SLOT_S : 0; }
+
+// §14.7: claimTag = HMAC(PK, tlv("svx-local-claim-v1", imei))[0:8]
+void claimTag(const uint8_t pk[32], const std::string& imei, uint8_t tag[8]);
+// The engine's PairRequest rejection reason -> the error code the app sees (§14.7).
+const char* pairErrorCode(const char* engineReason);
 
 }  // namespace local

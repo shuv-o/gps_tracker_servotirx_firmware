@@ -361,8 +361,21 @@ static void testPairing() {
   CHECK(err && !strcmp(err, "rate limited"), "rate limit survives reboot");
   f.up += 3600;
   f.clock = 1795800000;
-  err = e2.onPair(good.data(), good.size());
+  {  // §14.7: claim key while unpaired = PK of the label
+    uint8_t ck[32], want[32];
+    std::string ci;
+    pairingKey(pc.data(), pc.size(), IMEI, want);
+    CHECK(e2.claimKey(ck, ci) && ctEqual(ck, want, 32) && ci == IMEI, "claim key = PK while unpaired");
+  }
+  std::string respOut;
+  err = e2.onPair(good.data(), good.size(), &respOut);
   CHECK(!err, "valid PairRequest accepted after the window");
+  CHECK(!respOut.empty() && respOut == f.last("pair/resp")->payload, "local link gets the same PairResponse (still published)");
+  {
+    uint8_t ck[32];
+    std::string ci;
+    CHECK(!e2.claimKey(ck, ci), "no claim key once paired");
+  }
   CHECK(e2.paired() && f.lastPaired && f.cnt[(int)Ctr::PairOk] == 1, "paired + stateChanged(true)");
 
   // order: pair/resp, info, keyx, e2e/info

@@ -160,7 +160,8 @@ static void cDtc(int argc, char** argv, Print& out) {
 // USB console only (cmd_class LOCAL). Used by the factory station program
 // (servotrix_gps_factory_station, docs: web portal docs/FACTORY.md):
 //   factory info            one line "FACTORY {json}": identity, memory, CAN, network,
-//                           GNSS sky, supply, Wi-Fi radio, storage (1.3.2) - raw values;
+//                           GNSS sky, supply, Wi-Fi radio, storage (1.3.2), public E2EE
+//                           keys (1.4.0, e2ee {v,dk,ds,paired,...}) - raw values;
 //                           the STATION applies the limits
 //   factory finish confirm  end of line: logs + offline queue cleared, reboot. Keys, the
 //                           pairing code and the provisioned config are kept.
@@ -204,6 +205,10 @@ static void cFactory(int argc, char** argv, Print& out) {
     fs["ok"] = offline::ready();
     fs["cap"] = offline::capacityBytes();
     fs["used"] = offline::bytes();
+    // since 1.4.0 (E2EE_PROTOCOL §4.2): the PUBLIC device keys, exactly as in MQTT
+    // info.e2ee - the station sends dk/ds to the portal, so a tracker never online can
+    // still be claimed over Bluetooth (its DS signature is checked against this record)
+    e2ee::infoJson(d["e2ee"].to<JsonObject>());
     JsonObject sys = d["sys"].to<JsonObject>();
     sys["up_s"] = millis() / 1000;
     sys["boot"] = sup::bootCount();

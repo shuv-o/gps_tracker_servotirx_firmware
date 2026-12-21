@@ -118,6 +118,23 @@ void onPair(const char* json, size_t len) {
   if (err) LOGW(TAG, "PairRequest rejected: %s", err);
 }
 
+const char* pairLocal(const char* json, size_t len, std::string& resp) {
+  if (!s_ok) return "not ready";
+  const char* err = s_eng.onPair(json, len, &resp);
+  if (err) LOGW(TAG, "PairRequest over local link rejected: %s", err);
+  else LOGI(TAG, "paired over the local link");
+  return err;
+}
+
+bool claimTag(uint8_t tag[8]) {
+  uint8_t pk[32];
+  std::string imei;
+  if (!s_ok || !s_eng.claimKey(pk, imei)) return false;
+  local::claimTag(pk, imei, tag);
+  crypto::wipe(pk, sizeof pk);
+  return true;
+}
+
 // Executor of authenticated, class-checked commands - E2EE commands (e2e/cmd) and local
 // link sessions (services/local) share it, so both behave exactly alike.
 bool execCommand(const std::string& id, const std::string& line, const std::string& args, std::string& out) {

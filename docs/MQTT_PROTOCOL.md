@@ -743,7 +743,9 @@ ciphertext limit 6144 B).
 Local link (app <-> tracker over BLE / Wi-Fi, not MQTT): web portal
 `docs/E2EE_PROTOCOL.md` §14, firmware `docs/ARCHITECTURE.md` "Local link". It carries the
 same payloads as the topics above (`{"t":"data","type":"loc","p":{...}}`), sealed per session;
-console `local` shows its state.
+console `local` shows its state. Since 1.4.0 an unpaired tracker can also be paired over
+BLE by the mobile app (§14.7); it still publishes the PairResponse on `pair/resp` (queued
+until online) - the portal ignores it when the app already delivered it.
 
 Counters (`health.cnt`): `e2ee_sealed e2ee_withheld e2ee_keyx e2ee_pair_ok e2ee_pair_fail
 e2ee_bundle_ok e2ee_bundle_rej e2ee_cmd_ok e2ee_cmd_rej`; alerts: `alert_raised alert_drop`;

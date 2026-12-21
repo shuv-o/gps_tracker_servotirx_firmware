@@ -37,4 +37,8 @@ bool execCommand(const std::string& id, const std::string& line, const std::stri
 // Local link (services/local, E2EE_PROTOCOL §14)
 bool localPins(local::Pins& out);
 bool signDs(const uint8_t* msg, size_t len, uint8_t sig[64]);
+// §14.7 (since 1.4.0): PairRequest received over the local link; nullptr = paired + resp set.
+const char* pairLocal(const char* json, size_t len, std::string& resp);
+// §14.7: tag an unpaired tracker advertises over BLE; false when paired / IMEI unknown.
+bool claimTag(uint8_t tag[8]);
 }  // namespace e2ee

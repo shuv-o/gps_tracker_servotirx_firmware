@@ -25,6 +25,9 @@ namespace local {
 
 static const char* TAG = "LOCAL";
 static constexpr uint32_t HANDSHAKE_MS = 10000;
+// §14.7: after answering a pairing request the link stays up this long so the answer
+// reaches the app (BLE notifications are queued), then the tracker closes it
+static constexpr uint32_t PAIR_LINGER_MS = 2000;
 static constexpr uint32_t IDLE_MS = 60000;
 static constexpr int EVT_DEPTH = 96;          // transport events (BLE writes are <= 244 B each)
 static constexpr int TAP_DEPTH = 24;
@@ -51,7 +54,7 @@ struct Slot {
   Transport t;
   Session* s = nullptr;
   Identity* id = nullptr;
-  uint32_t openedMs = 0, lastRxMs = 0;
+  uint32_t openedMs = 0, lastRxMs = 0, doneMs = 0;
   uint32_t obdMs = 0, locMs = 0, lastObd = 0, lastLoc = 0;
 };
 
@@ -59,6 +62,7 @@ class DevIdentity : public Identity {
  public:
   bool pins(Pins& out) override { return e2ee::localPins(out); }
   bool signDs(const uint8_t* m, size_t n, uint8_t sig[64]) override { return e2ee::signDs(m, n, sig); }
+  const char* pair(const char* j, size_t n, std::string& resp) override { return e2ee::pairLocal(j, n, resp); }
 };
 
 static DevIdentity s_ident;
@@ -157,7 +161,7 @@ static void endSession(Slot& s, bool dropTransport) {
     const char* why = s.s->closeReason();
     Session::St st = s.s->state();
     if (st != Session::St::Ready && *why && strcmp(why, "io") && strcmp(why, "rate") && strcmp(why, "closed") &&
-        strcmp(why, "transport")) {
+        strcmp(why, "transport") && strcmp(why, "done")) {
       // failed handshake: back off (2 s doubling to 60 s)
       s_failed++;
       if (!strcmp(why, "auth")) CNT_INC(local_auth_fail);
@@ -184,6 +188,7 @@ static void openSession(Slot& s) {
     return;
   }
   s.openedMs = s.lastRxMs = millis();
+  s.doneMs = 0;
 }
 
 static void sendJson(Slot& s, JsonDocument& d) {
@@ -331,6 +336,10 @@ static void onBytes(Slot& s, const uint8_t* p, size_t n) {
   }
   bool alive = s.s->feed(p, n, [&](const std::string& m) { onMessage(s, m); });
   if (s.s && s.s->takeJustReady()) onReady(s);
+  if (alive && s.s && s.s->state() == Session::St::Done && !s.doneMs) {
+    s.doneMs = millis();
+    LOGI(TAG, "paired over %s", s.t == Transport::Ble ? "BLE" : "TCP");
+  }
   if (!alive) endSession(s, true);
 }
 
@@ -359,6 +368,13 @@ static void serviceSlot(Slot& s) {
   if (s_evtOverflow[(int)s.t]) {
     s.s->close("overflow");
     endSession(s, true);
+    return;
+  }
+  if (s.s->state() == Session::St::Done) {
+    if (now - s.doneMs > PAIR_LINGER_MS) {
+      s.s->close("done");
+      endSession(s, true);
+    }
     return;
   }
   bool ready = s.s->state() == Session::St::Ready;
@@ -429,6 +445,7 @@ void print(Print& out) {
     const char* st = !s.s ? "none"
                      : s.s->state() == Session::St::Ready ? "ready"
                      : s.s->state() == Session::St::Closed ? "closed"
+                     : s.s->state() == Session::St::Done   ? "paired, closing"
                                                           : "handshake";
     out.printf("session %s: %s%s%s, live obd %lu ms loc %lu ms\n", s.t == Transport::Ble ? "ble" : "tcp", st,
                s.s && s.s->state() == Session::St::Ready ? " as " : "",

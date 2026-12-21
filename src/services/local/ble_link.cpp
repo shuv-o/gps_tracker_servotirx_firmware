@@ -88,11 +88,8 @@ static void stopAdv() {
   s_adv = false;
 }
 
-static bool startAdv(const local::Pins& p, uint64_t slot) {
-  uint8_t key[32], tag[8];
-  if (!local::advKey(p, key)) return false;
-  local::advTag(key, slot, tag);
-  e2ee::crypto::wipe(key, sizeof key);
+// kind 0x01: paired, rotating group tag (§14.4); kind 0x02: unpaired, claim tag (§14.7)
+static bool startAdv(uint8_t kind, const uint8_t tag[8]) {
   // fresh random static address (two top bits set; NimBLE stores it little endian)
   uint8_t addr[6];
   e2ee::crypto::randomBytes(addr, sizeof addr);
@@ -104,7 +101,7 @@ static bool startAdv(const local::Pins& p, uint64_t slot) {
   NimBLEAdvertisementData ad, sr;
   ad.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
   ad.setCompleteServices(NimBLEUUID(SVC_UUID));
-  uint8_t md[11] = {0xFF, 0xFF, 0x01};
+  uint8_t md[11] = {0xFF, 0xFF, kind};
   memcpy(md + 3, tag, 8);
   sr.setManufacturerData(std::string((const char*)md, sizeof md));
   adv->setAdvertisementData(ad);
@@ -121,20 +118,36 @@ static bool startAdv(const local::Pins& p, uint64_t slot) {
   return s_adv;
 }
 
+// Unpaired (since 1.4.0, §14.7): advertise the claim tag so the label holder's app can
+// find this tracker and pair over BLE. The tag is fixed for the tracker's identity (it
+// only exists until pairing); the random address still changes every slot.
+static bool s_claimAdv = false;
+
 void tick() {
   if (!s_up || s_conn) return;
   local::Pins p;
-  if (!e2ee::localPins(p) || !p.paired) {  // unpaired: nobody could authenticate
-    stopAdv();
-    s_slot = UINT64_MAX;
-    return;
-  }
-  uint64_t slot = local::advSlot(clockx::now());
+  if (!e2ee::localPins(p)) return;
   uint32_t want = (uint32_t)cfg().ble_adv_ms * (power::parked() ? 2 : 1);
   if (want > 10240) want = 10240;
-  if (s_adv && slot == s_slot && p.epoch == s_epoch && p.grp == s_grp && want == s_intervalMs) return;
+  uint64_t slot = local::advSlot(clockx::now());
+  if (!p.paired) {
+    // fixed tag; new random address every 15-min slot like when paired (§14.7)
+    if (s_adv && s_claimAdv && slot == s_slot && want == s_intervalMs) return;
+    stopAdv();
+    uint8_t tag[8];
+    if (!e2ee::claimTag(tag)) return;  // IMEI not known yet: nothing to advertise
+    s_claimAdv = startAdv(0x02, tag);
+    s_slot = s_claimAdv ? slot : UINT64_MAX;
+    return;
+  }
+  if (s_adv && !s_claimAdv && slot == s_slot && p.epoch == s_epoch && p.grp == s_grp && want == s_intervalMs) return;
   stopAdv();
-  if (startAdv(p, slot)) {
+  s_claimAdv = false;
+  uint8_t key[32], tag[8];
+  if (!local::advKey(p, key)) return;
+  local::advTag(key, slot, tag);
+  e2ee::crypto::wipe(key, sizeof key);
+  if (startAdv(0x01, tag)) {
     s_slot = slot;
     s_epoch = p.epoch;
     s_grp = p.grp;

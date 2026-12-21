@@ -5,10 +5,13 @@
 //           notifies). Both carry the local link byte stream (frames cut into chunks of
 //           ATT_MTU-3, no regard to frame boundaries). One central at a time; no BLE
 //           pairing/bonding - the application handshake (local_proto.h) authenticates.
-//   adverts only while paired: service UUID; scan response = manufacturer data
-//           0xFFFF ‖ 0x01 ‖ 8-byte tag (local::advTag of the current 15-min slot). No
-//           name, random static address renewed every slot while not connected, so the
-//           car cannot be followed by its radio.
+//   adverts paired: service UUID; scan response = manufacturer data 0xFFFF ‖ 0x01 ‖
+//           8-byte tag (local::advTag of the current 15-min slot). No name, random static
+//           address renewed every slot while not connected, so the car cannot be followed
+//           by its radio.
+//           unpaired (since 1.4.0, §14.7): 0xFFFF ‖ 0x02 ‖ claim tag (local::claimTag from
+//           the label's pairing key) - only the label holder's app recognises it; the app
+//           then sends one {"t":"pair"} request (no handshake).
 //   power   interval ble_adv_ms (doubled while parked); ble_en=0 keeps the radio off.
 //
 // Data path: NimBLE host task -> onWrite -> local::rx(); local task -> send() with flow

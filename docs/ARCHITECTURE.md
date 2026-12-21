@@ -312,8 +312,14 @@ app ── Wi-Fi AP + TCP 7300 (on request) ┴─> local::rx -> event queue -> 
 bus::publish / publishPrivate ── tap ──> {"t":"data"} to ready sessions (local only)
 "cmd" -> cmdclass::allowedE2e(role) -> e2ee::execCommand (immobilizer rules unchanged)
 ```
-- Unpaired = no advertising, no link. Adverts carry no name, only a tag that rotates every
-  15 min with a random static address; only key-group members can recognise the car.
+- Paired adverts carry no name, only a tag that rotates every 15 min with a random static
+  address; only key-group members can recognise the car.
+- Unpaired (since 1.4.0, §14.7): adverts carry the claim tag (`0xFFFF‖0x02‖tag`, from the
+  label's pairing key - only the label holder's app recognises it). The only message
+  accepted is one plaintext `{"t":"pair","v":1,"req":<PairRequest>}`: checked by the E2EE
+  engine like `fleet/<IMEI>/pair` (same 5/h limit), answered `{"t":"pair","v":1,"resp":..}`
+  (link closed 2 s later) or `{"t":"err","e":"paired|rate|auth|proto|version|busy"}`. The
+  PairResponse is also published on `pair/resp` (persisted) for the portal.
 - Failed handshakes back off (2 s doubling to 60 s, `rate`); handshake 10 s, idle 60 s.
 - One BLE and one TCP session at a time; frames ≤ 8192 B; queues bounded (events 96,
   tap 24 - a full queue drops and counts `local_drop`).

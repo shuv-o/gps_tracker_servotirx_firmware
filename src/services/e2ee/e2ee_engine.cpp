@@ -276,7 +276,7 @@ void Engine::tick() {
 }
 
 // ------------------------------------------------------------------ pairing (§4)
-const char* Engine::onPair(const char* json, size_t len) {
+const char* Engine::onPair(const char* json, size_t len, std::string* respOut) {
   const char* err = nullptr;
   {
     Guard g(_mtx);
@@ -327,6 +327,7 @@ const char* Engine::onPair(const char* json, size_t len) {
     _pairCount = 0;
     _p.save("patt", &_pairCount, sizeof _pairCount);
     _p.publish("pair/resp", resp, 1, false, true);
+    if (respOut) *respOut = resp;
     _p.count(Ctr::PairOk);
     logf(3, "PAIRED (group epoch %llu)", (unsigned long long)pin.epoch);
   }
@@ -517,6 +518,16 @@ bool Engine::pairingCode(std::string& out) {
   wipe(pc, sizeof pc);
   out = "SVX1:" + _imei + ":" + b;
   wipe(b);
+  return true;
+}
+
+bool Engine::claimKey(uint8_t pk[32], std::string& imei) {
+  Guard g(_mtx);
+  uint8_t pc[16];
+  if (!_ready || _paired || !isImei(_imei) || !loadIdentity(nullptr, nullptr, pc)) return false;
+  pairingKey(pc, sizeof pc, _imei, pk);
+  wipe(pc, sizeof pc);
+  imei = _imei;
   return true;
 }
 

@@ -12,6 +12,7 @@ static const char* L_AUTH = "svx-local-auth-v1";
 static const char* L_KEYS = "svx-local-keys-v1";
 static const char* L_FRAME = "svx-local-frame-v1";
 static const char* L_ADV = "svx-local-adv-v1";
+static const char* L_CLAIM = "svx-local-claim-v1";
 
 const char* roleName(Role r) {
   switch (r) {
@@ -152,9 +153,10 @@ bool Session::send(const char* json, size_t len) {
 
 bool Session::feed(const uint8_t* p, size_t n, const OnMessage& onMsg) {
   if (_st == St::Closed) return false;
+  if (_st == St::Done) return true;  // answered a pairing request: wait for the close
   if (!_rd.push(p, n)) return fail(nullptr, "frame");
   Bytes body;
-  while (_st != St::Closed && _rd.next(body)) {
+  while (_st != St::Closed && _st != St::Done && _rd.next(body)) {
     if (!onBody(body, onMsg)) return false;
   }
   if (_rd.bad()) return fail(nullptr, "frame");
@@ -185,6 +187,7 @@ bool Session::onBody(const Bytes& body, const OnMessage& onMsg) {
   JsonObjectConst o = doc.as<JsonObjectConst>();
   const char* t = o["t"] | "";
   if (_st == St::WaitHello && !strcmp(t, "hello")) return onHello(o);
+  if (_st == St::WaitHello && !strcmp(t, "pair")) return onPair(o);
   if (_st == St::WaitAuth && !strcmp(t, "auth")) return onAuth(o);
   return fail("proto", "proto");
 }
@@ -267,6 +270,56 @@ bool Session::onAuth(JsonObjectConst o) {
   _st = St::Ready;
   _justReady = true;
   return true;
+}
+
+// ---------------------------------------------------------------- pairing (§14.7)
+
+const char* pairErrorCode(const char* r) {
+  if (!r) return "proto";
+  if (!strcmp(r, "already paired")) return "paired";
+  if (!strcmp(r, "rate limited")) return "rate";
+  // wrong label / tracker / bundle: one code, the tracker does not say which (§14.7)
+  if (!strcmp(r, "mac") || !strcmp(r, "imei mismatch") || !strcmp(r, "bundle org") ||
+      !strcmp(r, "bundle signature"))
+    return "auth";
+  if (!strcmp(r, "not ready") || !strcmp(r, "imei unknown") || !strcmp(r, "identity") ||
+      !strcmp(r, "storage") || !strcmp(r, "unsupported"))
+    return "busy";
+  return "proto";
+}
+
+bool Session::onPair(JsonObjectConst o) {
+  uint64_t v = 0;
+  if (!jsonU64(o["v"], v) || v != 1) return fail("version", "version");
+  JsonVariantConst req = o["req"];
+  if (!req.is<JsonObjectConst>()) return fail("proto", "proto");
+  Pins pins;
+  if (_id.pins(pins) && pins.paired) return fail("paired", "paired");
+  std::string reqJson, resp;
+  serializeJson(req, reqJson);
+  const char* err = _id.pair(reqJson.data(), reqJson.size(), resp);
+  if (err) {
+    const char* code = pairErrorCode(err);
+    return fail(code, code);
+  }
+  // resp is the engine's own compact JSON object: embed it as is
+  std::string m = "{\"t\":\"pair\",\"v\":1,\"resp\":" + resp + "}";
+  if (!sendPlain(m.c_str())) {
+    close("io");  // paired anyway: the PairResponse also goes out over MQTT (§4.2)
+    return false;
+  }
+  _st = St::Done;
+  _reason = "done";
+  return true;
+}
+
+void claimTag(const uint8_t pk[32], const std::string& imei, uint8_t tag[8]) {
+  c::Tlv m(L_CLAIM);
+  m.str(imei);
+  uint8_t mac[32];
+  c::hmacSha256(pk, 32, m.data(), m.size(), mac);
+  memcpy(tag, mac, 8);
+  c::wipe(mac, sizeof mac);
 }
 
 // ---------------------------------------------------------------- advertising

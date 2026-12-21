@@ -296,6 +296,106 @@ static void testAdv() {
   CHECK(!local::advKey(p, k), "no adv key while unpaired");
 }
 
+// §14.7: unpaired tracker - claim tag vector and the plaintext pairing exchange.
+struct PairIdentity : VecIdentity {
+  const char* answer = nullptr;  // engine reason, nullptr = accept
+  std::string gotReq;
+  int calls = 0;
+  const char* pair(const char* j, size_t n, std::string& resp) override {
+    calls++;
+    gotReq.assign(j, n);
+    if (answer) return answer;
+    resp = "{\"v\":1,\"imei\":\"x\",\"nd\":\"n\",\"mac\":\"m\",\"sig\":\"s\"}";
+    paired = true;
+    return nullptr;
+  }
+};
+
+static void testClaim() {
+  // PK = HKDF(PC, "svx-pair-salt-v1", tlv("svx-pair-v1", imei)) - E2EE_PROTOCOL §4
+  std::string imei = V["ids"]["imei"].as<std::string>();
+  Bytes pc = hex(V["pairing"]["pairing_code_hex"].as<const char*>());
+  Tlv info("svx-pair-v1");
+  info.str(imei);
+  const char* salt = "svx-pair-salt-v1";
+  uint8_t pk[32], tag[8];
+  CHECK(hkdf(pc.data(), pc.size(), (const uint8_t*)salt, strlen(salt), info.data(), info.size(), pk, 32), "pk");
+  local::claimTag(pk, imei, tag);
+  CHECK(toHex(tag, 8) == V["local"]["claim"]["expect_tag_hex"].as<std::string>(), "claim tag vector");
+
+  const std::string req = "{\"v\":1,\"imei\":\"" + imei + "\",\"nc\":\"abc\"}";
+  {  // success: request handed to the engine verbatim, answer embedded, then Done
+    PairIdentity id;
+    id.paired = false;
+    Wire w;
+    Session s(id, w.writer());
+    Bytes f = framed("{\"t\":\"pair\",\"v\":1,\"req\":" + req + "}");
+    bool alive = s.feed(f.data(), f.size(), [](const std::string&) {});
+    JsonDocument a = w.plain(0);
+    CHECK(alive && s.state() == Session::St::Done && id.calls == 1, "pair accepted -> Done");
+    JsonDocument rq;
+    deserializeJson(rq, id.gotReq);
+    CHECK(rq["imei"] == imei && rq["nc"] == "abc", "PairRequest passed to the engine");
+    CHECK(a["t"] == "pair" && a["v"] == 1 && a["resp"]["sig"] == "s", "PairResponse sent in plain frame");
+    Bytes h1 = framed(helloJson());
+    CHECK(s.feed(h1.data(), h1.size(), [](const std::string&) {}) && w.bodies.size() == 1, "input after Done ignored");
+  }
+  struct Case {
+    const char* engine;
+    const char* code;
+  } cases[] = {{"already paired", "paired"}, {"rate limited", "rate"}, {"mac", "auth"},
+               {"bundle signature", "auth"}, {"json", "proto"}, {"storage", "busy"}};
+  for (auto& c : cases) {
+    PairIdentity id;
+    id.paired = false;
+    id.answer = c.engine;
+    Wire w;
+    Session s(id, w.writer());
+    Bytes f = framed("{\"t\":\"pair\",\"v\":1,\"req\":" + req + "}");
+    bool alive = s.feed(f.data(), f.size(), [](const std::string&) {});
+    CHECK(!alive && s.state() == Session::St::Closed && w.plain(0)["e"] == c.code &&
+              !strcmp(s.closeReason(), c.code),
+          c.code);
+  }
+  {  // already paired: refused before the engine is asked
+    PairIdentity id;
+    id.epoch = 1;
+    Wire w;
+    Session s(id, w.writer());
+    Bytes f = framed("{\"t\":\"pair\",\"v\":1,\"req\":" + req + "}");
+    CHECK(!s.feed(f.data(), f.size(), [](const std::string&) {}) && id.calls == 0 && w.plain(0)["e"] == "paired",
+          "paired tracker refuses pair");
+  }
+  const char* bad[] = {"{\"t\":\"pair\",\"v\":2,\"req\":{}}", "{\"t\":\"pair\",\"v\":1}",
+                       "{\"t\":\"pair\",\"v\":1,\"req\":\"x\"}", "{\"t\":\"pair\",\"v\":true,\"req\":{}}"};
+  for (const char* b : bad) {
+    PairIdentity id;
+    id.paired = false;
+    Wire w;
+    Session s(id, w.writer());
+    Bytes f = framed(b);
+    CHECK(!s.feed(f.data(), f.size(), [](const std::string&) {}) && id.calls == 0, "malformed pair refused");
+  }
+  {  // base Identity (no pair support) answers busy
+    VecIdentity id;
+    id.paired = false;
+    Wire w;
+    Session s(id, w.writer());
+    Bytes f = framed("{\"t\":\"pair\",\"v\":1,\"req\":{}}");
+    CHECK(!s.feed(f.data(), f.size(), [](const std::string&) {}) && w.plain(0)["e"] == "busy", "no pair support");
+  }
+  {  // pair is not accepted after hello
+    PairIdentity id;
+    id.epoch = V["ids"]["epoch"].as<uint64_t>();
+    Wire w;
+    Session s(id, w.writer());
+    std::vector<std::string> got;
+    start(s, got);
+    Bytes f = framed("{\"t\":\"pair\",\"v\":1,\"req\":{}}");
+    CHECK(!s.feed(f.data(), f.size(), [](const std::string&) {}) && id.calls == 0, "pair only as first message");
+  }
+}
+
 int main(int argc, char** argv) {
   const char* path = argc > 1 ? argv[1] : "../servotrix_gps_tracker_webportal/docs/e2ee-test-vectors.json";
   std::ifstream f(path);
@@ -313,6 +413,7 @@ int main(int argc, char** argv) {
   testHandshake();
   testRejections();
   testAdv();
+  testClaim();
   printf("%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

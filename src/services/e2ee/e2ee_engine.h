@@ -142,7 +142,9 @@ class Engine {
   void setImei(const std::string& imei);
 
   // Inbound. nullptr = accepted, otherwise a short reason (safe to log).
-  const char* onPair(const char* json, size_t len);
+  // respOut (local link, §14.7): also receives the PairResponse JSON, which is still
+  // published as pair/resp too (persisted) so the portal learns of it when online.
+  const char* onPair(const char* json, size_t len, std::string* respOut = nullptr);
   const char* onKeyUpdate(const char* bundleJson, std::string& out);
   const char* onOsRotate(const char* json, std::string& out);
   const char* onCmdEnvelope(const char* json, size_t len, const CmdExec& exec);
@@ -162,6 +164,9 @@ class Engine {
   bool signDs(const uint8_t* msg, size_t len, uint8_t sig[64]);
   void infoJson(JsonObject o);  // info.e2ee {"v":1,"dk","ds","paired","grp","ep"}
   bool pairingCode(std::string& out);
+  // §14.7: the pairing key PK (from the label code) while UNPAIRED, for the BLE claim tag;
+  // false when paired or the IMEI is not known yet. Caller wipes pk.
+  bool claimKey(uint8_t pk[32], std::string& imei);
   std::string describe();       // console "e2ee info"
   bool factoryReset();
   // Remote release (E2EE_PROTOCOL.md §4 step 4b, since 1.3.0): forget the owner - pin,
