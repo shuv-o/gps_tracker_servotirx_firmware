@@ -1,5 +1,5 @@
 #pragma once
-// Fleet Tracker (Nabil V0.3) - ESP32-S3 pin map
+// Fleet Tracker (OBD-V0.3) - ESP32-S3 pin map
 // Source: Hardware Verification & Bring-up Status Report, 2026-11-03
 
 // ---------- SIMCom A7672SA-FASE (Stack-4) ----------

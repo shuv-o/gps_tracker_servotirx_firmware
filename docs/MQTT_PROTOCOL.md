@@ -277,7 +277,7 @@ server_connecting unpaired parked online_fix online_net_pos online_no_fix boot`)
 ```json
 {"ts":1797300000,"leds":{"st":"online_fix","bright":40,"modem":true,"net":"data"}}
 ```
-The board (Nabil-V0.3 schematic, stack 4) has three LEDs; this message lets the portal show
+The board (OBD-V0.3 schematic, stack 4) has three LEDs; this message lets the portal show
 them as they are, instead of the 5-minute `health` snapshot:
 
 | field | LED | source |
@@ -560,7 +560,7 @@ releases the relay and erases the state. Every change → sealed `e2e/event`
 
 ### `info` (plaintext, retained)
 ```json
-{"ts":...,"fw":"1.1.0","fw_build":"...","hw":"Nabil-V0.3","name":"","imei":"860710056784732",
+{"ts":...,"fw":"1.1.0","fw_build":"...","hw":"OBD-V0.3","name":"","imei":"860710056784732",
  "iccid":"...","imsi":"...","modem":"A7672SA-FASE","modem_fw":"...","boot":17,"rst":"power_on",
  "safe":false,"ota_pending":false,
  "obd":{"state":"running","proto":"CAN11/500","ecus":["7E8","7E9"]},
@@ -771,3 +771,11 @@ Images must be **signed** with the offline firmware signing key (web portal
    `pct`, `version`, `signed`, `err`), reboots into the new image and confirms it (`ota_confirmed`)
    once MQTT works. If the new image cannot reach MQTT within `ota_confirm_s` (or crashes
    / resets before that), the bootloader **rolls back automatically** to the previous firmware.
+
+**Board identity (`hw`) is part of the signature** (`HW_REVISION` in `include/fw_version.h`):
+a tracker installs only images signed for its own `hw`. Firmware 1.3.1 renamed the board
+from `Nabil-V0.3` to `OBD-V0.3` (user decision 2026-12-21, before any tracker was sold), so
+a tracker on 1.2.0-1.3.0 refuses 1.3.1+ over the air ("signature invalid") and needs one USB
+flash (factory station or `pio ... -t upload`); after that OTA works again. Never rename
+`hw` again for boards in the field - a new board revision gets a new name. Allowed
+characters: `A-Z a-z 0-9 . _ -` (portal `NAME_RE`; the name is also part of file names).

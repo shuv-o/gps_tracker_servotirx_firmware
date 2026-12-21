@@ -1,7 +1,7 @@
 #pragma once
 // "Last moments" before a reset - pure logic, no Arduino (host test: test/watch_host).
 //
-// Why: Nabil-V0.3 boards restart now and then with no firmware trace (task_watchdog with
+// Why: OBD-V0.3 boards restart now and then with no firmware trace (task_watchdog with
 // no backtrace, power_on bursts). The board has no ADC on its supply rails, so the next
 // best clue is what the tracker was doing and the supply readings it had just before:
 // modem VBAT (AT+CBC, the backup-battery rail), 12 V vehicle supply (CAN chip VSUP),

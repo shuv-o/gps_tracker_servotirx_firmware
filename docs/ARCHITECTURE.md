@@ -101,7 +101,7 @@ the build (`idf` / `arduino`).
 Stages, each flashed over USB and checked on the tracker before the next:
 1. Parity: Arduino's own esp32s3 sdkconfig + qio_opi variant + 16 MB flash and our partition
    table. Only deliberate difference: PSRAM memory test at boot. Verified 2026-12-17 on
-   Nabil-V0.3: NVS (pairing, settings, alert rules), the LittleFS queue and the RTC
+   OBD-V0.3: NVS (pairing, settings, alert rules), the LittleFS queue and the RTC
    last-moments record all carry over from the Arduino build; online, CAN, BLE, console.
 2. Tuning (done 2026-12-17, measured with console `e2ee bench` at 240 MHz): `-O2` instead
    of `-Os`, and mbedTLS bignum in software (the RSA accelerator is slower for P-256).

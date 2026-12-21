@@ -53,7 +53,7 @@ constexpr float STILL_KMH = 5.0f;        // "not moving" below this
 constexpr uint32_t STILL_MS = 10000;     // ... continuously for this long
 constexpr float IDLE_MAX_RPM = 1500.0f;  // engine off (0) or idling (cold idle ~1200 rpm)
 
-// ESP32-S3 GPIOs that may drive the relay on this board (Nabil V0.3, include/board_pins.h):
+// ESP32-S3 GPIOs that may drive the relay on this board (OBD-V0.3, include/board_pins.h):
 // not used by the modem / CAN / LED, not a strapping pin (0, 3, 45, 46), not USB (19, 20),
 // not flash / octal PSRAM (26-37), not UART0 (43, 44: the ROM prints boot messages there,
 // which would toggle the relay at every reset).

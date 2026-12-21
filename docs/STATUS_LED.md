@@ -55,7 +55,7 @@ to an account yet. This takes about 10-60 s on 4G and up to a few minutes on 2G.
 
 ## The three LEDs on the board
 
-Nabil-V0.3 boards have three LEDs:
+OBD-V0.3 boards have three LEDs:
 
 | LED | colour | meaning |
 |---|---|---|

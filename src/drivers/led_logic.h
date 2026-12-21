@@ -85,7 +85,7 @@ void lampTest(uint32_t t, uint8_t bright, uint8_t& r, uint8_t& g, uint8_t& b);
 const char* name(Code c);     // stable id, e.g. "online_fix" (health "led", portal)
 
 // ---- the two modem LEDs + live reporting (MQTT `led`, docs/MQTT_PROTOCOL.md, since 1.1.17)
-// The board has three LEDs (Nabil-V0.3, stack 4): this RGB status LED, the modem's red
+// The board has three LEDs (OBD-V0.3, stack 4): this RGB status LED, the modem's red
 // STATUS LED (on = modem powered, same signal as GPIO8) and its green NET LED (NETLIGHT,
 // not wired to the ESP32). The NET LED is reproduced with SIMCom's NETLIGHT rules (A7672X
 // hardware design): off = modem off / asleep, always on = searching, 800/800 ms = 2G
