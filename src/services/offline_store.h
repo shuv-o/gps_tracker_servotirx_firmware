@@ -17,5 +17,6 @@ uint32_t count();      // records waiting (both queues)
 uint32_t priorityCount();  // of which in the priority queue
 uint32_t capacityBytes();  // segment capacity of both queues
 uint32_t bytes();      // bytes used
+bool ready();          // LittleFS mounted and the queues opened (factory test)
 void clear();
 }  // namespace offline

@@ -175,6 +175,16 @@ void toJson(JsonObject o) {
   if (s_scanMs) o["wifi_age"] = (millis() - s_scanMs) / 1000;
 }
 
+void factoryJson(JsonObject o) {
+  Lock l;
+  o["seen"] = s_seen;
+  int8_t best = 0;
+  for (uint8_t i = 0; i < s_count; i++)
+    if (best == 0 || s_aps[i].rssi > best) best = s_aps[i].rssi;
+  if (s_count) o["rssi_max"] = best;
+  if (s_scanMs) o["age"] = (millis() - s_scanMs) / 1000;
+}
+
 void print(Print& out) {
   uint8_t n;
   uint32_t seen, ageS = 0;

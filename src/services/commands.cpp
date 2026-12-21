@@ -160,7 +160,8 @@ static void cDtc(int argc, char** argv, Print& out) {
 // USB console only (cmd_class LOCAL). Used by the factory station program
 // (servotrix_gps_factory_station, docs: web portal docs/FACTORY.md):
 //   factory info            one line "FACTORY {json}": identity, memory, CAN, network,
-//                           GNSS sky, supply - raw values; the STATION applies the limits
+//                           GNSS sky, supply, Wi-Fi radio, storage (1.3.2) - raw values;
+//                           the STATION applies the limits
 //   factory finish confirm  end of line: logs + offline queue cleared, reboot. Keys, the
 //                           pairing code and the provisioned config are kept.
 // Ops data only: no position, no cell ids, no VIN; the pairing code is read separately
@@ -196,6 +197,13 @@ static void cFactory(int argc, char** argv, Print& out) {
     obd::infoJson(can);
     obd::healthJson(can);
     gnss::toJson(d["gnss"].to<JsonObject>());
+    // since 1.3.2 (desk test without SIM / OBD, web portal docs/FACTORY.md §3): Wi-Fi radio
+    // + antenna (APs seen, strongest dBm; start a scan first with `gps wifi`) and storage
+    wifiloc::factoryJson(d["wifi"].to<JsonObject>());
+    JsonObject fs = d["fs"].to<JsonObject>();
+    fs["ok"] = offline::ready();
+    fs["cap"] = offline::capacityBytes();
+    fs["used"] = offline::bytes();
     JsonObject sys = d["sys"].to<JsonObject>();
     sys["up_s"] = millis() / 1000;
     sys["boot"] = sup::bootCount();

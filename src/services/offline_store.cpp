@@ -231,6 +231,7 @@ uint32_t count() { return s_main.count + s_prio.count; }
 uint32_t priorityCount() { return s_prio.count; }
 
 uint32_t bytes() { return s_ok ? LittleFS.usedBytes() : 0; }
+bool ready() { return s_ok; }
 uint32_t capacityBytes() { return s_ok ? (s_main.maxSegs + s_prio.maxSegs) * SEG_BYTES : 0; }
 
 static void clearQueue(Queue& q) {
