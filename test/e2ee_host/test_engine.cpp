@@ -912,6 +912,10 @@ static void testClassifier() {
   // phase 3 (web portal docs/DIAGNOSTICS.md): diag = member; immobilize on/off = admin,
   // status = member; anything else under immobilize stays admin (fail closed)
   CHECK(classify("diag read") == MEMBER && classify("DIAG") == MEMBER, "diag is a member command");
+  // car profiles (web portal docs/CAR_PROFILES.md §4): member, never plaintext - also unpaired
+  CHECK(classify("car set") == MEMBER && classify("CAR get") == MEMBER && classify("car") == MEMBER, "car is a member command");
+  CHECK(e2eOnly("car set") && e2eOnly("car get") && e2eOnly("Car clear") && e2eOnly("car test") && !e2eOnly("car"),
+        "car set/get/test/clear only end-to-end encrypted");
   CHECK(classify("immobilize status") == MEMBER && classify("Immobilize STATUS") == MEMBER, "immobilize status member");
   CHECK(classify("immobilize on") == ADMIN && classify("immobilize off") == ADMIN && classify("immobilize foo") == ADMIN,
         "immobilize on/off admin");

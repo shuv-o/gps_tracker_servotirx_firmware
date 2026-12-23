@@ -215,6 +215,10 @@ no access points (it shares the LTE antenna), so the ESP32-S3 radio is used inst
 units: `src/services/obd/pid_table.cpp` (rpm, speed km/h, coolant °C, load %, maf g/s,
 fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
 
+Since 1.5.0, with a car profile (web portal `docs/CAR_PROFILES.md`), maker-specific values are
+added: `"car":{"id":"example-suv-2022","v":{"door_fl":"0","cabin_temp":"24.50"}}`. Absent
+without a profile or without a fresh value.
+
 ### `dtc` (sealed as `e2e/dtc`)
 ```json
 {"ts":...,"mil":true,"stored":["P0301","P0420"],"pending":["P0171"],"permanent":[]}
@@ -581,6 +585,10 @@ Since 1.1.12 the sealed info also carries the runtime totals (`src/core/runtime.
 - `act_s` / `park_s` = active vs parked standby seconds (how the vehicle is used:
 E2EE-class, therefore only here, never in plaintext `health`); `up_s` = since the last
 start, `boots` = starts in total. Updated with every sealed info (connect, ignition on).
+Since 1.5.0 the sealed `obd` part may also carry `"car":{"id","rev","st","ok":[keys]}` (car
+profile and which of its values this car answers; `st` = `testing | ready | other_car`) and
+`"cal":["37805-6L2-A540"]` (calibration ids of the engine unit, only for cars without a
+17-character VIN).
 
 ## Server → device: commands
 
@@ -625,11 +633,12 @@ The command set is the same as the USB console – send `help`. The most useful 
 |---|---|---|---|
 | ops | `status net obd mqtt tasks counters queue logs log config list/get modem rat report ver can help` | yes – once paired, positions / cell ids / VIN / trip in the output are replaced by `<e2ee>` | signer group or org |
 | ops-admin | `reboot ota release <org> / release grp <group> config set/reset queue clear log <n> mqtt reconnect/newpass modem recover rat <m> safemode <x> gps <restart>` | yes | signer **org** |
-| member | `gnss gps pids dtc dtc read alerts diag immobilize status phone get` | only while unpaired (`diag`: never ³) | signer group or org |
+| member | `gnss gps pids dtc dtc read alerts diag car immobilize status phone get` | only while unpaired (`diag`, `car <sub>`: never ³) | signer group or org |
 | admin | `dtc clear at can <args> immobilize on/off geofence ussd phone set/clear` | only while unpaired (`immobilize`, `ussd`, `phone set/clear`: never ³) | signer **org** |
 | local | `e2ee ...`, `config set immob_*` | never | never (USB console only) |
 
-³ `cmdclass::e2eOnly`: `diag` (its result is a sealed report) and `immobilize` other than
+³ `cmdclass::e2eOnly`: `diag` (its result is a sealed report), `car set/get/test/clear` (the
+profile tells which car this is) and `immobilize` other than
 `status` are refused on plaintext `cmd` even while unpaired.
 
 A refused plaintext command answers `{"ok":false,"out":"refused: member command - send it
@@ -733,6 +742,13 @@ or published in plaintext. Over plaintext `cmd` / the USB console `alerts` print
 summary (rev, number of fences, rules on); `e2ee factory-reset confirm` erases config and
 rev. Size: a 4096-byte config gives a ~6 KB CmdEnvelope (MQTT RX buffer 8 KB, CmdEnvelope
 ciphertext limit 6144 B).
+
+### Car profiles (`car`, E2EE only, since 1.5.0)
+Web portal `docs/CAR_PROFILES.md`. Member class; `car set` carries a signed profile in `args`:
+`{"p":"<b64u profile>","sig":"<b64u>"}`. Answers: `set <id> rev <n>`, or `invalid args`,
+`invalid size`, `bad signature`, `invalid <field>`, `storage error`. `car get`, `car test`
+(test all questions again), `car clear`. Stored in flash (LittleFS `/car.bin`), erased by
+`release` and the factory reset, never logged. The USB console `car` prints counts only.
 
 ### USB console (never over MQTT)
 | command | |

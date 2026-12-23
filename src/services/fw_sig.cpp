@@ -75,6 +75,19 @@ bool verifySignature(const char* fw, const char* hw, const Signed& s, const char
   return false;
 }
 
+bool verifyCarProfile(const uint8_t* text, size_t len, const uint8_t sig[SIG_LEN], const char* const* keys,
+                      size_t nKeys) {
+  c::Tlv t("svx-car-v1");
+  t.bytes(text, len);
+  if (t.bad()) return false;
+  for (size_t i = 0; i < nKeys; i++) {
+    uint8_t pub[PUB_LEN];
+    if (!keys[i] || !c::b64uDecodeFixed(keys[i], pub, PUB_LEN)) continue;
+    if (c::verify(pub, t.data(), t.size(), sig)) return true;
+  }
+  return false;
+}
+
 Sha256Stream::Sha256Stream() : _ctx(new mbedtls_md_context_t), _ok(false) {
   mbedtls_md_init((mbedtls_md_context_t*)_ctx);
   _ok = mbedtls_md_setup((mbedtls_md_context_t*)_ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 0) == 0;

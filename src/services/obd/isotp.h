@@ -20,5 +20,16 @@ bool isResponseId(bool ext, uint32_t id);
 int request(Tcan4550& can, bool ext, uint32_t txId, const uint8_t* req, uint8_t reqLen, uint8_t* resp,
             size_t cap, uint32_t rxFilter, uint32_t timeoutMs, uint32_t* fromId = nullptr, uint8_t* nrc = nullptr);
 
+// One control unit by its own pair of ids, also outside the OBD range, optionally with extended
+// addressing (car profiles, car_engine.h). The CAN filter must let `rx` pass
+// (Tcan4550::setExtraIds). Waits at most ~5 s: the standard values must not get old meanwhile.
+struct Unit {
+  uint32_t tx, rx;
+  bool hasX;
+  uint8_t x, y;
+};
+int requestUnit(Tcan4550& can, const Unit& u, const uint8_t* req, uint8_t reqLen, uint8_t* resp, size_t cap,
+                uint32_t timeoutMs, uint8_t* nrc = nullptr);
+
 bool sendSingle(Tcan4550& can, bool ext, uint32_t txId, const uint8_t* req, uint8_t reqLen);
 }  // namespace isotp

@@ -9,7 +9,7 @@
 //   OPS_ADMIN  reboot, ota, config set, queue clear, log, yes                  org
 //              release <org> | release grp <group> (forget the owner, since 1.3.0 / 1.4.2)
 //   MEMBER     gnss, gps, pids, dtc (read), alerts,        only while unpaired  group or org
-//              diag, immobilize status, phone get
+//              diag, car, immobilize status, phone get
 //   ADMIN      dtc clear, can send/sniff/rescan, at,       only while unpaired  org
 //              immobilize on|off, geofence (future),
 //              ussd, phone set|clear
@@ -68,7 +68,7 @@ inline Cls classify(const char* line) {
   bool arg = w1[0] != 0;
   auto is = [&](const char* s) { return !strcmp(w0, s); };
   if (is("e2ee") || is("factory")) return LOCAL;  // factory: station over USB only
-  if (is("gnss") || is("pids") || is("alerts") || is("diag")) return MEMBER;
+  if (is("gnss") || is("pids") || is("alerts") || is("diag") || is("car")) return MEMBER;
   if (is("immobilize")) return !strcmp(w1, "status") ? MEMBER : ADMIN;
   // `led` shows the immobilizer state (E2EE-class) -> member; `led test` is a harmless lamp test
   if (is("led")) return arg ? OPS_ADMIN : MEMBER;
@@ -103,6 +103,7 @@ inline bool e2eOnly(const char* line) {
   char w0[16] = "", w1[16] = "", w2[16] = "";
   words3(line, w0, w1, w2);
   if (!strcmp(w0, "diag")) return true;
+  if (!strcmp(w0, "car") && w1[0]) return true;  // the profile tells which car this is
   if (!strcmp(w0, "ussd") || (!strcmp(w0, "phone") && w1[0])) return true;  // services/phone
   // also while unpaired: a URL planted before the customer pairs would outlive the pairing
   if (!strcmp(w0, "config") && !strcmp(w1, "set") && !strcmp(w2, "geo_url")) return true;

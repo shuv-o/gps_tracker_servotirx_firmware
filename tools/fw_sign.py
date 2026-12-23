@@ -11,6 +11,9 @@ manager's machine - the private key never goes to the portal, the broker or git.
   pubkey  --key <pem>                         print FS.pub again
   sign    <firmware.bin> --key <pem>          write <firmware.bin>.sig.json
   verify  <firmware.bin> [--pub <b64u>...]    check a manifest against the image
+  car     <profile.json>... --key <pem>       write <profile>.signed.json {"p","sig"}: the args
+          of "car set" (web portal docs/CAR_PROFILES.md). Signed bytes: tlv("svx-car-v1", p).
+          Check a profile first with the portal's tools/car_profile.py check
 
 Signed bytes: tlv("svx-fw-v1", fw, hw, version, sha256(image), u64(size)) where
 tlv = u16be(len(label)) || label || sum(u16be(len(f)) || f), integers u64be.
@@ -40,6 +43,8 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 ROOT = Path(__file__).resolve().parent.parent
 LABEL = "svx-fw-v1"
+CAR_LABEL = "svx-car-v1"
+CAR_MAX_BYTES = 2816
 MANIFEST_V = 1
 
 
@@ -109,6 +114,37 @@ def cmd_keygen(a: argparse.Namespace) -> None:
 
 def cmd_pubkey(a: argparse.Namespace) -> None:
     print(pub_b64u(load_key(a.key)))
+
+
+def car_signed_bytes(text: bytes) -> bytes:
+    return tlv(CAR_LABEL, text)
+
+
+def car_text(profile: dict) -> bytes:
+    """Compact JSON. Refuses what the tracker would refuse for safety: only plain reads."""
+    for r in profile["req"]:
+        if not re.fullmatch(r"(01|21)[0-9A-F]{2}|22[0-9A-F]{4}", r["q"]):
+            raise ValueError(f"question {r['q']!r} is not a plain read")
+    text = json.dumps(profile, separators=(",", ":"), ensure_ascii=False).encode()
+    if len(text) > CAR_MAX_BYTES:
+        raise ValueError(f"{len(text)} bytes, at most {CAR_MAX_BYTES}")
+    return text
+
+
+def cmd_car(a: argparse.Namespace) -> None:
+    texts = []
+    for name in a.profile:  # all of them must be good before anything is signed
+        try:
+            texts.append(car_text(json.loads(Path(name).read_text())))
+        except (ValueError, KeyError, TypeError) as exc:
+            sys.exit(f"{name}: {exc}")
+    key = load_key(a.key)
+    for name, text in zip(a.profile, texts):
+        r, s = decode_dss_signature(key.sign(car_signed_bytes(text), ec.ECDSA(hashes.SHA256())))
+        out = Path(name).with_suffix(".signed.json")
+        sig = b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+        out.write_text(json.dumps({"p": b64u(text), "sig": sig}) + "\n")
+        print(f"signed {len(text)} bytes -> {out}")
 
 
 def cmd_sign(a: argparse.Namespace) -> None:
@@ -188,6 +224,10 @@ def main() -> None:
     s.add_argument("image")
     s.add_argument("--key", required=True)
     s.set_defaults(fn=cmd_sign)
+    c = sub.add_parser("car")
+    c.add_argument("profile", nargs="+")
+    c.add_argument("--key", required=True)
+    c.set_defaults(fn=cmd_car)
     v = sub.add_parser("verify")
     v.add_argument("image")
     v.add_argument("--pub", action="append", help="FS.pub base64url (default: include/fw_signing_keys.h)")

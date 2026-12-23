@@ -40,6 +40,11 @@ size_t signedBytes(const char* fw, const char* hw, const Signed& s, uint8_t* out
 // true when the signature verifies with any of the base64url keys (invalid keys skipped).
 bool verifySignature(const char* fw, const char* hw, const Signed& s, const char* const* keysB64u, size_t nKeys);
 
+// Car profile (web portal docs/CAR_PROFILES.md §2): same offline keys, own label, so neither
+// signature is ever valid as the other.
+bool verifyCarProfile(const uint8_t* text, size_t len, const uint8_t sig[SIG_LEN], const char* const* keysB64u,
+                      size_t nKeys);
+
 // Incremental SHA-256 (mbedtls_md: same API in mbedTLS 2.28 and 3.x).
 class Sha256Stream {
  public:

@@ -26,6 +26,7 @@
 #include "drivers/status_led.h"
 #include "fw_version.h"
 #include "services/alerts/alerts.h"
+#include "services/obd/car.h"
 #include "services/phone.h"
 #include "services/cellular.h"
 #include "services/commands.h"
@@ -125,6 +126,7 @@ void setup() {
   sup::feed();
   gnss::begin();
   obd::begin();
+  if (!sup::safeMode()) car::begin();  // after offline::begin (flash file system)
   // Safe mode (repeated crashes) starts only what connectivity, commands and OTA need, so a
   // crash in an optional feature during start-up cannot keep the tracker in a boot loop.
   if (!sup::safeMode()) alerts::begin();  // after e2ee + obd: NVS "alerts" (docs/ALERTS.md)

@@ -13,6 +13,7 @@
 #include "drivers/tcan4550.h"
 #include "services/e2ee/e2ee_engine.h"
 #include "services/gnss.h"
+#include "services/obd/car.h"
 #include "services/obd/diag_engine.h"
 #include "services/obd/isotp.h"
 #include "services/obd/pid_table.h"
@@ -22,6 +23,8 @@
 #include <algorithm>
 #include <memory>
 #include <new>
+#include <string>
+#include <vector>
 
 namespace obd {
 
@@ -101,6 +104,10 @@ static QueueHandle_t s_rawQ;
 static diag::Gate s_diagGate;
 static char s_diagReq[e2ee::proto::MAX_ID_LEN + 1] = "";
 static volatile bool r_diag = false;
+
+// car profile (car_engine.h): generation whose answer ids are in the CAN filter
+static uint32_t s_carGen = 0;
+static std::vector<std::string> s_cal;  // calibration ids of the engine unit (s_mtx)
 static_assert((int)diag::R_TIMEOUT == (int)isotp::TIMEOUT && (int)diag::R_NEGATIVE == (int)isotp::NEGATIVE,
               "bus result codes");
 
@@ -270,6 +277,34 @@ static bool readVin(bool announce = true) {
   return false;
 }
 
+// Cars without a 17-character VIN (Japanese market): the calibration ids of the engine unit
+// tell the model apart (web portal docs/CAR_PROFILES.md §5). Sealed info only.
+static void readCalIds() {
+  bool need;
+  {
+    Lock l;
+    need = strlen(s_vin) != 17;
+    if (!need) s_cal.clear();
+  }
+  if (!need) return;
+  uint8_t r[2] = {0x09, 0x04}, resp[72];
+  int k = req(primaryTx(), r, 2, resp, sizeof resp, s_primaryRx, 1000);
+  std::vector<std::string> ids;
+  if (k > 0) diag::decodeCalIds(resp, k, ids, diag::MAX_ITEMS);
+  Lock l;
+  s_cal.swap(ids);
+}
+
+// The stored profile belongs to one car: tell the engine which one this is (hash only).
+static void announceCar() {
+  char vin[sizeof s_vin];
+  {
+    Lock l;
+    strlcpy(vin, s_vin, sizeof vin);
+  }
+  car::setVin(vin);
+}
+
 static void dtcStr(uint8_t a, uint8_t b, char* out) {
   static const char T[] = "PCBU";
   static const char H[] = "0123456789ABCDEF";
@@ -387,6 +422,71 @@ static void runCustom() {
       snprintf(c.last, sizeof c.last, "ERR%d", k);
     }
   }
+}
+
+// Normal polling mode: OBD answers plus the control units of the car profile.
+static void configurePolling(uint16_t kbps) {
+  s_carGen = car::generation();  // before the ids: a change in between is seen next time
+  uint32_t ids[Tcan4550::MAX_EXTRA_IDS];
+  int n = car::answerIds(ids, Tcan4550::MAX_EXTRA_IDS);
+  s_can.setExtraIds(ids, n);
+  s_can.configure(kbps, false, s_sniff, false);
+}
+
+// Before the tracker sends to a maker-specific id for the first time in a drive it stays silent
+// for a second and listens on exactly these ids (hardware filter, so none is missed on a busy
+// bus). A diagnostic request id must be quiet without a tester: one that is not belongs to this
+// car's own traffic, or to another tester that is plugged in, and is never used.
+static void listenBeforeAsking() {
+  uint32_t gen = car::generation();
+  uint32_t ids[Tcan4550::MAX_EXTRA_IDS], used[Tcan4550::MAX_EXTRA_IDS];
+  int n = car::requestIds(ids, Tcan4550::MAX_EXTRA_IDS), nUsed = 0;
+  bool ok = true;
+  if (n) {
+    s_can.setExtraIds(ids, n);
+    ok = s_can.configure(s_kbps, true, false, false);
+    uint32_t t0 = millis();
+    CanFrame f;
+    while (ok && millis() - t0 < 1000) {
+      while (s_can.receive(f)) {
+        bool ours = false, known = false;
+        for (int i = 0; i < n; i++) ours |= !f.ext && ids[i] == f.id;
+        for (int i = 0; i < nUsed; i++) known |= used[i] == f.id;
+        if (ours && !known) used[nUsed++] = f.id;
+      }
+      s_can.waitRx(20);
+    }
+    s_lastOkMs += millis() - t0;
+  }
+  configurePolling(s_kbps);
+  if (!ok) return;  // could not listen: ask nothing, try again
+  if (nUsed) LOGW(TAG, "car profile: %d address(es) used by the car itself - not asked", nUsed);
+  car::listened(gen, used, nUsed);
+}
+
+// One maker-specific question per pass at most (car_engine.h decides which and when). Outside
+// req(): a control unit that stays silent is normal here and must not count as "ECU silent".
+static void runCar() {
+  if (!car::active()) return;
+  if (s_carGen != car::generation()) configurePolling(s_kbps);  // new or removed profile
+  if (s_timeoutStreak) return;  // the engine unit stopped answering: the car may be going off
+  bool standing = fresh(0x0D, 3000) && s_vals[0x0D].v < 1;
+  if (car::mustListen()) {
+    if (standing) listenBeforeAsking();
+    return;
+  }
+  car::Request r;
+  uint32_t token;
+  if (!car::next(standing, r, token)) return;
+  static uint8_t resp[car::MAX_ANSWER];  // OBD task only
+  uint8_t nrc = 0;
+  isotp::Unit u{r.tx, r.rx, r.hasX, r.x, r.y};
+  uint32_t t0 = millis();
+  int k = isotp::requestUnit(s_can, u, r.q, r.qn, resp, sizeof resp, 300, &nrc);
+  s_lastOkMs += millis() - t0;  // time spent here is no silence of the engine unit
+  // 21 = busy, repeat: no refusal, try again
+  bool changed = car::result(token, resp, k, k == isotp::NEGATIVE && nrc != 0x21);
+  if (changed) report::sendVehicleInfo();  // sealed: which questions this car answers
 }
 
 // ------------------------------------------------------------------ trip / events
@@ -534,7 +634,7 @@ static bool detect(bool quick) {
     for (int m = 0; m < nModes; m++) {
       sup::feed();
       if (probe(rates[i], modes[m])) {
-        s_can.configure(rates[i], false, s_sniff, false);
+        configurePolling(rates[i]);
         LOGI(TAG, "vehicle found: CAN %u kbit/s %s-bit, %u ECU(s), primary 0x%lX", rates[i], modes[m] ? "29" : "11",
              s_nEcus, (unsigned long)s_primaryRx);
         return true;
@@ -553,6 +653,9 @@ static void onIgnitionOn() {
     s_vinBackoffMs = 60000;  // each drive starts the retry ladder again
     s_nextVinMs = after(s_vinBackoffMs);
   }
+  readCalIds();
+  announceCar();
+  car::drive();
   // VIN + supported PIDs of this car to the owner (sealed e2e/info); the copy sent at MQTT
   // connect predates the drive (car off -> no VIN, no PIDs).
   report::sendVehicleInfo();
@@ -780,6 +883,7 @@ static void checkBus() {
   CanStatus st = s_can.status();
   if (st.busOff) {
     s_busOffs++;
+    car::suspend();  // whatever the reason: only the standard questions for the rest of the drive
     s_can.recoverBusOff();
     sup::report("can", "bus_off", "CAN controller bus-off, recovered");
     if (millis() - busOffWindow > 60000) { busOffWindow = millis(); busOffCount = 0; }
@@ -991,9 +1095,12 @@ static void task(void*) {
           if (!readVin()) {
             s_nextVinMs = after(s_vinBackoffMs);
             s_vinBackoffMs = s_vinBackoffMs >= 1800000UL ? 1800000UL : s_vinBackoffMs * 2;
+          } else {
+            announceCar();
           }
         }
         runCustom();
+        runCar();
         if (r_diag) runDiag();  // on-demand full diagnosis (one sealed e2e/diag)
         checkBus();
         if (r_rescan) { r_rescan = false; setState(State::Detect); }
@@ -1046,6 +1153,7 @@ void toJson(JsonObject o) {
     tr["fuel_l"] = serialized(String(s_trip.fuelL, 2));
     tr["dur_s"] = (millis() - s_trip.startMs) / 1000;
   }
+  if (ignitionOn()) car::obdJson(o);
   if (s_nCustom) {
     JsonObject cu = o["custom"].to<JsonObject>();
     for (uint8_t i = 0; i < s_nCustom; i++) if (s_custom[i].last[0]) cu[s_custom[i].key] = s_custom[i].last;
@@ -1112,6 +1220,11 @@ void vehicleJson(JsonObject o) {
   size_t tn;
   const PidDef* t = pids::table(tn);
   for (size_t i = 0; i < tn; i++) if (supported(t[i].pid)) a.add(t[i].key);
+  if (!s_cal.empty()) {
+    JsonArray c = o["cal"].to<JsonArray>();
+    for (auto& id : s_cal) c.add(id);
+  }
+  car::infoJson(o);  // which maker-specific values work (web portal docs/CAR_PROFILES.md §5)
 }
 
 void healthJson(JsonObject o) {

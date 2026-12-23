@@ -37,6 +37,11 @@ enum : uint32_t { MODE_SEL_MASK = 0xC0, MODE_STANDBY = 0x40, MODE_NORMAL = 0x80,
                   MODE_DEV_RESET = 0x04, MODE_WD_EN = 0x08 };
 // MRAM layout (offsets inside MRAM)
 static constexpr uint16_t SID_OFS = 0x000, XID_OFS = 0x010, RXF0_OFS = 0x020, RXF0_N = 32, TXB_OFS = 0x300, TXB_N = 8;
+// The standard filter list moves here (free space between RX FIFO0 and TX) when it has extra ids.
+static constexpr uint16_t SID_LONG_OFS = 0x220;
+static_assert(SID_LONG_OFS >= RXF0_OFS + RXF0_N * 16 &&
+                  SID_LONG_OFS + 4 * (1 + Tcan4550::MAX_EXTRA_IDS) <= TXB_OFS,
+              "filter list overlaps a FIFO");
 
 // ---------------------------------------------------------------- SPI
 void Tcan4550::rdN(uint16_t addr, uint32_t* out, uint8_t n) {
@@ -274,6 +279,12 @@ static uint32_t nbtpFor(uint16_t kbps) {
   }
 }
 
+void Tcan4550::setExtraIds(const uint32_t* ids, int n) {
+  _nExtra = 0;
+  for (int i = 0; i < n && _nExtra < MAX_EXTRA_IDS; i++)
+    if (ids[i] <= 0x7FF) _extra[_nExtra++] = (uint16_t)ids[i];
+}
+
 bool Tcan4550::configure(uint16_t kbps, bool listenOnly, bool acceptAll, bool noRetransmit) {
   uint32_t nbtp = nbtpFor(kbps);
   if (!nbtp) { LOGE(TAG, "unsupported bitrate %u", kbps); return false; }
@@ -308,7 +319,14 @@ bool Tcan4550::configure(uint16_t kbps, bool listenOnly, bool acceptAll, bool no
   wr(MRAM + SID_OFS, (2u << 30) | (1u << 27) | (0x7E8u << 16) | 0x7F8u);
   uint32_t xf[2] = {(1u << 29) | 0x18DAF100u, (2u << 30) | 0x1FFFFF00u};
   wrN(MRAM + XID_OFS, xf, 2);
-  wr(M_SIDFC, (1u << 16) | SID_OFS);
+  //   std classic, one filter per control unit of the car profile -> FIFO0
+  if (_nExtra) {
+    uint32_t list[1 + MAX_EXTRA_IDS];
+    list[0] = (2u << 30) | (1u << 27) | (0x7E8u << 16) | 0x7F8u;
+    for (uint8_t i = 0; i < _nExtra; i++) list[1 + i] = (2u << 30) | (1u << 27) | ((uint32_t)_extra[i] << 16) | 0x7FFu;
+    wrN(MRAM + SID_LONG_OFS, list, 1 + _nExtra);
+  }
+  wr(M_SIDFC, ((uint32_t)(1 + _nExtra) << 16) | (_nExtra ? SID_LONG_OFS : SID_OFS));
   wr(M_XIDFC, (1u << 16) | XID_OFS);
   wr(M_XIDAM, 0x1FFFFFFF);
   // GFC: non-matching std/ext -> FIFO0 (accept all) or reject; always reject remote frames

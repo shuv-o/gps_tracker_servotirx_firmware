@@ -12,6 +12,7 @@
 #include "core/msgbus.h"
 #include "core/privacy.h"
 #include "services/alerts/alerts.h"
+#include "services/obd/car.h"
 #include "services/cellular.h"
 #include "services/cmd_class.h"
 #include "services/commands.h"
@@ -140,6 +141,7 @@ bool claimTag(uint8_t tag[8]) {
 bool execCommand(const std::string& id, const std::string& line, const std::string& args, std::string& out) {
   // Commands with their own executor (class already checked by the caller):
   //   alerts set|get|clear  needs the args object (the config) - not a console line
+  //   car set|get|...       needs the args object too (signed car profile)
   //   diag read             needs the command id (echoed as "req" in the e2e/diag report)
   //   immobilize ...        needs the handler's own ok ("immobilizer not fitted" is ok:false)
   auto first = [&](const char* w) {
@@ -148,6 +150,7 @@ bool execCommand(const std::string& id, const std::string& line, const std::stri
            (line.size() == n || line[n] == ' ' || line[n] == '\t');
   };
   if (first("alerts")) return alerts::command(line, args, out);
+  if (first("car")) return car::command(line, args, out);
   if (first("diag")) return obd::diagCommand(id, line, out);
   if (first("immobilize")) return immob::command(line, out);
   if (first("ussd") || (first("phone") && line.size() > 5)) return phone::command(id, line, args, out);
@@ -269,6 +272,7 @@ bool release(const char* id, String& out, bool byGroup) {
     return false;
   }
   alerts::eraseAll();  // rules + fences belong to the previous owner
+  car::eraseAll();     // the profile tells which car it was
   phone::eraseAll();   // SMS control numbers / PIN too
   bus::event("e2ee_released", "{}");
   out = "released";
@@ -289,6 +293,7 @@ void console(int argc, char** argv, Print& out) {
     immob::factoryReset();  // DIAGNOSTICS.md §2 rule 4: relay released, state erased
     bool ok = s_eng.factoryReset();
     alerts::eraseAll();  // fences / rules / rev belong to the previous owner
+    car::eraseAll();     // the profile tells which car it was
     phone::eraseAll();   // SMS control numbers / PIN too
     out.println(ok ? "E2EE keys, pins and DEKs erased; new identity generated - print a new label "
                      "('e2ee pairing-code')"

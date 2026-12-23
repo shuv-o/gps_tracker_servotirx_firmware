@@ -27,6 +27,10 @@ class Tcan4550 {
   // (Re)configure M_CAN. acceptAll=false keeps only OBD response IDs
   // (0x7E8-0x7EF, 0x18DAF1xx). listenOnly = bus monitoring (never transmits).
   bool configure(uint16_t kbps, bool listenOnly, bool acceptAll, bool noRetransmit);
+  // Further 11-bit answer ids to let through (car profile). Used from the next configure() on;
+  // 29-bit answers (0x18DAF1xx) always pass.
+  static constexpr int MAX_EXTRA_IDS = 16;
+  void setExtraIds(const uint32_t* ids, int n);
   bool send(const CanFrame& f);
   bool receive(CanFrame& f);          // non blocking
   // Block the calling task until RX FIFO0 holds a frame or timeoutMs passes (true = frame
@@ -74,5 +78,7 @@ class Tcan4550 {
   bool setMode(uint32_t modeBits);
   bool enterInit();
   uint16_t _kbps = 0;
+  uint16_t _extra[MAX_EXTRA_IDS] = {0};
+  uint8_t _nExtra = 0;
   bool rxPending();
 };

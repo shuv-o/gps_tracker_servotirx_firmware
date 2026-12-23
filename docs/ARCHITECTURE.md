@@ -287,6 +287,23 @@ ignition off / OBD disabled before it ran ─→ error-only report {"ts","req","
   before the envelope is sealed. The sealed envelope (~9.7 KB) is the largest MQTT publish
   (`bus::MAX_PAYLOAD` 10000 B, A7672 limit 10240 B).
 
+## Car profiles (data path)
+```
+e2e/cmd "car set" + args ─→ e2ee::execCommand ─→ car::command ─→ signature ─→ parse (reads only) ─→ LittleFS /car.bin
+obd task: detect ─→ configurePolling (profile's answer ids into the CAN filter) ─→ VIN / cal ids ─→ car::setVin (hash)
+     Running: runCar, one question per pass ─→ isotp::requestUnit ─→ Engine::result ─→ obd.car / info.obd.car (sealed)
+```
+- The engine (`car_engine`) is pure C++ and the counterpart of the portal's
+  `tools/car_profile.py`; both run `docs/car-profile-vectors.json`.
+- The CAN filter normally passes OBD answers only. Up to 16 further 11-bit ids get a filter
+  each (list moved to the free message RAM at 0x220); without a profile it is as before.
+- Before the first question of a drive `listenBeforeAsking` is silent for 1 s with the filter on
+  the profile's request ids: an id the car uses itself is not asked. A bus-off suspends the
+  profile for the rest of the drive.
+- A silent maker-specific unit costs 300 ms at most once per `e` seconds and never counts as
+  "ECU silent"; one that asks for more time gets it once (5 s).
+- A new profile takes effect without a restart (generation counter → filter rewritten).
+
 ## Immobilizer (data path)
 ```
 setup(): config::begin ─→ immob::begin: GPIO = released level ─→ NVS "immob" (on → engage, pending → wait)
@@ -390,7 +407,8 @@ Honda Insight). Padding (00 / spaces) is skipped; implausible answers are retrie
 - **Message type**: builder in `reporter.cpp`, call `bus::publish("suffix", json)`. If it
   reveals position, vehicle identity or driving behaviour, classify it in `dataclass.h`
   (and add the type to the portal's envelope types) – it is then sealed automatically.
-- **Manufacturer data** (door, fuel on some makes, …): no firmware change –
+- **Manufacturer data** (doors, AC, …): a signed car profile, no firmware change (web portal
+  `docs/CAR_PROFILES.md`; sign with `tools/fw_sign.py car`). For a quick look at one raw answer:
   `config set obd_custom 7E0:221234:30` sends UDS 22 1234 to ECU 0x7E0 every 30 s; the raw
   response appears in `obd.custom` for decoding on the server. Read-only services only
   (OBD 01 02 05 06 09, UDS 19 22, KWP 1A 21), at most one request per 2 s each; anything
@@ -405,6 +423,8 @@ What the tracker sends on a car's CAN bus, in every mode:
 - ignition off: one probe at 60 s, doubling to every 15 min (12 V battery)
 - the only writes: mode 04 clear DTC (owner command, ADMIN class) and the immobilizer relay
   (DIAGNOSTICS.md rules: never while moving); custom requests are read-only (above)
+- car profile (since 1.5.0): only `01`, `21` and `22` reads to diagnostic addresses, only while
+  the car is on; the parser cannot express anything else, also in a signed profile
 - no termination resistor (the car's bus is already terminated at both ends)
 - self-learning, no per-car setting: bitrate + 11/29-bit at detection, the ECU list from
   the `01 00` answers, supported PIDs from the ECU's bitmaps, VIN from whichever ECU
@@ -418,4 +438,4 @@ extra transceiver hardware this board does not have.
 
 Standard OBD-II gives powertrain/emissions data (speed, RPM, temperatures, fuel level on
 most cars, faults, VIN, odometer on newer cars). Doors, locks, tyre pressure, exact fuel
-level on some makes are **manufacturer-specific** – use `obd_custom` requests per model.
+level on some makes are **manufacturer-specific** – they need a car profile for the model.

@@ -15,6 +15,7 @@
 #include "core/privacy.h"
 #include "drivers/status_led.h"
 #include "services/alerts/alerts.h"
+#include "services/obd/car.h"
 #include "services/cellular.h"
 #include "services/cmd_class.h"
 #include "services/e2ee/e2ee.h"
@@ -500,6 +501,7 @@ static const Command COMMANDS[] = {
   {"dtc",      "fault codes [read | clear confirm]",              cDtc},
   {"diag",     "full vehicle diagnosis (E2EE only: diag read)",   cDiag},
   {"immobilize", "on | off | status (on/off: E2EE org or USB)",   immob::console},
+  {"car",      "car profile summary (set|get|test|clear: E2EE only)", car::console},
   {"alerts",   "alert rules summary (set|get|clear: E2EE only)",  alerts::console},
   {"can",      "sniff on|off | rescan | send <id> <hex>",         cCan},
   {"tasks",    "task stacks, heartbeats, heap",                   cTasks},
