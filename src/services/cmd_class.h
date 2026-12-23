@@ -13,6 +13,7 @@
 //   ADMIN      dtc clear, can send/sniff/rescan, at,       only while unpaired  org
 //              immobilize on|off, geofence (future),
 //              ussd, phone set|clear
+//              config set geo_url (since 1.4.1; e2eOnly)
 //   LOCAL      e2ee (keys, pairing code, factory reset),   never                never (USB only)
 //              config set immob_* (relay wiring)
 //
@@ -87,6 +88,10 @@ inline Cls classify(const char* line) {
   // the immobilizer as it is - availability risk only, accepted by the user 2026-12-19
   if (is("release")) return OPS_ADMIN;
   if (is("config") && !strcmp(w1, "set") && !strncmp(w2, "immob", 5)) return LOCAL;
+  // geo_url decides WHERE the tracker sends its cell ids + Wi-Fi scan without a fix -
+  // location-equivalent data. Plaintext (ops server) must never redirect it (security
+  // audit 2026-12-23, since 1.4.1): owner/admin as an E2EE command, or the USB console.
+  if (is("config") && !strcmp(w1, "set") && !strcmp(w2, "geo_url")) return ADMIN;
   if (is("config")) return (!arg || !strcmp(w1, "list") || !strcmp(w1, "get")) ? OPS_READ : OPS_ADMIN;
   if (is("mqtt") || is("modem") || is("rat") || is("log") || is("safemode")) return arg ? OPS_ADMIN : OPS_READ;
   if (is("queue")) return !strcmp(w1, "clear") ? OPS_ADMIN : OPS_READ;
@@ -99,6 +104,8 @@ inline bool e2eOnly(const char* line) {
   words3(line, w0, w1, w2);
   if (!strcmp(w0, "diag")) return true;
   if (!strcmp(w0, "ussd") || (!strcmp(w0, "phone") && w1[0])) return true;  // services/phone
+  // also while unpaired: a URL planted before the customer pairs would outlive the pairing
+  if (!strcmp(w0, "config") && !strcmp(w1, "set") && !strcmp(w2, "geo_url")) return true;
   return !strcmp(w0, "immobilize") && strcmp(w1, "status") != 0;
 }
 

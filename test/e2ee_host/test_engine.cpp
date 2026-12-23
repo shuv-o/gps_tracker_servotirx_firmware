@@ -900,6 +900,13 @@ static void testClassifier() {
             classify("config set immob") == LOCAL && classify("config set rpt_move_s 5") == OPS_ADMIN &&
             classify("config get immob_gpio") == OPS_READ,
         "immobilizer wiring is local");
+  // geo_url = where cell ids + Wi-Fi scans go: never from the ops server (1.4.1)
+  CHECK(classify("config set geo_url https://evil.example/x") == ADMIN && classify("CONFIG SET GEO_URL x") == ADMIN &&
+            e2eOnly("config set geo_url https://evil.example/x") && !e2eOnly("config set geo_after_s 60") &&
+            classify("config set geo_after_s 60") == OPS_ADMIN && classify("config get geo_url") == OPS_READ &&
+            allowedE2e(classify("config set geo_url x"), true) &&
+            !allowedE2e(classify("config set geo_url x"), false),
+        "geo_url is admin + e2e only");
   // e2e-only lines (never plaintext MQTT, even unpaired)
   CHECK(e2eOnly("immobilize on") && e2eOnly("IMMOBILIZE off") && e2eOnly("diag read") && !e2eOnly("immobilize status") &&
             e2eOnly("immobilize") && !e2eOnly("dtc clear confirm") && !e2eOnly("status"),
