@@ -462,13 +462,14 @@ static void listenBeforeAsking() {
   if (!ok) return;  // could not listen: ask nothing, try again
   if (nUsed) LOGW(TAG, "car profile: %d address(es) used by the car itself - not asked", nUsed);
   car::listened(gen, used, nUsed);
+  if (nUsed) report::sendVehicleInfo();  // fewer questions, maybe none
 }
 
 // One maker-specific question per pass at most (car_engine.h decides which and when). Outside
 // req(): a control unit that stays silent is normal here and must not count as "ECU silent".
 static void runCar() {
-  if (!car::active()) return;
   if (s_carGen != car::generation()) configurePolling(s_kbps);  // new or removed profile
+  if (!car::active()) return;
   if (s_timeoutStreak) return;  // the engine unit stopped answering: the car may be going off
   bool standing = fresh(0x0D, 3000) && s_vals[0x0D].v < 1;
   if (car::mustListen()) {
@@ -883,7 +884,10 @@ static void checkBus() {
   CanStatus st = s_can.status();
   if (st.busOff) {
     s_busOffs++;
-    car::suspend();  // whatever the reason: only the standard questions for the rest of the drive
+    if (car::active()) {  // whatever the reason: only the standard questions for the rest of the drive
+      car::suspend();
+      report::sendVehicleInfo();
+    }
     s_can.recoverBusOff();
     sup::report("can", "bus_off", "CAN controller bus-off, recovered");
     if (millis() - busOffWindow > 60000) { busOffWindow = millis(); busOffCount = 0; }

@@ -12,6 +12,7 @@
 #include "services/e2ee/e2ee_crypto.h"
 #include "services/fw_sig.h"
 #include "services/offline_store.h"
+#include "services/reporter.h"
 
 namespace car {
 
@@ -79,6 +80,8 @@ bool command(const std::string& line, const std::string& args, std::string& out)
   for (auto& c : sub) c = (char)tolower((unsigned char)c);
   bool ok = s_eng.command(sub, args, out);
   LOGI(TAG, "command %s", ok ? "ok" : "refused");
+  // the owner sees the new state at once, also while the car is parked (sealed e2e/info)
+  if (ok && sub != "get") report::sendVehicleInfo();
   return ok;
 }
 
