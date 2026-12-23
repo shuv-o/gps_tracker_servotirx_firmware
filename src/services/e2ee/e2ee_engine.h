@@ -172,8 +172,10 @@ class Engine {
   // Remote release (E2EE_PROTOCOL.md §4 step 4b, since 1.3.0): forget the owner - pin,
   // DEKs, pairing-attempt count - but KEEP the identity (DK, DS, pairing code), so the
   // same label pairs the next owner. Refused unless `org` is the pinned organization.
-  // err: "unpaired" | "org" | "args".
-  bool release(const char* org, std::string& err);
+  // byGroup (since 1.4.2): `id` is the pinned key group instead, which info.e2ee reports -
+  // the server can name it even when the owner's account was deleted.
+  // err: "unpaired" | "org" | "grp" | "args".
+  bool release(const char* id, std::string& err, bool byGroup = false);
 
   // test hooks
   void testSetSeq(uint64_t s);

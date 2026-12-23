@@ -261,11 +261,11 @@ static void bench(Print& out) {
 // printed label pairs the next owner. The immobilizer is NOT touched: a server alone must
 // never be able to set a car free that its owner immobilized (DIAGNOSTICS.md §2) - the
 // next owner switches it off after pairing.
-bool release(const char* org, String& out) {
+bool release(const char* id, String& out, bool byGroup) {
   if (!s_ok) { out = "error: e2ee unavailable"; return false; }
   std::string err;
-  if (!s_eng.release(org, err)) {
-    out = (std::string("error: ") + err).c_str();  // unpaired | org | args
+  if (!s_eng.release(id, err, byGroup)) {
+    out = (std::string("error: ") + err).c_str();  // unpaired | org | grp | args
     return false;
   }
   alerts::eraseAll();  // rules + fences belong to the previous owner

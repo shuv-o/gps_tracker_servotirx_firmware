@@ -867,6 +867,26 @@ static void testRelease(bool canRemove) {
   CHECK(e2.onPair(r.data(), r.size()) == nullptr && e2.paired(), "paired again with the same code");
 }
 
+// "release grp <group>" (1.4.2): the server names the group the tracker reports, so it also
+// works when the owner's account no longer exists.
+static void testReleaseByGroup() {
+  Paired p;
+  JsonDocument a, b;
+  p.e.infoJson(a.to<JsonObject>());
+  std::string grp = a["grp"].as<const char*>(), code1, code2, err;
+  p.e.pairingCode(code1);
+  CHECK(!grp.empty(), "info reports the pinned group");
+  CHECK(!p.e.release("other-group", err, true) && err == "grp" && p.e.paired(), "another group refused");
+  CHECK(!p.e.release(ORG.c_str(), err, true) && err == "grp" && p.e.paired(), "org id is not a group id");
+  CHECK(!p.e.release(grp.c_str(), err) && err == "org" && p.e.paired(), "group id is not an org id");
+  CHECK(!p.e.release("", err, true) && err == "args" && !p.e.release(nullptr, err, true), "empty group refused");
+  CHECK(!p.e.release(std::string(65, 'a').c_str(), err, true) && err == "args" && p.e.paired(), "too long refused");
+  CHECK(p.e.release(grp.c_str(), err, true) && !p.e.paired(), "released by the pinned group");
+  p.e.infoJson(b.to<JsonObject>());
+  CHECK(a["dk"] == b["dk"] && a["ds"] == b["ds"] && p.e.pairingCode(code2) && code2 == code1, "label stays valid");
+  CHECK(!p.e.release(grp.c_str(), err, true) && err == "unpaired", "second release: unpaired");
+}
+
 static void testClassifier() {
   using namespace cmdclass;
   CHECK(classify("status") == OPS_READ && classify("STATUS") == OPS_READ && classify("") == OPS_READ, "ops read");
@@ -886,7 +906,7 @@ static void testClassifier() {
         "admin");
   CHECK(classify("alerts set") == MEMBER && classify("ALERTS get") == MEMBER && classify("alerts") == MEMBER,
         "alerts is a member command (never plaintext once paired)");
-  CHECK(classify("release 7f0c") == OPS_ADMIN && classify("RELEASE x") == OPS_ADMIN, "release: ops admin (server)");
+  CHECK(classify("release 7f0c") == OPS_ADMIN && classify("RELEASE x") == OPS_ADMIN && classify("release grp x") == OPS_ADMIN, "release: ops admin (server)");
   CHECK(classify("e2ee pairing-code") == LOCAL && classify("  E2EE info") == LOCAL, "local");
   CHECK(classify("factory info") == LOCAL && classify("factory finish confirm") == LOCAL, "factory local");
   // phase 3 (web portal docs/DIAGNOSTICS.md): diag = member; immobilize on/off = admin,
@@ -987,6 +1007,7 @@ int main(int argc, char** argv) {
   testFactoryReset();
   testRelease(true);
   testRelease(false);
+  testReleaseByGroup();
   testClassifier();
   testSanitizer();
   printf("engine: %d passed, %d failed\n", g_pass, g_fail);

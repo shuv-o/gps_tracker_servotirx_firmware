@@ -7,7 +7,7 @@
 //   OPS_READ   status, net, obd, counters, logs, report   yes (output redacted  group or org
 //                                                         while paired)
 //   OPS_ADMIN  reboot, ota, config set, queue clear, log, yes                  org
-//              release <org> (forget the owner, since 1.3.0)
+//              release <org> | release grp <group> (forget the owner, since 1.3.0 / 1.4.2)
 //   MEMBER     gnss, gps, pids, dtc (read), alerts,        only while unpaired  group or org
 //              diag, immobilize status, phone get
 //   ADMIN      dtc clear, can send/sniff/rescan, at,       only while unpaired  org

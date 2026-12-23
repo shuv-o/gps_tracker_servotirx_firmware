@@ -616,6 +616,7 @@ The command set is the same as the USB console – send `help`. The most useful 
 | `ota <url> version=x.y.z size=<n> sha256=<hex> sig=<b64u>` | signed firmware update (USB console also: unsigned / `force`) |
 | `safemode on\|off`, `reboot` | |
 | `release <org-id>` | since 1.3.0, staff release (web portal E2EE_PROTOCOL.md §4 step 4b): forget the owner (pin, DEKs, alert rules/fences, SMS control) if `<org-id>` is the pinned organization; keeps DK/DS and the pairing code (same label) and the immobilizer state. Answer `released` or `error: unpaired\|org\|args`; event `e2ee_released`. 1.2.0 answers `unknown command` |
+| `release grp <group-id>` | since 1.4.2: the same, naming the pinned key group (`info.e2ee.grp`) instead of the organization, so a tracker whose owner account was deleted can be released too. `error: grp` when it is not the pinned group. Older firmware prints the usage and changes nothing |
 | `mqtt newpass <password>` / `mqtt reconnect` | remote password change with fallback (see *Provisioning*) |
 
 **Command classes** (`src/services/cmd_class.h`, E2EE_PROTOCOL §8.2):
@@ -623,7 +624,7 @@ The command set is the same as the USB console – send `help`. The most useful 
 | class | commands | plaintext `cmd` | E2EE `e2e/cmd` |
 |---|---|---|---|
 | ops | `status net obd mqtt tasks counters queue logs log config list/get modem rat report ver can help` | yes – once paired, positions / cell ids / VIN / trip in the output are replaced by `<e2ee>` | signer group or org |
-| ops-admin | `reboot ota release <org> config set/reset queue clear log <n> mqtt reconnect/newpass modem recover rat <m> safemode <x> gps <restart>` | yes | signer **org** |
+| ops-admin | `reboot ota release <org> / release grp <group> config set/reset queue clear log <n> mqtt reconnect/newpass modem recover rat <m> safemode <x> gps <restart>` | yes | signer **org** |
 | member | `gnss gps pids dtc dtc read alerts diag immobilize status phone get` | only while unpaired (`diag`: never ³) | signer group or org |
 | admin | `dtc clear at can <args> immobilize on/off geofence ussd phone set/clear` | only while unpaired (`immobilize`, `ussd`, `phone set/clear`: never ³) | signer **org** |
 | local | `e2ee ...`, `config set immob_*` | never | never (USB console only) |

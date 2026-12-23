@@ -594,13 +594,13 @@ bool Engine::factoryReset() {
   return ok;
 }
 
-bool Engine::release(const char* org, std::string& err) {
+bool Engine::release(const char* id, std::string& err, bool byGroup) {
   {
     Guard g(_mtx);
-    if (!org || !*org || strlen(org) >= sizeof _pin.org) { err = "args"; return false; }
+    if (!id || !*id || strlen(id) >= sizeof _pin.org) { err = "args"; return false; }
     if (!_paired) { err = "unpaired"; return false; }
-    // constant-time compare is not needed (the org id is public); exact match is
-    if (strcmp(_pin.org, org) != 0) { err = "org"; return false; }
+    // constant-time compare is not needed (both ids are public); exact match is
+    if (strcmp(byGroup ? _pin.grp : _pin.org, id) != 0) { err = byGroup ? "grp" : "org"; return false; }
     // only the owner's records; "id" (DK, DS, PC) and "imei" stay - the label stays valid
     for (const char* key : {"pin", "deks", "patt"}) {
       if (!_p.remove(key)) {
