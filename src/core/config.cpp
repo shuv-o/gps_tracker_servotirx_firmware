@@ -90,6 +90,15 @@ static const CfgItem ITEMS[] = {
 };
 // clang-format on
 
+// Name of a setting in NVS. NVS refuses names over 15 characters, so immob_active_high was
+// never stored up to 1.5.2: after a reboot an active-low relay was driven as active-high,
+// i.e. engaged the wrong way round. test/immob_host/run.sh checks that every longer name
+// has its short one here.
+static const char* nvKey(const char* key) {
+  if (!strcmp(key, "immob_active_high")) return "immob_act_high";
+  return key;
+}
+
 namespace config {
 
 const Config& get() { return s_cfg; }
@@ -121,10 +130,10 @@ void begin() {
   if (!nv.begin("cfg", true)) { LOGW(TAG, "no stored config, using defaults"); return; }
   int loaded = 0;
   for (auto& it : ITEMS) {
-    if (!nv.isKey(it.key)) continue;
+    if (!nv.isKey(nvKey(it.key))) continue;
     uint8_t* p = (uint8_t*)&s_cfg + it.offset;
-    if (it.type == CfgType::Str) nv.getString(it.key, (char*)p, it.size);
-    else *(int32_t*)p = constrain(nv.getInt(it.key, it.defInt), it.minInt, it.maxInt);
+    if (it.type == CfgType::Str) nv.getString(nvKey(it.key), (char*)p, it.size);
+    else *(int32_t*)p = constrain(nv.getInt(nvKey(it.key), it.defInt), it.minInt, it.maxInt);
     loaded++;
   }
   nv.end();
@@ -137,11 +146,11 @@ void save() {
   for (auto& it : ITEMS) {
     uint8_t* p = (uint8_t*)&s_cfg + it.offset;
     if (it.type == CfgType::Str) {
-      if (strcmp((char*)p, it.defStr)) nv.putString(it.key, (char*)p);
-      else if (nv.isKey(it.key)) nv.remove(it.key);
+      if (strcmp((char*)p, it.defStr)) nv.putString(nvKey(it.key), (char*)p);
+      else if (nv.isKey(nvKey(it.key))) nv.remove(nvKey(it.key));
     } else {
-      if (*(int32_t*)p != it.defInt) nv.putInt(it.key, *(int32_t*)p);
-      else if (nv.isKey(it.key)) nv.remove(it.key);
+      if (*(int32_t*)p != it.defInt) nv.putInt(nvKey(it.key), *(int32_t*)p);
+      else if (nv.isKey(nvKey(it.key))) nv.remove(nvKey(it.key));
     }
   }
   nv.end();
@@ -160,7 +169,7 @@ void factoryReset() {
   nv.begin("cfg", false);
   nv.clear();
   if (gpio != -1) nv.putInt("immob_gpio", gpio);
-  if (activeHigh != 1) nv.putInt("immob_active_high", activeHigh);
+  if (activeHigh != 1) nv.putInt(nvKey("immob_active_high"), activeHigh);
   nv.end();
   applyDefaults();
   s_cfg.immob_gpio = gpio;

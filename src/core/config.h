@@ -89,7 +89,7 @@ struct Config {
 enum class CfgType : uint8_t { Str, Int };
 
 struct CfgItem {
-  const char* key;           // <= 15 chars (NVS limit)
+  const char* key;           // > 15 chars needs a short NVS name (nvKey in config.cpp)
   CfgType     type;
   size_t      offset;
   size_t      size;          // string buffer size

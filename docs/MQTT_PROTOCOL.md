@@ -546,7 +546,9 @@ Normative: web portal `docs/DIAGNOSTICS.md` §2. A relay on a tracker GPIO cuts 
 fuel circuit. **Not fitted by default**: `immob_gpio -1` → every `immobilize` command answers
 `ok:false out:"immobilizer not fitted"`. The installer sets the wiring **on the USB console
 only** (`config set immob_gpio <pin>`, `config set immob_active_high 0|1`, then `reboot`);
-over MQTT these keys are refused (local class). Allowed pins: 1 2 6 9 38–42 47 48 (free, not
+over MQTT these keys are refused (local class). Up to 1.5.2 `immob_active_high 0`
+was not stored and was back at 1 after the reboot: fit active-low relays only with 1.5.3 or
+later, and check `config get immob_active_high` after the reboot. Allowed pins: 1 2 6 9 38–42 47 48 (free, not
 strapping / USB / PSRAM / UART0); another pin is treated as not fitted (log error).
 
 | cmd | class | answer |
