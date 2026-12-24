@@ -71,7 +71,7 @@ static const float STILL_KMH = 5.0f;  // same threshold as the immobilizer
 
 // Moving by GNSS (live fix) or by the OBD speed PID. Unknown speed counts as stationary:
 // the vehicle may simply have no GNSS antenna / OBD; the reboot only interrupts tracking.
-static bool vehicleMoving() {
+bool vehicleMoving() {
   LocInfo l;
   gnss::snapshot(l);
   if (l.valid && l.src == LocSrc::Gnss && l.ageMs < 10000 && l.speedKmh >= STILL_KMH) return true;

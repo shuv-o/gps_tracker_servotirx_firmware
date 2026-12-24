@@ -37,5 +37,7 @@ bool check(const Request& req, String& err);
 // Blocking. Returns false with reason on failure; on success it reboots.
 bool run(AtChannel& at, const Request& req, String& err);
 bool inProgress();
+// Moving by GNSS or the OBD speed PID (>= 5 km/h); unknown speed counts as stationary.
+bool vehicleMoving();
 uint8_t progress();   // 0..100
 }  // namespace ota

@@ -41,8 +41,14 @@ inline bool reportDue(uint32_t now, uint32_t lastSentMs, bool first) {
 
 // Last resort for connectivity: no server connection for this long (hours, 0 = off)
 // despite the whole modem recovery ladder -> power the modem off and reboot the tracker.
-inline bool offlineTooLong(uint32_t now, uint32_t lastOnlineMs, uint32_t hours) {
-  return hours != 0 && (uint32_t)(now - lastOnlineMs) >= hours * 3600000UL;
+// A drive is not cut in two: the running trip lives in RAM only, and a road without coverage
+// is not a stuck tracker. While `driving` the reboot waits for the stop, but never longer
+// than OFFLINE_DRIVE_MAX_H (or `hours`, when that is set higher).
+constexpr uint32_t OFFLINE_DRIVE_MAX_H = 6;
+inline bool offlineTooLong(uint32_t now, uint32_t lastOnlineMs, uint32_t hours, bool driving = false) {
+  if (hours == 0) return false;
+  if (driving && hours < OFFLINE_DRIVE_MAX_H) hours = OFFLINE_DRIVE_MAX_H;
+  return (uint32_t)(now - lastOnlineMs) >= hours * 3600000UL;
 }
 
 }  // namespace watch

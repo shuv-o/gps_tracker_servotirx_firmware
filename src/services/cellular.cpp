@@ -17,6 +17,7 @@
 #include "services/e2ee/e2ee.h"
 #include "services/gnss.h"
 #include "services/mqtt_client.h"
+#include "services/obd/obd.h"
 #include "services/offline_store.h"
 #include "services/ota.h"
 #include "services/phone.h"
@@ -755,11 +756,14 @@ static void task(void*) {
     // although the recovery ladder kept power cycling the modem -> something below it is
     // stuck (ESP32 UART / driver state, a modem that only a cold start clears). Power the
     // modem off, then reboot the whole tracker. Data waits in the flash queue meanwhile.
+    // During a drive it waits for the stop (watch_logic.h).
     if (mqtt::connected()) lastOnlineMs = millis();
-    else if (watch::offlineTooLong(millis(), lastOnlineMs, (uint32_t)cfg().offline_reboot_h)) {
+    else if (watch::offlineTooLong(millis(), lastOnlineMs, (uint32_t)cfg().offline_reboot_h,
+                                   obd::ignitionOn() || ota::vehicleMoving())) {
       LOGE(TAG, "no server connection for %ld h -> modem off, tracker reboot", (long)cfg().offline_reboot_h);
       s_at.cmd(5000, nullptr, "AT+CPOF");
       modemhw::powerOffHard(12000);
+      deliver();  // offline: RAM queue -> flash, e.g. the trip_end of the drive that just ended
       sup::reboot("offline too long", false);
     }
 

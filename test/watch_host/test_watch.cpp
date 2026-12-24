@@ -28,6 +28,13 @@ int main() {
   // offline last resort
   check(!watch::offlineTooLong(5u * 3600000u, 0, 6), "5 h offline: wait");
   check(watch::offlineTooLong(6u * 3600000u, 0, 6), "6 h offline: reboot");
+  check(!watch::offlineTooLong(3599999u, 0, 1), "default 1 h: just before");
+  check(watch::offlineTooLong(3600000u, 0, 1), "default 1 h: reboot");
+  check(!watch::offlineTooLong(2u * 3600000u, 0, 1, true), "driving: the trip is not cut");
+  check(watch::offlineTooLong(2u * 3600000u, 0, 1, false), "stopped after 2 h offline: reboot");
+  check(watch::offlineTooLong(6u * 3600000u, 0, 1, true), "driving: 6 h at the latest");
+  check(!watch::offlineTooLong(6u * 3600000u, 0, 12, true), "driving: a longer setting stays");
+  check(!watch::offlineTooLong(4000000000u, 0, 0, true), "driving: 0 = off");
   check(!watch::offlineTooLong(4000000000u, 0, 0), "0 = off");
   check(watch::offlineTooLong(3600000u, 4294000000u, 1), "wrap-safe");
   // stack margin
