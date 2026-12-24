@@ -26,17 +26,21 @@ int main() {
   check(watch::reportDue(601000, 1000, false), "after 10 min: sent");
   check(watch::reportDue(5000, 4294960000u, false) == false, "wrap: 12 s later held back");
   // offline last resort
-  check(!watch::offlineTooLong(5u * 3600000u, 0, 6), "5 h offline: wait");
-  check(watch::offlineTooLong(6u * 3600000u, 0, 6), "6 h offline: reboot");
-  check(!watch::offlineTooLong(3599999u, 0, 1), "default 1 h: just before");
-  check(watch::offlineTooLong(3600000u, 0, 1), "default 1 h: reboot");
-  check(!watch::offlineTooLong(2u * 3600000u, 0, 1, true), "driving: the trip is not cut");
-  check(watch::offlineTooLong(2u * 3600000u, 0, 1, false), "stopped after 2 h offline: reboot");
-  check(watch::offlineTooLong(6u * 3600000u, 0, 1, true), "driving: 6 h at the latest");
-  check(!watch::offlineTooLong(6u * 3600000u, 0, 12, true), "driving: a longer setting stays");
+  const uint32_t MIN = 60000u;
+  check(!watch::offlineTooLong(30 * MIN - 1, 0, 30), "default 30 min: just before");
+  check(watch::offlineTooLong(30 * MIN, 0, 30), "default 30 min: reboot");
+  check(!watch::offlineTooLong(5 * 60 * MIN, 0, 360), "360 min: 5 h offline waits");
+  check(watch::offlineTooLong(6 * 60 * MIN, 0, 360), "360 min: 6 h offline reboots");
+  check(!watch::offlineTooLong(14 * MIN, 0, 1), "never sooner than 15 min");
+  check(watch::offlineTooLong(15 * MIN, 0, 1), "1 counts as 15 min");
+  check(!watch::offlineTooLong(2 * 60 * MIN, 0, 30, true), "driving: the trip is not cut");
+  check(watch::offlineTooLong(2 * 60 * MIN, 0, 30, false), "stopped after 2 h offline: reboot");
+  check(watch::offlineTooLong(6 * 60 * MIN, 0, 30, true), "driving: 6 h at the latest");
+  check(!watch::offlineTooLong(6 * 60 * MIN, 0, 720, true), "driving: a longer setting stays");
   check(!watch::offlineTooLong(4000000000u, 0, 0, true), "driving: 0 = off");
   check(!watch::offlineTooLong(4000000000u, 0, 0), "0 = off");
-  check(watch::offlineTooLong(3600000u, 4294000000u, 1), "wrap-safe");
+  check(watch::offlineTooLong(3600000u, 4294000000u, 30), "wrap-safe: reboot");
+  check(!watch::offlineTooLong(600000u, 4294000000u, 30), "wrap-safe: wait");
   // stack margin
   check(watch::stackLow(800), "800 B free: low");
   check(!watch::stackLow(4096), "4 KB free: fine");

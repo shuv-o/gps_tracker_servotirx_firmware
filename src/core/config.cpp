@@ -84,7 +84,9 @@ static const CfgItem ITEMS[] = {
   I (ble_adv_ms,     1000, 100, 10000, "BLE advertising interval (ms), doubled while parked"),
   I (wifi_ap_ttl_s,  300, 30, 3600,  "app Wi-Fi access point turns off after N s without a session"),
   I (safe_resets,    4, 2, 20,      "abnormal resets in 10 min -> safe mode"),
-  I (offline_reboot_h, 1, 0, 168,   "no server connection for N h -> modem off + tracker reboot (0 = off)"),
+  // replaces offline_reboot_h (hours, up to 1.5.2): that name was too long for NVS (max 15
+  // characters), so a changed value was never stored
+  I (offline_rb_min, 30, 0, 10080,  "no server connection for N min -> modem off + tracker reboot (0 = off, min 15)"),
 };
 // clang-format on
 

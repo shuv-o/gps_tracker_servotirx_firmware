@@ -39,16 +39,20 @@ inline bool reportDue(uint32_t now, uint32_t lastSentMs, bool first) {
   return first || (uint32_t)(now - lastSentMs) >= REPORT_EVERY_MS;
 }
 
-// Last resort for connectivity: no server connection for this long (hours, 0 = off)
+// Last resort for connectivity: no server connection for this long (minutes, 0 = off)
 // despite the whole modem recovery ladder -> power the modem off and reboot the tracker.
 // A drive is not cut in two: the running trip lives in RAM only, and a road without coverage
 // is not a stuck tracker. While `driving` the reboot waits for the stop, but never longer
-// than OFFLINE_DRIVE_MAX_H (or `hours`, when that is set higher).
-constexpr uint32_t OFFLINE_DRIVE_MAX_H = 6;
-inline bool offlineTooLong(uint32_t now, uint32_t lastOnlineMs, uint32_t hours, bool driving = false) {
-  if (hours == 0) return false;
-  if (driving && hours < OFFLINE_DRIVE_MAX_H) hours = OFFLINE_DRIVE_MAX_H;
-  return (uint32_t)(now - lastOnlineMs) >= hours * 3600000UL;
+// than OFFLINE_DRIVE_MAX_MIN (or `minutes`, when that is set higher).
+// Never sooner than OFFLINE_MIN_MIN: the ladder needs ~15 min to reach its last step, and a
+// tracker that restarts faster than a slow 2G connect would never come online.
+constexpr uint32_t OFFLINE_DRIVE_MAX_MIN = 6 * 60;
+constexpr uint32_t OFFLINE_MIN_MIN = 15;
+inline bool offlineTooLong(uint32_t now, uint32_t lastOnlineMs, uint32_t minutes, bool driving = false) {
+  if (minutes == 0) return false;
+  if (minutes < OFFLINE_MIN_MIN) minutes = OFFLINE_MIN_MIN;
+  if (driving && minutes < OFFLINE_DRIVE_MAX_MIN) minutes = OFFLINE_DRIVE_MAX_MIN;
+  return (uint32_t)(now - lastOnlineMs) >= minutes * 60000UL;
 }
 
 }  // namespace watch

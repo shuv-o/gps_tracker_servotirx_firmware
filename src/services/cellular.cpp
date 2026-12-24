@@ -752,15 +752,15 @@ static void task(void*) {
     sup::beat(s_hb);
     s_at.poll();
 
-    // Last resort (automotive practice): no server connection for offline_reboot_h hours
+    // Last resort (automotive practice): no server connection for offline_rb_min minutes
     // although the recovery ladder kept power cycling the modem -> something below it is
     // stuck (ESP32 UART / driver state, a modem that only a cold start clears). Power the
     // modem off, then reboot the whole tracker. Data waits in the flash queue meanwhile.
     // During a drive it waits for the stop (watch_logic.h).
     if (mqtt::connected()) lastOnlineMs = millis();
-    else if (watch::offlineTooLong(millis(), lastOnlineMs, (uint32_t)cfg().offline_reboot_h,
+    else if (watch::offlineTooLong(millis(), lastOnlineMs, (uint32_t)cfg().offline_rb_min,
                                    obd::ignitionOn() || ota::vehicleMoving())) {
-      LOGE(TAG, "no server connection for %ld h -> modem off, tracker reboot", (long)cfg().offline_reboot_h);
+      LOGE(TAG, "no server connection for %ld min -> modem off, tracker reboot", (long)cfg().offline_rb_min);
       s_at.cmd(5000, nullptr, "AT+CPOF");
       modemhw::powerOffHard(12000);
       deliver();  // offline: RAM queue -> flash, e.g. the trip_end of the drive that just ended
