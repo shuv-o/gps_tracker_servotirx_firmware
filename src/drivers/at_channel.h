@@ -103,8 +103,9 @@ class AtChannel {
   HardwareSerial* _port = nullptr;
   UrcHandler _urc = nullptr;
   MqttRxHandler _mqttRx = nullptr;
-  char _line[600];
+  char _line[800];  // longest line: a full USSD answer as UCS2 hex (182 characters, ~750 bytes)
   size_t _lineLen = 0;
+  uint32_t _joinAt = 0;  // joining a multi-line +CUSD answer since (0 = no), see at_lines.h
   char _cmd[64];        // command being executed (for echo + own-response detection)
   char _cmdPrefix[24];  // e.g. "+CPIN" for AT+CPIN?
   char _err[64];

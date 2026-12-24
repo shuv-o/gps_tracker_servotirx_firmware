@@ -162,6 +162,10 @@ void maskCommand(const char* text, std::string& out);
 
 // "+CUSD: <m>[,"<str>",<dcs>]" -> m (0..5), str (raw, quotes removed) and dcs (-1 absent).
 bool parseCusd(const char* line, int& m, std::string& str, int& dcs);
+// Text of an answer as UTF-8. hexMode: the modem runs in the UCS2 character set and prints
+// hex. Otherwise (IRA) it is plain text, except when dcs names a UCS2 message, which modems
+// print as hex too. Bytes that are not ASCII cannot be valid UTF-8 here and become '?'.
+void cusdText(const std::string& raw, int dcs, bool hexMode, std::string& out);
 // USSD codes the tracker dials: 1..32 of 0-9 * # +, must end with '#'.
 bool validUssdCode(const char* s);
 // Menu replies: 1..64 printable ASCII without quotes.

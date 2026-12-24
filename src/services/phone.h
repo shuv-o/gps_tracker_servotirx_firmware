@@ -19,8 +19,8 @@
 //     (works with no internet); the inbox copy is masked ("LOC ****");
 //   * SMS alerts: alerts::emit -> notifyAlert() -> SMS to the chosen numbers;
 //   * USSD (E2EE command "ussd send|reply|cancel", admin): dialled here, the network's
-//     answer sealed as e2e/ussd. While a session runs the character set is UCS2 so menus
-//     (multi-line text) arrive as one hex line;
+//     answer sealed as e2e/ussd. Dialled as plain text first, in the UCS2
+//     form when that is refused (1.5.1);
 //   * settings: E2EE command "phone set|get|clear" (args = JSON), NVS namespace "phone".
 // command() and notifyAlert() run in other tasks (MQTT RX inside AT parsing, alerts): they
 // only queue under a mutex; every AT command is sent from step() in the cellular task.

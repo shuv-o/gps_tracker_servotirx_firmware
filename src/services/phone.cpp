@@ -13,6 +13,7 @@
 #include "core/msgbus.h"
 #include "core/privacy.h"
 #include "drivers/at_channel.h"
+#include "drivers/at_lines.h"
 #include "services/cellular.h"
 #include "services/e2ee/e2ee.h"
 #include "services/gnss.h"
@@ -68,6 +69,9 @@ struct Ussd {
 };
 static Ussd s_ussd;
 static bool s_ucs2 = false;  // AT+CSCS="UCS2" in effect (cellular task only)
+// How codes are dialled: plain text (IRA) first; the UCS2 form is tried when the modem or the
+// network refuses that, and kept for the next codes once it worked. (cellular task only)
+static bool s_dialUcs2 = false;
 // +CUSD answer captured by onUrc (cellular task) for step() to process
 static bool s_cusdHave = false;
 static int s_cusdM = 0, s_cusdDcs = -1;
@@ -332,6 +336,25 @@ static void sendOne(AtChannel& at) {
 // ---------------------------------------------------------------- USSD
 static const char* ussdAct(Ua a) { return a == Ua::Send ? "send" : a == Ua::Reply ? "reply" : "cancel"; }
 
+// One AT+CUSD=1 in the given form. The character set stays as set for the whole session.
+static At ussdDial(AtChannel& at, const char* text, bool ucs2, AtResp& r, char* err, size_t errLen) {
+  s_cusdHave = false;
+  At res = At::ERROR;
+  if (at.cmd(2000, nullptr, ucs2 ? "AT+CSCS=\"UCS2\"" : "AT+CSCS=\"IRA\"") != At::OK) {
+    snprintf(err, errLen, "%s character set not accepted", ucs2 ? "UCS2" : "IRA");
+    return res;
+  }
+  s_ucs2 = ucs2;
+  if (ucs2) {
+    std::string hex;
+    if (sms::utf8ToUcs2Hex(text, hex)) res = at.cmd(10000, &r, "AT+CUSD=1,\"%s\",15", hex.c_str());
+  } else {
+    res = at.cmd(10000, &r, "AT+CUSD=1,\"%s\",15", text);
+  }
+  if (res != At::OK) snprintf(err, errLen, "%s", at.lastError());
+  return res;
+}
+
 static void setCharset(AtChannel& at, bool ucs2) {
   if (s_ucs2 == ucs2) return;
   if (at.cmd(2000, nullptr, ucs2 ? "AT+CSCS=\"UCS2\"" : "AT+CSCS=\"IRA\"") == At::OK) s_ucs2 = ucs2;
@@ -399,28 +422,33 @@ static void ussdStep(AtChannel& at) {
       publishUssd(u.req, "cancel", "cancelled", nullptr, nullptr, nullptr, nullptr);
       return;
     }
-    setCharset(at, true);
-    std::string hex;
     AtResp r;
-    At res = At::ERROR;
-    if (s_ucs2 && sms::utf8ToUcs2Hex(u.text, hex)) {
-      s_cusdHave = false;
-      res = at.cmd(10000, &r, "AT+CUSD=1,\"%s\",15", hex.c_str());
+    char err[64] = "", err2[64];
+    At res = ussdDial(at, u.text, s_dialUcs2, r, err, sizeof err);
+    // Refused (not: no answer): nothing ran, so a code may be dialled again in the other
+    // form. A reply never is: it belongs to an open menu and can be a PIN.
+    if (res == At::ERROR && u.act == Ua::Send) {
+      res = ussdDial(at, u.text, !s_dialUcs2, r, err2, sizeof err2);
+      if (res == At::OK) s_dialUcs2 = !s_dialUcs2;
+      else res = At::ERROR;  // report the first refusal (err)
     }
     s_ussdTx++;
     CNT_INC(ussd_tx);
     if (res != At::OK) {
       setCharset(at, false);
       { Lock l(s_mtx); s_ussd.st = Us::Idle; }
-      publishUssd(u.req, ussdAct(u.act), "error", code[0] ? code : nullptr, in[0] ? in : nullptr, nullptr,
-                  s_ucs2 || res != At::ERROR ? at.lastError() : "UCS2 character set not accepted");
+      publishUssd(u.req, ussdAct(u.act), "error", code[0] ? code : nullptr, in[0] ? in : nullptr, nullptr, err);
       return;
     }
     // some firmware prints the answer before OK (it then sits in the response)
     const char* c = strstr(r.buf, "+CUSD:");
     if (c && !s_cusdHave) {
-      char* nl = strchr(r.buf + (c - r.buf), '\n');
-      if (nl) *nl = 0;  // r is ours: cut the line in place
+      // r is ours: cut the answer in place at the first line end outside its quoted text
+      for (char* nl = strchr(r.buf + (c - r.buf), '\n'); nl; nl = strchr(nl + 1, '\n')) {
+        *nl = 0;
+        if (!atlines::cusdOpen(c)) break;
+        *nl = '\n';
+      }
       onUrc(c);
     }
     Lock l(s_mtx);
@@ -430,15 +458,9 @@ static void ussdStep(AtChannel& at) {
   }
   if (s_cusdHave) {
     s_cusdHave = false;
-    std::string raw;
+    std::string raw, text;
     raw.swap(s_cusdStr);
-    static char text[1100];
-    bool hex = s_ucs2 && !raw.empty();
-    for (char ch : raw) hex &= isxdigit((unsigned char)ch) != 0;
-    if (!(hex && sms::ucs2HexToUtf8(raw.c_str(), text, sizeof text))) {
-      strncpy(text, raw.c_str(), sizeof text - 1);
-      text[sizeof text - 1] = 0;
-    }
+    phonectl::cusdText(raw, s_cusdDcs, s_ucs2, text);
     static const char* const ST[] = {"done", "menu", "ended", "other", "unsupported", "timeout"};
     const char* st = ST[s_cusdM >= 0 && s_cusdM <= 5 ? s_cusdM : 3];
     bool ours = u.st == Us::Waiting;
@@ -450,8 +472,9 @@ static void ussdStep(AtChannel& at) {
     }
     if (s_cusdM != 1) setCharset(at, false);
     publishUssd(ours ? u.req : "", ours ? ussdAct(u.act) : "net", st, ours && code[0] ? code : nullptr,
-                ours && in[0] ? in : nullptr, text[0] ? text : nullptr, nullptr);
-    memset(text, 0, sizeof text);
+                ours && in[0] ? in : nullptr, text.empty() ? nullptr : text.c_str(), nullptr);
+    std::fill(text.begin(), text.end(), '\0');
+    std::fill(raw.begin(), raw.end(), '\0');
     return;
   }
   if (u.st == Us::Waiting && (int32_t)(now - u.deadline) >= 0) {

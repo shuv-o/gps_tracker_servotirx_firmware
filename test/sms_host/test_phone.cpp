@@ -9,6 +9,7 @@
 
 #include <string>
 
+#include "drivers/at_lines.h"
 #include "services/alerts/alert_engine.h"
 #include "services/phone_ctl.h"
 #include "services/sms_pdu.h"
@@ -359,6 +360,24 @@ static void testCusd() {
   CHECK(!parseCusd("+CUSD: 1,\"unterminated", m, s, dcs));
   CHECK(!parseCusd("+CMTI: \"SM\",1", m, s, dcs));
   CHECK(!parseCusd(nullptr, m, s, dcs));
+  // a menu in plain text spans several UART lines: joined until the closing quote (1.5.1)
+  using atlines::cusdOpen;
+  CHECK(cusdOpen("+CUSD: 1,\"1. Balance"));
+  CHECK(cusdOpen("+CUSD: 1,\""));
+  CHECK(cusdOpen("+CUSD: 1,\"Say \"hi\" now\n2. Packs"));
+  CHECK(!cusdOpen("+CUSD: 1,\"1. Balance\n2. Packs\",15"));
+  CHECK(!cusdOpen("+CUSD: 0,\"Tk 12\""));
+  CHECK(!cusdOpen("+CUSD: 2") && !cusdOpen("+CUSD: 4,") && !cusdOpen("+CUSD: x\""));
+  CHECK(!cusdOpen("+CMTI: \"SM") && !cusdOpen("") && !cusdOpen(nullptr));
+  CHECK(parseCusd("+CUSD: 1,\"1. Balance\n2. Packs\",15", m, s, dcs) && m == 1 && s == "1. Balance\n2. Packs" && dcs == 15);
+  std::string t;
+  cusdText("1. Balance\n2. Packs", 15, false, t); CHECK(t == "1. Balance\n2. Packs");
+  cusdText("1234", 15, false, t); CHECK(t == "1234");               // digits are text, not hex
+  cusdText("0031002E", 15, true, t); CHECK(t == "1.");              // UCS2 character set
+  cusdText("09AC", 72, false, t); CHECK(t == "\xE0\xA6\xAC");       // Bangla announced by dcs
+  cusdText("Balance", 72, false, t); CHECK(t == "Balance");         // not hex after all
+  cusdText("Tk \xA3 5", 15, false, t); CHECK(t == "Tk ? 5");        // never invalid UTF-8
+  cusdText("", 72, true, t); CHECK(t.empty());
   CHECK(validUssdCode("*123#") && validUssdCode("*247#") && validUssdCode("*121*3*1#"));
   CHECK(!validUssdCode("*123") && !validUssdCode("#") && !validUssdCode("*12\"3#") && !validUssdCode(""));
   CHECK(!validUssdCode("*1234567890123456789012345678901#"));  // 33 chars

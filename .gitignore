@@ -37,3 +37,4 @@ sdkconfig.fleet_tracker_idf.old
 # soak runs (tools/soak_monitor.py): days of console logs, kept locally
 soak-logs/
 test/car_host/build/
+test/at_host/build/

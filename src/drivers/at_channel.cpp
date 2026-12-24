@@ -1,4 +1,5 @@
 #include "drivers/at_channel.h"
+#include "drivers/at_lines.h"
 #include "core/psram.h"
 #include "core/privacy.h"
 #include <stdarg.h>
@@ -125,6 +126,14 @@ void AtChannel::setBaud(uint32_t baud) { _port->updateBaudRate(baud); }
 AtChannel::ReadKind AtChannel::readLine(uint32_t timeoutMs, bool allowPrompt) {
   uint32_t t0 = millis();
   for (;;) {
+    // A USSD answer that never got its closing quote must not swallow the lines after it.
+    if (_joinAt && millis() - _joinAt > 1000) {
+      _joinAt = 0;
+      _line[_lineLen] = 0;
+      _lineLen = 0;
+      LOGV(TAG, "<< %s", privacy::REDACTED);
+      return LINE;
+    }
     while (_port->available()) {
       char c = (char)_port->read();
       _lastRx = millis();
@@ -132,6 +141,12 @@ AtChannel::ReadKind AtChannel::readLine(uint32_t timeoutMs, bool allowPrompt) {
       if (c == '\n') {
         if (_lineLen == 0) continue;
         _line[_lineLen] = 0;
+        if (atlines::cusdOpen(_line) && _lineLen < sizeof(_line) - 1) {
+          if (!_joinAt) { _joinAt = millis(); if (!_joinAt) _joinAt = 1; }
+          _line[_lineLen++] = '\n';
+          continue;
+        }
+        _joinAt = 0;
         _lineLen = 0;
         LOGV(TAG, "<< %s",
              privacy::personalAtLine(_line) || (privacy::active() && privacy::sensitiveAtLine(_line))

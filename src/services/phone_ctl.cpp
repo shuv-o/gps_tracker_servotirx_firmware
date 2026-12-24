@@ -7,6 +7,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <vector>
+
+#include "services/sms_pdu.h"
+
 namespace phonectl {
 
 const char* const ALERT_KINDS[N_ALERT_KINDS] = {
@@ -484,6 +488,17 @@ bool parseCusd(const char* line, int& m, std::string& str, int& dcs) {
   while (*p == ' ') p++;
   if (*p == ',') dcs = atoi(p + 1);
   return true;
+}
+
+void cusdText(const std::string& raw, int dcs, bool hexMode, std::string& out) {
+  out.clear();
+  // 3GPP 23.038 CBS coding: 0x11 = UCS2 with language, 01xx10xx = general coding, UCS2
+  bool ucs2 = dcs == 0x11 || (dcs >= 0x40 && dcs <= 0x7F && (dcs & 0x0C) == 0x08);
+  if ((hexMode || ucs2) && !raw.empty()) {
+    std::vector<char> buf(raw.size() + 4);  // 4 hex digits -> at most 3 bytes of UTF-8
+    if (sms::ucs2HexToUtf8(raw.c_str(), buf.data(), buf.size())) { out = buf.data(); return; }
+  }
+  for (char c : raw) out += (unsigned char)c < 0x80 ? c : '?';
 }
 
 bool validUssdCode(const char* s) {
