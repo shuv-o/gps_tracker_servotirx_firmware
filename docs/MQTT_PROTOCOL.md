@@ -312,7 +312,7 @@ Pure logic: `src/drivers/led_logic.h` (`netLed`, `ReportGate`), host test `test/
 | `harsh_accel` / `harsh_brake` ¹ | kmh_s, kmh |
 | `moving` / `stopped` ¹ | – |
 | `immobilizer` ¹ | state `off` / `pending` / `on` (every change, see *Immobilizer*) |
-| `gnss_fix` / `gnss_lost` | src |
+| `gnss_fix` / `gnss_lost` | src. Since 1.5.2 a single bad record while parked is read again (2 s, up to 4 times) before the fix counts as lost; up to 1.5.1 a parked tracker could report lost / fix every minute |
 | `vehicle_power` | since 1.1.9: state `absent` / `present`. The TCAN4550's VSUP comes from the vehicle (OBD pin 16) and the board has no ADC on it, so the CAN chip is the sensor: it stops answering SPI without VSUP. `absent` = unplugged from the car (or booted without one), `present` = power back (plugged in again). Sent on every change except the normal start in a car; ops data, not a recovery - unplugging is not a fault. |
 | `net_online` | rat, op, csq, ip, fb2g |
 | `net_lost`, `net_recovery` | level, why |

@@ -60,6 +60,53 @@ int main() {
     w.reset();
     CHECK(!w.observe(T + 60, 5000) && w.frozenMs(5000) == 0);
   }
+  // ---- one bad record is not a lost fix (FixHold, 1.5.2)
+  {
+    gnss::FixHold h;
+    CHECK(!h.held() && !h.recheck());
+    CHECK(!h.miss(999999) && !h.held());    // no fix yet: nothing to lose
+    h.live();
+    CHECK(h.held() && !h.recheck());
+    // parked: last live record 30 s ago, one bad record, the next one good
+    CHECK(!h.miss(30000) && h.held() && h.recheck());
+    h.live();
+    CHECK(h.held() && !h.recheck());
+    // really lost: 4 rechecks fail as well -> lost, reported once
+    CHECK(!h.miss(30000) && !h.miss(32000) && !h.miss(34000) && !h.miss(36000));
+    CHECK(h.recheck());
+    CHECK(h.miss(38000) && !h.held() && !h.recheck());
+    CHECK(!h.miss(40000));
+    // driving, 1 s polls: not before 10 s without a live record
+    h.live();
+    int lostAt = 0;
+    for (int s = 1; s <= 20 && !lostAt; s++)
+      if (h.miss(s * 1000u)) lostAt = s;
+    CHECK(lostAt == 11);
+    h.live();
+    h.reset();                              // engine restarted
+    CHECK(!h.held() && !h.miss(60000));
+  }
+  // ---- parked tracker whose first record after a modem sleep is the old one again: with
+  // the freshness check and the hold together, no loss in an hour of 30 s polls
+  for (int kind = 0; kind < 3; kind++) {
+    gnss::FixTime ft;
+    gnss::FixHold h;
+    uint32_t now = 0, liveMs = 0, losses = 0, polls = 0, lastRec = 0;
+    ft.observe(T, now);
+    while (now < 3600000u) {
+      bool slept = polls++ > 1 && !h.recheck();
+      now += h.held() && !h.recheck() ? 30000 : 2000;
+      uint32_t rec = T + now / 1000;
+      if (slept && kind == 0) rec = lastRec;          // same record repeated
+      if (slept && kind == 1) rec = lastRec + 2;      // one from just after falling asleep
+      if (slept && kind == 2) rec = 0;                // empty
+      lastRec = rec ? rec : lastRec;
+      if (ft.observe(rec, now)) { h.live(); liveMs = now; }
+      else if (h.miss(now - liveMs)) losses++;
+    }
+    CHECK(losses == 0);
+    CHECK(now - liveMs < 40000);
+  }
   std::printf("clock: %d passed, %d failed\n", pass, fail);
   return fail ? 1 : 0;
 }

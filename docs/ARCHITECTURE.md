@@ -21,7 +21,9 @@ src/
                         between polls; 2 min standing still = frozen engine -> restart, counter
                         gnss_stale (1.1.11). Seen 2026-12-13: the A7672 engine repeated one record
                         (time + position) for 2 h, across ESP32 reboots - it was shown as a live
-                        3D fix and pulled the clock back 2 h
+                        3D fix and pulled the clock back 2 h. One bad record is not a lost fix
+                        (FixHold, 1.5.2): read again every 2 s, lost after 4 failed rechecks and
+                        10 s without a live record; the fallbacks start only then
     dataclass.h         which messages are E2EE-class (never plaintext)
     privacy.*           log / output sanitizer while paired (no position, VIN, cell ids)
     msgbus.*            outgoing message queue (any task → cellular task)

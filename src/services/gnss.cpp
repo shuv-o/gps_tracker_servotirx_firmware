@@ -26,7 +26,7 @@ static uint32_t s_locMs = 0;          // millis of the reported position
 static uint32_t s_lastFixMs = 0;      // millis of the last live GNSS fix
 static uint32_t s_engineStartMs = 0;
 static bool s_engineOn = false;
-static bool s_hadFix = false;
+static FixHold s_hold;                // has a fix; one bad record is not a loss (gnss_fresh.h)
 static uint8_t s_errStreak = 0;
 static uint32_t s_nextPollMs = 0;
 static uint32_t s_lastAgnssMs = 0, s_lastLbsMs = 0, s_lastColdMs = 0;
@@ -223,7 +223,7 @@ static bool ensureEngine(AtChannel& at) {
   }
   if (s_engineOn) {
     s_engineStartMs = millis();
-    s_hadFix = false;
+    s_hold.reset();
     applyAntenna(at);
     configureNmea(at);
     if (cfg().gnss_mode > 0) at.cmd(3000, nullptr, "AT+CGNSSMODE=%ld", (long)cfg().gnss_mode);
@@ -249,7 +249,7 @@ bool restart(AtChannel& at, const char* how) {
     ok = ensureEngine(at);
   }
   s_engineStartMs = millis();
-  s_hadFix = false;
+  s_hold.reset();
   LOGI(TAG, "%s start -> %s", how, ok ? "ok" : at.lastError());
   return ok;
 }
@@ -387,6 +387,7 @@ void step(AtChannel& at, bool netOnline) {
   s_errStreak = 0;
 
   LocInfo f{};
+  const bool hadFix = s_hold.held();
   bool parsed = parseInfo(v, f) && f.hdop * 10 <= cfg().gnss_max_hdop10;
   uint32_t now = millis();
   // A record counts as a fix only if its UTC advances with real time (gnss_fresh.h): a
@@ -406,6 +407,15 @@ void step(AtChannel& at, bool netOnline) {
   // first record after start (or after a jump): look again in 2 s instead of a full
   // (parked: 30 s) poll interval, so the freshness check costs ~2 s of TTFF only
   if (parsed && !fix && !s_fixTime.frozenMs(now)) s_nextPollMs = after(2000);
+  const uint32_t sinceFixMs = now - s_lastFixMs;
+  const bool lost = !fix && s_hold.miss(sinceFixMs);
+  if (!fix && s_hold.recheck()) {
+    // One bad record: look again soon. Nothing else reacts yet - no sky sample, no AGPS /
+    // Wi-Fi / cell fallback, the position stays.
+    if (cfg().gnss_poll_s * 1000UL > FixHold::RECHECK_MS || power::parked()) s_nextPollMs = after(FixHold::RECHECK_MS);
+    if (power::live()) s_nextPollMs = after(1000);
+    return;
+  }
 
   // sky view: why there is no fix (no satellites / weak signal / good signal, wait). Not
   // in live mode - the 2 s window would delay the 1 s positions someone is watching.
@@ -417,8 +427,8 @@ void step(AtChannel& at, bool netOnline) {
   if (fix) {
     clockx::set(f.fixEpoch, clockx::GNSS);  // live record (time advancing): a good time source
     Lock l;
-    if (!s_hadFix) {
-      s_hadFix = true;
+    s_hold.live();
+    if (!hadFix) {
       s_loc.ttffMs = now - s_engineStartMs;
       CNT_INC(gnss_fixes);
       LOGI(TAG, "fix acquired, TTFF %lu s, %u sats, HDOP %.1f", (unsigned long)(s_loc.ttffMs / 1000), f.sats, f.hdop);
@@ -451,8 +461,7 @@ void step(AtChannel& at, bool netOnline) {
     s_locMs = now;
   } else {
     Lock l;
-    if (s_hadFix && now - s_lastFixMs > 10000) {
-      s_hadFix = false;
+    if (lost) {
       s_engineStartMs = now;
       CNT_INC(gnss_fix_lost);
       LOGW(TAG, "fix lost");
@@ -497,7 +506,7 @@ void powerOff(AtChannel& at) {
 
 void modemReset() {
   s_engineOn = false;
-  s_hadFix = false;
+  s_hold.reset();
   s_nextPollMs = after(5000);
 }
 
@@ -506,7 +515,7 @@ void snapshot(LocInfo& out) {
   out = s_loc;
   uint32_t now = millis();
   out.ageMs = now - s_locMs;
-  out.noFixSec = s_hadFix ? 0 : (now - (s_lastFixMs ? s_lastFixMs : s_engineStartMs)) / 1000;
+  out.noFixSec = s_hold.held() ? 0 : (now - (s_lastFixMs ? s_lastFixMs : s_engineStartMs)) / 1000;
   out.engineOn = s_engineOn;
   out.lastFromNet = s_loc.src == LocSrc::Last && s_lastFromNet;
 }
