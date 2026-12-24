@@ -535,7 +535,7 @@ One session at a time (the modem cannot run two). Since 1.5.1 a code is dialled 
 the network refuses it (`+CME ERROR`), the same code is tried once more as UCS2 hex, and the
 form that worked is used for the next codes until a restart. A menu reply uses the form of
 its session and is never repeated. Up to 1.5.0 only the UCS2 form was used; "unexpected data
-value" was reported with it in the field. `err` is the first refusal. The character set
+value" was reported with it in the field; plain-text-first was confirmed on a Robi SIM (2026-12-24). `err` is the first refusal. The character set
 returns to `IRA` after the session.
 Answer wait 40 s (60 s on 2G). Codes, menus and replies are never logged (`AT+CUSD` /
 `+CUSD` are redacted in the AT trace). USB console `ussd send|reply|cancel` for hardware
