@@ -935,6 +935,11 @@ static void testClassifier() {
   CHECK(e2eOnly("immobilize on") && e2eOnly("IMMOBILIZE off") && e2eOnly("diag read") && !e2eOnly("immobilize status") &&
             e2eOnly("immobilize") && !e2eOnly("dtc clear confirm") && !e2eOnly("status"),
         "e2e-only commands");
+  // Known Wi-Fi (services/uplink): the same split
+  CHECK(classify("wifi set") == ADMIN && classify("WIFI test") == ADMIN && classify("wifi clear") == ADMIN &&
+        classify("wifi get") == MEMBER && classify("wifi") == OPS_READ && e2eOnly("wifi set") && e2eOnly("wifi get") &&
+        !e2eOnly("wifi"),
+        "wifi command classes");
   // SIM (services/phone): USSD and SMS settings are admin + E2EE only; reading settings is
   // member; bare "phone" (counters) stays an ops read
   CHECK(classify("ussd send *123#") == ADMIN && classify("USSD cancel") == ADMIN && classify("phone set") == ADMIN &&

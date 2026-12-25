@@ -41,6 +41,9 @@ class AtChannel {
   void setBaud(uint32_t baud);
   void setUrcHandler(UrcHandler h) { _urc = h; }
   void setMqttRxHandler(MqttRxHandler h) { _mqttRx = h; }
+  // Called at least every 100 ms while waiting for the modem (some answers take minutes).
+  // It must not use this channel.
+  void setWaitHook(void (*h)()) { _wait = h; }
 
   // Send command, wait for OK / ERROR / +CME ERROR.
   At cmd(uint32_t timeoutMs, AtResp* resp, const char* fmt, ...) __attribute__((format(printf, 4, 5)));
@@ -103,6 +106,7 @@ class AtChannel {
   HardwareSerial* _port = nullptr;
   UrcHandler _urc = nullptr;
   MqttRxHandler _mqttRx = nullptr;
+  void (*_wait)() = nullptr;
   char _line[800];  // longest line: a full USSD answer as UCS2 hex (182 characters, ~750 bytes)
   size_t _lineLen = 0;
   uint32_t _joinAt = 0;  // joining a multi-line +CUSD answer since (0 = no), see at_lines.h

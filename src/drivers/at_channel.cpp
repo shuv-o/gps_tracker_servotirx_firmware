@@ -164,6 +164,7 @@ AtChannel::ReadKind AtChannel::readLine(uint32_t timeoutMs, bool allowPrompt) {
     uint32_t spent = millis() - t0;
     if (spent >= timeoutMs) return NONE;
     sup::feed();
+    if (_wait && !_waking) _wait();
     uint32_t left = timeoutMs - spent;
     waitRx(left > 100 ? 100 : left);  // sleeps until bytes arrive (capped: watchdog feed)
   }

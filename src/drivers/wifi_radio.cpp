@@ -13,7 +13,8 @@ namespace radio {
 
 static const char* TAG = "RADIO";
 static SemaphoreHandle_t s_mtx;
-static bool s_sta = false, s_ap = false;
+static bool s_sta = false, s_ap = false, s_link = false;
+static volatile bool s_linkBusy = false;
 
 struct Lock {
   Lock() { xSemaphoreTakeRecursive(s_mtx, portMAX_DELAY); }
@@ -40,7 +41,8 @@ static bool s_stopped = false;  // driver initialised but stopped by us (BT coex
 static bool btUp() { return esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED; }
 
 static bool apply() {
-  wifi_mode_t m = s_ap ? (s_sta ? WIFI_AP_STA : WIFI_AP) : (s_sta ? WIFI_STA : WIFI_OFF);
+  const bool sta = s_sta || s_link;
+  wifi_mode_t m = s_ap ? (sta ? WIFI_AP_STA : WIFI_AP) : (sta ? WIFI_STA : WIFI_OFF);
   if (m == WIFI_OFF) {
     if (WiFi.getMode() == WIFI_OFF) return true;
     if (btUp()) {
@@ -52,7 +54,7 @@ static bool apply() {
     return WiFi.mode(WIFI_OFF);
   }
   if (s_stopped) {  // stopped by us: set the mode, then start the driver again
-    WiFi.setAutoReconnect(false);  // the tracker never joins a network
+    WiFi.setAutoReconnect(false);  // services/uplink decides when to join
     bool ok = WiFi.mode(m) && esp_wifi_start() == ESP_OK;
     s_stopped = !ok;
     // a scan issued before the driver has processed its own start fails (SCAN_DONE with
@@ -61,7 +63,7 @@ static bool apply() {
     if (ok) WiFi.waitStatusBits(want, START_WAIT_MS);
     return ok;
   }
-  if (m != WIFI_OFF) WiFi.setAutoReconnect(false);  // the tracker never joins a network
+  if (m != WIFI_OFF) WiFi.setAutoReconnect(false);  // services/uplink decides when to join
   return WiFi.mode(m);
 }
 
@@ -103,6 +105,29 @@ void apOff() {
   s_ap = false;
   apply();
 }
+
+bool linkOn() {
+  Lock l;
+  if (s_link) return true;
+  s_link = true;
+  if (!apply()) {
+    s_link = s_linkBusy = false;
+    apply();
+    return false;
+  }
+  return true;
+}
+
+void linkOff() {
+  Lock l;
+  if (!s_link) return;
+  WiFi.disconnect(false, true);  // name and password out of the driver's RAM too
+  s_link = s_linkBusy = false;
+  apply();
+}
+
+void linkBusy(bool busy) { s_linkBusy = busy; }
+bool linkIsBusy() { return s_linkBusy; }
 
 bool apActive() {
   Lock l;

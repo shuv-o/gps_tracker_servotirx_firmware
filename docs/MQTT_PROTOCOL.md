@@ -235,7 +235,8 @@ without a profile or without a fresh value.
  "pwr":"parked","eco":true,"cpu":80,"led":"parked","log_e":0,"log_w":3,
  "net":{"ph":"online","rat":"LTE","csq":31,"rsrp":-79,"rsrq":-11,"op":"Robi","mccmnc":"470-02",
         "band":"EUTRAN-BAND3","on_s":2819,"fb2g":false,"rl":0,"vbat":"4.21","mtemp":31,"fail":"..."},
- "mqtt":{"conn":true,"broker":0,"host":"mqtt.tracker.shuvoo.com","up_s":3600,"fails":0,"err":"..."},
+ "mqtt":{"conn":true,"broker":0,"host":"mqtt.tracker.shuvoo.com","up_s":3600,"fails":0,"err":"...","via":"cell"},
+ "wnet":{"st":"idle","nets":2},
  "gnss":{"on":true,"src":"gnss","sat":11,"fix":3,"fix_age_s":2,"hdop":"0.9","nofix_s":0,"ttff_s":34,
          "agnss":false,"lbs":true,"wifi_n":0,"geo":true,"ant":"active",
          "sv":24,"sv_sig":11,"cn0_max":44,"cn0_avg":41,"sky_age_s":12},
@@ -277,6 +278,8 @@ online, `net.fail` / `mqtt.err` = last failure text (only when set), `gnss.fix` 
 server_connecting unpaired parked online_fix online_net_pos online_no_fix boot`) - computed
 **without** the immobilizer (`immob_on` / `immob_pending` are E2EE-class and never appear here).
 `leds` (since 1.1.17) = the three board LEDs, same object as in the `led` message below.
+`mqtt.via` (since 1.7.0) = `cell` or `wifi`: which link carries the connection; `wnet` (only with
+saved networks) = state of the known Wi-Fi, how many, `rssi` while joined - never a name.
 `net.rl` = current recovery level (0 healthy … 5 power cycling), `fb2g` = forced 2G fallback.
 `net.blk` (only when set) = HTTP status of the operator's captive portal: data is blocked by the operator
 (recharge / activate the SIM's data package); cleared on the next successful data connection.
@@ -545,6 +548,54 @@ Answer wait 40 s (60 s on 2G). Codes, menus and replies are never logged (`AT+CU
 `+CUSD` are redacted in the AT trace). USB console `ussd send|reply|cancel` for hardware
 tests (the answer is printed to the log only while unpaired).
 
+### Known Wi-Fi (since 1.7.0; `services/uplink/`, rules `uplink_logic.cpp`)
+A second way to the server for a tracker whose mobile data does not work (no package, weak
+operator, dead SIM). The owner saves up to 5 networks (home, garage, phone hotspot); the ESP32's
+own Wi-Fi joins one of them, 2.4 GHz, WPA2 or newer. **Off** until an owner / admin saves one.
+
+The server sees the same tracker: same client id, login, topics, retained messages and session
+number `s`, one connection at a time. Everything E2EE-class is sealed as always; the Wi-Fi and
+whoever runs it see only a TLS connection to the server. Unlike the modem link the server's
+certificate and host name are checked (`uplink/server_ca.h`) because anyone can run a hotspot;
+`mqtt_tls=0` is refused there, and so are networks without a password.
+
+**When.** Mobile data stays the normal way. The server not reached over it for 60 s: passive scan,
+join the strongest saved network (>= -85 dBm), connect. Not found: again after 15, 30, 60 s ...
+5 min (ignition on: 1 min at most, a hotspot may appear; on the backup battery: 15 min). A network
+that refuses the password or does not reach the server (3 tries) is left alone for 2, 4 ... 30 min.
+Meanwhile mobile data keeps being repaired and is asked after 10, 20, 40, 60 min whether it works
+(HTTP 204 check, LTE only: 2G is not worth leaving a working Wi-Fi for). Yes: the connection moves
+back, and the Wi-Fi is left once that held for 60 s; it fails: back over the Wi-Fi at once. The
+network gone (car drives away): mobile data at once. Not used in safe mode.
+Firmware updates go over whichever link is connected. Network time is asked for only while the
+tracker has no clock at all. Position requests (`geo_url`) use mobile data only.
+
+**Commands** (E2EE or local link only; feature `remote_commands`): `wifi get` (member), `wifi set`,
+`wifi test`, `wifi clear` (admin, signer **org**). `wifi set` args:
+```json
+{"v":1,"on":true,"nets":[{"ssid":"Home","psk":"secret-12"},{"ssid":"Garage"}]}
+```
+`ssid` 1-32 bytes UTF-8; `psk` 8-63 printable ASCII characters, left out = keep the stored one of
+the same name. Unknown keys, doubles and new networks without `psk` are refused (`ok:false` +
+reason). Changed networks are checked at once, also while mobile data works (`wifi test` does it
+again): joined one by one and a verified TLS connection opened, for 90 s at most.
+`wifi get` never returns a password:
+```json
+{"v":1,"on":true,"nets":[{"ssid":"Home","st":"ok"},{"ssid":"Garage","st":"password"}],"set":true,
+ "state":"joined","testing":false,"now":{"ssid":"Home","rssi":-61,"server":true}}
+```
+| field | meaning |
+|---|---|
+| `st` | last result: `new` (not tried), `ok` (reached the server), `unseen`, `password` (refused), `failed` (could not join), `no_internet` |
+| `state` | `off`, `idle` (not needed), `searching`, `joining`, `joined` |
+| `now` | while joined; `server` = the server connection runs over it (false: only a check) |
+
+Nothing saved: `{"v":1,"set":false}`. Stored in NVS `wifinet` (not encrypted there, like
+`mqtt_pass`), bound to the organization that saved it, erased by release and factory reset. Names
+and passwords are never logged or sent in plaintext; the console and `health` show counts, state
+and signal only. Outgoing messages leave over the Wi-Fi even while the modem is busy; an incoming
+command waits for the running modem step (normally a second, up to 150 s while mobile data fails).
+
 ### Immobilizer (`immobilize on|off|status`)
 Normative: web portal `docs/DIAGNOSTICS.md` §2. A relay on a tracker GPIO cuts the starter /
 fuel circuit. **Not fitted by default**: `immob_gpio -1` → every `immobilize` command answers
@@ -645,8 +696,8 @@ The command set is the same as the USB console – send `help`. The most useful 
 |---|---|---|---|
 | ops | `status net obd mqtt tasks counters queue logs log config list/get modem rat report ver can help` | yes – once paired, positions / cell ids / VIN / trip in the output are replaced by `<e2ee>` | signer group or org |
 | ops-admin | `reboot ota release <org> / release grp <group> config set/reset queue clear log <n> mqtt reconnect/newpass modem recover rat <m> safemode <x> gps <restart>` | yes | signer **org** |
-| member | `gnss gps pids dtc dtc read alerts diag car immobilize status phone get` | only while unpaired (`diag`, `car <sub>`: never ³) | signer group or org |
-| admin | `dtc clear at can <args> immobilize on/off geofence ussd phone set/clear` | only while unpaired (`immobilize`, `ussd`, `phone set/clear`: never ³) | signer **org** |
+| member | `gnss gps pids dtc dtc read alerts diag car immobilize status phone get wifi get` | only while unpaired (`diag`, `car <sub>`: never ³) | signer group or org |
+| admin | `dtc clear at can <args> immobilize on/off geofence ussd phone set/clear wifi set/test/clear` | only while unpaired (`immobilize`, `ussd`, `phone set/clear`, `wifi <sub>`: never ³) | signer **org** |
 | local | `e2ee ...`, `config set immob_*` | never | never (USB console only) |
 
 ³ `cmdclass::e2eOnly`: `diag` (its result is a sealed report), `car set/get/test/clear` (the

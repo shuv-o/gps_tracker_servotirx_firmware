@@ -38,6 +38,7 @@
 #include "services/offline_store.h"
 #include "services/power.h"
 #include "services/reporter.h"
+#include "services/uplink/uplink.h"
 #include "services/wifiloc.h"
 #include "drivers/wifi_radio.h"
 
@@ -77,7 +78,7 @@ static void fillMoments(moments::Moments& m) {
          : sup == obd::Supply::Absent  ? moments::VSUP_ABSENT
                                        : moments::VSUP_UNKNOWN;
   m.pwr = power::onBattery() ? moments::PWR_BATTERY : power::parked() ? moments::PWR_PARKED : moments::PWR_ACTIVE;
-  m.wifi = wifiloc::scanning() ? moments::WIFI_SCAN : radio::apActive() ? moments::WIFI_AP : moments::WIFI_OFF;
+  m.wifi = wifiloc::scanning() ? moments::WIFI_SCAN : radio::apActive() ? moments::WIFI_AP : uplink::useWifi() ? moments::WIFI_NET : moments::WIFI_OFF;
   uint32_t last = wifiloc::lastScanMs();
   if (last) {
     uint32_t s = (millis() - last) / 1000;
@@ -133,6 +134,8 @@ void setup() {
   else LOGW("MAIN", "SAFE MODE: on-device alerts not loaded");
   phone::begin();  // SMS control / SMS alert settings (NVS "phone") - also in safe mode: SMS works without internet
   local::begin();   // after e2ee: app local link over BLE / Wi-Fi (E2EE_PROTOCOL §14)
+
+  uplink::begin();  // saved Wi-Fi networks (NVS "wifinet"), before the task that uses them
 
   cell::start();
   if (!sup::safeMode()) obd::start();

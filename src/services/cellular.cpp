@@ -24,6 +24,7 @@
 #include "services/phone.h"
 #include "services/power.h"
 #include "services/reporter.h"
+#include "services/uplink/uplink.h"
 
 namespace cell {
 
@@ -660,7 +661,7 @@ static void phaseOnline() {
   }
 
   // the server connection has just ended: look at the network now, not at the next slow check
-  if (!mqtt::connected() && s_mqttOkSince) s_nextRefresh = 0;
+  if (!mqtt::viaModem() && s_mqttOkSince) s_nextRefresh = 0;
   if (due(s_nextRefresh)) {
     bool slow = due(s_nextSlow);
     s_nextRefresh = after(!mqtt::connected() ? 10000 : power::parked() ? 120000 : 20000);  // parked: let the modem sleep
@@ -688,7 +689,7 @@ static void phaseOnline() {
   }
 
   // healthy for 5 min -> forget past escalation
-  if (mqtt::connected()) {
+  if (mqtt::viaModem()) {
     if (!s_mqttOkSince) s_mqttOkSince = now;
     if (now - s_mqttOkSince > 300000UL && (s_level || s_powerCycles)) {
       LOGI(TAG, "stable again, recovery level reset");
@@ -700,8 +701,33 @@ static void phaseOnline() {
     s_mqttOkSince = 0;
   }
 
-  // 4G probe while on 2G (net_logic.h)
-  if (cfg().rat_mode != 0) return;
+  // The server is reached over a saved Wi-Fi: does mobile data work again? Asked every 10, 20,
+  // 40, 60 min; the server connection moves only when the answer is a clean yes.
+  if (cfg().rat_mode == 0 && onGsm() && uplink::trialDue(true)) {
+    // 2G is not worth leaving a working Wi-Fi for, but the search for 4G is free now
+    LOGI(TAG, "server over Wi-Fi, modem on 2G: searching all networks");
+    uplink::trialFailed();
+    s_rat.giveUp2G();
+    setPhase(NetPhase::Register);
+    return;
+  }
+  if (uplink::trialDue(!onGsm())) {
+    const int http = connectivityCheck();
+    if (http == 204) {
+      LOGI(TAG, "mobile data answers: server connection back to it");
+      s_info.blockedHttp = 0;
+      uplink::trialStart();
+      return;
+    }
+    uplink::trialFailed();
+    s_info.blockedHttp = http > 0 ? http : 0;
+    if (http > 0) blockedRefresh();  // a recharged SIM needs a new data session
+    else if (http < 0) recover("no data (server over Wi-Fi)");
+    return;
+  }
+
+  // 4G probe while on 2G (net_logic.h); not while the Wi-Fi carries the connection
+  if (cfg().rat_mode != 0 || mqtt::viaWifi()) return;
   if (s_rat.probing()) {
     if (mqtt::connected()) {
       s_rat.probeWon();  // AT+CNMP stays "4G only" until the next registration: a change now could drop it
@@ -727,7 +753,7 @@ static void endProbe(const char* why) {
 }
 
 static void netStep() {
-  if (s_rat.probeExpired(millis()) && !mqtt::connected() && s_phase >= NetPhase::Register) {
+  if (s_rat.probeExpired(millis()) && !mqtt::viaModem() && s_phase >= NetPhase::Register) {
     endProbe("timeout");
     return;
   }
@@ -774,6 +800,18 @@ static void deliver() {
   }
 }
 
+// The modem can keep this task waiting for minutes while mobile data is broken - exactly when
+// the Wi-Fi is needed. So the Wi-Fi goes on, and messages leave over it, during those waits.
+// Commands wait for the end of the modem step (they may use the modem themselves).
+static void onAtWait() {
+  static bool inside = false;
+  if (inside) return;
+  inside = true;
+  uplink::step(false);
+  if (mqtt::viaWifi()) deliver();
+  inside = false;
+}
+
 static void onMqttConnected(AtChannel& at) {
   char buf[128];
   // "s" = MQTT session number (mqtt::session(), same value as in this session's last will)
@@ -813,6 +851,7 @@ static void task(void*) {
   s_at.begin(Serial1, PIN_MODEM_RX, PIN_MODEM_TX, 115200);  // modem default; applyBaud() switches
   s_at.setUrcHandler(onUrc);
   s_at.setMqttRxHandler(onMqttRx);
+  s_at.setWaitHook(onAtWait);
   s_at.setDtrControl(modemhw::setAwake);
   mqtt::init();
   mqtt::setConnectedHook(onMqttConnected);
@@ -853,8 +892,12 @@ static void task(void*) {
     handleRatRequest();
     netStep();
     bool on = s_phase == NetPhase::Online;
-    if (on) {
-      mqtt::step(s_at, !s_regLostSince);  // no cell: a connect would only block for its timeout
+    uplink::step(true);
+    mqtt::poll(s_at);
+    if (on) mqtt::step(s_at, !s_regLostSince);  // no cell: a connect would only block for its timeout
+    if (uplink::trial() && !mqtt::viaModem() && (!on || mqtt::netFails() || uplink::trialExpired()))
+      uplink::trialFailed();  // back over the Wi-Fi, which is still joined
+    if (on || mqtt::viaWifi()) {
       mqtt::Inbound in;
       while (mqtt::popInbound(in)) {
         if (in.kind == mqtt::InKind::Cmd) cmd::handleRemote(in.data);
@@ -865,7 +908,7 @@ static void task(void*) {
     }
     e2ee::tick();  // DEK lifetime (boot / 24 h), IMEI, kept-DEK cleanup
     deliver();
-    if (s_phase >= NetPhase::Sim && !sup::safeMode()) gnss::step(s_at, on && mqtt::connected());
+    if (s_phase >= NetPhase::Sim && !sup::safeMode()) gnss::step(s_at, on && mqtt::viaModem());
     // SIM inbox: reject calls, deliver SMS (sealed) - from registration on, data not needed
     if (s_phase >= NetPhase::Register && s_phase != NetPhase::Recover && !sup::safeMode()) phone::step(s_at);
     sleepTick();

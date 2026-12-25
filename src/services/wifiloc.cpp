@@ -51,9 +51,9 @@ static bool start(bool withFix = false, double lat = 0, double lon = 0) {
   s_runWithFix = withFix;
   s_runLat = lat;
   s_runLon = lon;
-  if (radio::apActive()) return false;  // the app's local link uses the radio (wifi_radio.h)
+  if (radio::apActive() || radio::linkIsBusy()) return false;  // someone else needs the radio (wifi_radio.h)
   if (!s_radioOn) {
-    if (!radio::staOn()) {  // scan only: the tracker never joins a network
+    if (!radio::staOn()) {  // scan only, joins nothing
       CNT_INC(wifi_fail);
       LOGW(TAG, "radio start failed");
       return false;

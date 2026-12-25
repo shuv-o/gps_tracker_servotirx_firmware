@@ -9,10 +9,10 @@
 //   OPS_ADMIN  reboot, ota, config set, queue clear, log, yes                  org
 //              release <org> | release grp <group> (forget the owner, since 1.3.0 / 1.4.2)
 //   MEMBER     gnss, gps, pids, dtc (read), alerts,        only while unpaired  group or org
-//              diag, car, immobilize status, phone get
+//              diag, car, immobilize status, phone get, wifi get
 //   ADMIN      dtc clear, can send/sniff/rescan, at,       only while unpaired  org
 //              immobilize on|off, geofence (future),
-//              ussd, phone set|clear
+//              ussd, phone set|clear, wifi set|test|clear
 //              config set geo_url (since 1.4.1; e2eOnly)
 //   LOCAL      e2ee (keys, pairing code, factory reset),   never                never (USB only)
 //              config set immob_* (relay wiring)
@@ -82,6 +82,8 @@ inline Cls classify(const char* line) {
   // bare "phone" = counters
   if (is("ussd")) return ADMIN;
   if (is("phone")) return !arg ? OPS_READ : !strcmp(w1, "get") ? MEMBER : ADMIN;
+  // saved Wi-Fi networks (services/uplink): names tell where the owner lives -> like phone
+  if (is("wifi")) return !arg ? OPS_READ : !strcmp(w1, "get") ? MEMBER : ADMIN;
   if (is("can")) return arg ? ADMIN : OPS_READ;
   if (is("ota") || is("reboot") || is("keyupdate") || is("osrotate")) return OPS_ADMIN;
   // staff release (E2EE_PROTOCOL.md §4 step 4b): forgets the owner, reads nothing and keeps
@@ -105,6 +107,7 @@ inline bool e2eOnly(const char* line) {
   if (!strcmp(w0, "diag")) return true;
   if (!strcmp(w0, "car") && w1[0]) return true;  // the profile tells which car this is
   if (!strcmp(w0, "ussd") || (!strcmp(w0, "phone") && w1[0])) return true;  // services/phone
+  if (!strcmp(w0, "wifi") && w1[0]) return true;  // passwords; which network carries the data
   // also while unpaired: a URL planted before the customer pairs would outlive the pairing
   if (!strcmp(w0, "config") && !strcmp(w1, "set") && !strcmp(w2, "geo_url")) return true;
   return !strcmp(w0, "immobilize") && strcmp(w1, "status") != 0;

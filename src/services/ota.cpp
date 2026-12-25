@@ -12,6 +12,7 @@
 #include "services/gnss.h"
 #include "services/mqtt_client.h"
 #include "services/obd/obd.h"
+#include "services/uplink/wifi_net.h"
 
 namespace ota {
 
@@ -65,6 +66,22 @@ static int fetchRange(AtChannel& at, const char* url, size_t from, size_t to, lo
     *total = *bodyLen;  // server ignored Range: whole file is in the modem buffer
   }
   return status;
+}
+
+// The same over a saved Wi-Fi: the piece is read into memory at once and handed out from there.
+static uint8_t* s_piece = nullptr;
+static size_t s_pieceLen = 0;
+static int fetchWifi(const char* url, size_t from, size_t to, long* bodyLen, long* total) {
+  if (!s_piece) s_piece = (uint8_t*)heap_caps_malloc(CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!s_piece) return -1;
+  const int status = uplink::httpRange(url, from, to, s_piece, CHUNK, &s_pieceLen, total);
+  *bodyLen = (long)s_pieceLen;
+  return status;
+}
+static bool readWifi(size_t ofs, uint8_t* dst, size_t want) {
+  if (ofs + want > s_pieceLen) return false;
+  memcpy(dst, s_piece + ofs, want);
+  return true;
 }
 
 static const float STILL_KMH = 5.0f;  // same threshold as the immobilizer
@@ -124,6 +141,7 @@ bool run(AtChannel& at, const Request& req, String& err) {
     snprintf(e, sizeof e, "\"version\":\"%s\",\"signed\":%s", req.sig.version, req.hasSig ? "true" : "false");
     notify(at, "start", e);
   }
+  const bool wifi = mqtt::viaWifi();  // one way for the whole file
   static fwsig::Sha256Stream hash;  // static: the mbedTLS context stays off the task stack
   hash.reset();
 
@@ -139,7 +157,7 @@ bool run(AtChannel& at, const Request& req, String& err) {
     long bodyLen = 0, t = 0;
     int status = -1;
     for (int attempt = 1; attempt <= 3; attempt++) {
-      status = fetchRange(at, req.url, done, to, &bodyLen, &t);
+      status = wifi ? fetchWifi(req.url, done, to, &bodyLen, &t) : fetchRange(at, req.url, done, to, &bodyLen, &t);
       if (status == 206 || status == 200) break;
       LOGW(TAG, "range %u-%u attempt %d: status %d", (unsigned)done, (unsigned)to, attempt, status);
       sup::feed();
@@ -169,7 +187,8 @@ bool run(AtChannel& at, const Request& req, String& err) {
       size_t want = min(READ_BLOCK, respLen - ofs);
       size_t got = 0;
       At r = At::ERROR;
-      for (int attempt = 0; attempt < 3 && r != At::OK; attempt++)
+      if (wifi && readWifi(ofs, buf, want)) { r = At::OK; got = want; }
+      for (int attempt = 0; !wifi && attempt < 3 && r != At::OK; attempt++)
         r = at.cmdReadBlock(10000, "+HTTPREAD:", buf, want, &got, "AT+HTTPREAD=%u,%u", (unsigned)ofs, (unsigned)want);
       if (r != At::OK || got == 0) { err = "HTTPREAD failed at " + String(done + ofs); ok = false; break; }
       if (done + ofs + got > (size_t)total) { err = "server sent more than the file size"; ok = false; break; }
@@ -184,7 +203,10 @@ bool run(AtChannel& at, const Request& req, String& err) {
     done += ofs;
     if (wholeFileMode) break;
   }
-  at.cmd(3000, nullptr, "AT+HTTPTERM");
+  if (!wifi) at.cmd(3000, nullptr, "AT+HTTPTERM");
+  free(s_piece);
+  s_piece = nullptr;
+  s_pieceLen = 0;
 
   if (ok && done != (size_t)total) { err = "incomplete " + String(done) + "/" + String(total); ok = false; }
   if (ok && req.hasSig) {

@@ -1,5 +1,10 @@
 #pragma once
-// MQTT over the A76xx built-in client (AT+CMQTT*). Runs on the cellular task.
+// The one server connection. Runs on the cellular task, over one of two links:
+//   Modem  mobile data, the A76xx built-in client (AT+CMQTT*) - the normal way
+//   Wifi   a saved Wi-Fi network over the ESP32 (services/uplink, since 1.7.0), while mobile
+//          data does not reach the server
+// Same client id, login, topics and session numbers: to the server it is the same tracker,
+// and never two connections at once.
 //
 // Topics: <root>/<id>/<suffix>
 //   status (retained, LWT "offline")  info (retained)  loc  obd  dtc  health  event  log
@@ -20,10 +25,14 @@ namespace mqtt {
 void init();
 void onUrc(const char* line);                       // fed by the cellular URC handler
 void onRx(const char* topic, const char* payload, size_t len);
-void step(AtChannel& at, bool mayConnect);          // call when the network is online
+void step(AtChannel& at, bool mayConnect);          // mobile data: call when the network is online
 void networkReady();                                // new data session: connect now
-void networkLost();                                 // network went down
-bool connected();
+void networkLost();                                 // mobile network went down
+bool connected();                                   // over either link
+bool viaModem();                                    // connected over mobile data
+bool viaWifi();                                     // connected over the Wi-Fi
+void poll(AtChannel& at);                           // every loop, also without mobile network
+void wifiLost();                                    // the Wi-Fi client dropped (its own task)
 // Failed CONNECT attempts in a row since the last successful one (status LED).
 uint32_t failStreak();
 uint32_t netFails();                                // of these, on the current network
@@ -32,7 +41,7 @@ uint32_t netFails();                                // of these, on the current 
 // so the portal can ignore a stale will of an older session (it may arrive late).
 uint32_t session();
 bool publish(AtChannel& at, const char* suffix, const char* payload, size_t len, uint8_t qos, bool retain);
-void disconnect(AtChannel& at);
+void disconnect(AtChannel& at);                     // the modem link
 void reconnectNow();
 // Remote password change (docs/MQTT_PROTOCOL.md "Remote password change"): keeps the
 // password of the current (connected = proven) session as mqtt_pass_old and stores `pw`

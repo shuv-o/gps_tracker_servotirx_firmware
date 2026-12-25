@@ -9,6 +9,8 @@
 #include "core/supervisor.h"
 #include "services/cellular.h"
 #include "services/net_logic.h"
+#include "services/uplink/uplink.h"
+#include "services/uplink/wifi_net.h"
 
 namespace mqtt {
 
@@ -16,6 +18,8 @@ static const char* TAG = "MQTT";
 
 enum class St : uint8_t { Stopped, Connected };
 static volatile St s_st = St::Stopped;
+static volatile bool s_wifi = false;     // the connection runs over the Wi-Fi (services/uplink)
+static uint32_t s_wifiNextMs = 0;
 // CMQTTSTART done. Starts true: after an ESP32 reboot the modem may still hold the old
 // session (it keeps running and answers keep-alives by itself), so the first connect
 // stops it cleanly instead of failing once on "already started / client in use".
@@ -35,12 +39,16 @@ static bool s_healthyMarked = false;
 void init() { s_cmdQ = xQueueCreate(6, sizeof(Inbound)); }
 void setConnectedHook(ConnectedHook h) { s_hook = h; }
 bool connected() { return s_st == St::Connected && !s_lost; }
+bool viaModem() { return connected() && !s_wifi; }
+bool viaWifi() { return connected() && s_wifi; }
+void wifiLost() { if (s_wifi) s_lost = true; }
 
 void topic(char* out, size_t n, const char* suffix) {
   snprintf(out, n, "%s/%s/%s", cfg().topic_root, cell::deviceId(), suffix);
 }
 
 void onUrc(const char* line) {
+  if (s_wifi && strncmp(line, "+CMQTTRX", 8)) return;  // the modem's client is not in use
   if (!strncmp(line, "+CMQTTCONNLOST", 14)) {
     sscanf(line, "+CMQTTCONNLOST: %*d,%d", &s_lastLostCause);
     s_lost = true;
@@ -194,6 +202,29 @@ static bool sendWithPrompt(AtChannel& at, const char* data, size_t len, const ch
   return at.cmdData(10000, data, len, nullptr, "%s", c) == At::OK;
 }
 
+// Next session number and the last will that carries it.
+static void newSession(char* will, size_t n) {
+  s_session = sup::bootCount() * 1000u + (++s_sessionsThisBoot % 1000u);
+  snprintf(will, n, "{\"online\":false,\"s\":%lu}", (unsigned long)s_session);
+}
+
+static void nowConnected(AtChannel& at, bool wifi) {
+  s_wifi = wifi;
+  s_st = St::Connected;
+  s_lost = false;
+  s_fails = 0;
+  if (!wifi) s_netFails = 0;
+  s_connectedSince = millis();
+  s_healthyMarked = false;
+  s_lastError[0] = 0;
+  CNT_INC(mqtt_connects);
+  LOGI(TAG, "connected to %s broker over %s", s_broker ? "fallback" : "primary", wifi ? "Wi-Fi" : "mobile data");
+  credentialAccepted();
+  if (wifi) uplink::serverUp();
+  else cell::dataSuccess();
+  if (s_hook) s_hook(at);
+}
+
 static bool connectNow(AtChannel& at) {
   const Config& c = cfg();
   const char* host = s_broker ? c.mqtt_host2 : c.mqtt_host;
@@ -270,10 +301,9 @@ static bool connectNow(AtChannel& at) {
   // (~1.5 x keepalive) - often AFTER this tracker has already reconnected (seen on 2G->LTE
   // switches). SIMCom's AT+CMQTTWILLMSG has no retain flag, so the late will reaches live
   // subscribers but not the retained copy; with "s" the portal can tell it is stale.
-  s_session = sup::bootCount() * 1000u + (++s_sessionsThisBoot % 1000u);
   char t[96], will[96];
+  newSession(will, sizeof will);
   topic(t, sizeof t, "status");
-  snprintf(will, sizeof will, "{\"online\":false,\"s\":%lu}", (unsigned long)s_session);
   if (!sendWithPrompt(at, t, strlen(t), "AT+CMQTTWILLTOPIC=%d,%d", 0, (int)strlen(t)) ||
       !sendWithPrompt(at, will, strlen(will), "AT+CMQTTWILLMSG=%d,%d,1", 0, (int)strlen(will))) {
     LOGW(TAG, "could not set last will");
@@ -320,27 +350,67 @@ static bool connectNow(AtChannel& at) {
     return false;
   }
 
-  s_st = St::Connected;
-  s_lost = false;
-  s_fails = 0;
-  s_netFails = 0;
-  s_connectedSince = millis();
-  s_healthyMarked = false;
-  s_lastError[0] = 0;
-  CNT_INC(mqtt_connects);
-  LOGI(TAG, "connected to %s broker", s_broker ? "fallback" : "primary");
-  credentialAccepted();
-  cell::dataSuccess();
-  if (s_hook) s_hook(at);
+  nowConnected(at, false);
   return true;
 }
 
-void step(AtChannel& at, bool mayConnect) {
+// Over the Wi-Fi. TLS only, and the server has to prove who it is (wifi_net.h). A failure
+// says nothing about mobile data: no broker failover, no cell::dataFailure().
+static void connectWifi(AtChannel& at) {
+  const Config& c = cfg();
+  const char* bad = !c.mqtt_host[0] ? "no broker host configured"
+                    : !c.mqtt_user[0] || !c.mqtt_pass[0] ? "no MQTT credentials (mqtt_user/mqtt_pass)"
+                    : !c.mqtt_tls ? "Wi-Fi needs mqtt_tls=1"
+                    : strlen(cell::deviceId()) != 15 ? "IMEI not known yet"
+                                                     : nullptr;
+  if (bad) {
+    if (strcmp(s_lastError, bad)) LOGW(TAG, "not connecting over Wi-Fi: %s", bad);
+    strlcpy(s_lastError, bad, sizeof s_lastError);
+    s_wifiNextMs = after(10000);
+    return;
+  }
+  char clientId[48], status[96], will[96], t[3][96], why[sizeof s_lastError] = "";
+  snprintf(clientId, sizeof clientId, "ft-%s", cell::deviceId());
+  newSession(will, sizeof will);
+  topic(status, sizeof status, "status");
+  topic(t[0], sizeof t[0], "cmd");
+  topic(t[1], sizeof t[1], "pair");
+  topic(t[2], sizeof t[2], "e2e/cmd");
+  const char* const subs[] = {t[0], t[1], t[2]};
+  if (s_usingOld && !c.mqtt_pass_old[0]) s_usingOld = false;
+  LOGI(TAG, "connecting %s:%ld (tls, Wi-Fi)", c.mqtt_host, (long)c.mqtt_port);
+  const uplink::Session s{c.mqtt_host, clientId, c.mqtt_user, s_usingOld ? c.mqtt_pass_old : c.mqtt_pass, status, will,
+                          (int)c.mqtt_port, (int)c.mqtt_keepalive};
+  if (uplink::mqttOpen(s, subs, 3, why, sizeof why)) {
+    s_broker = 0;
+    nowConnected(at, true);
+    return;
+  }
+  strlcpy(s_lastError, why, sizeof s_lastError);
+  s_fails++;
+  CNT_INC(mqtt_connect_fail);
+  LOGW(TAG, "%s", why);
+  credentialFailed();
+  s_wifiNextMs = after(5000);
+  uplink::serverFailed();
+}
+
+void poll(AtChannel& at) {
+  if (s_wifi && s_st == St::Connected && !uplink::useWifi()) {  // back to mobile data, or the network is gone
+    uplink::mqttClose(!s_lost);
+    s_st = St::Stopped;
+    s_wifi = s_lost = false;
+    networkReady();
+    LOGI(TAG, "left the Wi-Fi");
+  }
   if (s_lost && s_st == St::Connected) {
+    if (s_wifi) uplink::mqttClose(false);
     s_st = St::Stopped;
     CNT_INC(mqtt_conn_lost);
-    LOGW(TAG, "connection lost (cause %d)", s_lastLostCause);
-    s_nextAttemptMs = after(1000);
+    if (s_wifi) LOGW(TAG, "connection over Wi-Fi lost");
+    else LOGW(TAG, "connection lost (cause %d)", s_lastLostCause);
+    s_wifi = false;
+    s_nextAttemptMs = s_wifiNextMs = after(1000);
     bus::event("mqtt_lost", nullptr);
   }
   if (s_st == St::Connected) {
@@ -351,14 +421,22 @@ void step(AtChannel& at, bool mayConnect) {
     }
     return;
   }
-  if (!mayConnect || !due(s_nextAttemptMs)) return;
+  if (!uplink::useWifi() || !due(s_wifiNextMs)) return;
+  s_lost = false;
+  connectWifi(at);
+}
+
+void step(AtChannel& at, bool mayConnect) {
+  if (s_st == St::Connected || uplink::useWifi() || !mayConnect || !due(s_nextAttemptMs)) return;
   s_lost = false;
   connectNow(at);
 }
 
 void networkLost() {
-  if (s_st == St::Connected) CNT_INC(mqtt_conn_lost);
-  s_st = St::Stopped;
+  if (!s_wifi) {
+    if (s_st == St::Connected) CNT_INC(mqtt_conn_lost);
+    s_st = St::Stopped;
+  }
   s_started = false;  // modem stack is gone with the network / reset
   s_nextAttemptMs = after(2000);
 }
@@ -370,18 +448,28 @@ void networkReady() {
 
 void reconnectNow() {
   s_lost = true;
-  s_nextAttemptMs = 0;
+  s_nextAttemptMs = s_wifiNextMs = 0;
 }
 
 void disconnect(AtChannel& at) {
   if (s_started) hardStop(at);
-  s_st = St::Stopped;
+  if (!s_wifi) s_st = St::Stopped;
 }
 
 bool publish(AtChannel& at, const char* suffix, const char* payload, size_t len, uint8_t qos, bool retain) {
   if (!connected()) return false;
   char t[96];
   topic(t, sizeof t, suffix);
+  if (s_wifi) {
+    const bool sent = uplink::mqttPublish(t, payload, len, qos, retain);
+    if (sent) CNT_INC(mqtt_pub_ok);
+    else {
+      CNT_INC(mqtt_pub_fail);
+      LOGW(TAG, "publish %s over Wi-Fi failed", suffix);
+      s_lost = true;
+    }
+    return sent;
+  }
   char urc[48] = "";
   bool ok = sendWithPrompt(at, t, strlen(t), "AT+CMQTTTOPIC=%d,%d", 0, (int)strlen(t)) &&
             sendWithPrompt(at, payload, len, "AT+CMQTTPAYLOAD=%d,%d", 0, (int)len) &&
@@ -402,6 +490,7 @@ bool publish(AtChannel& at, const char* suffix, const char* payload, size_t len,
 
 void toJson(JsonObject o) {
   o["conn"] = connected();
+  if (connected()) o["via"] = s_wifi ? "wifi" : "cell";
   o["broker"] = s_broker;
   o["host"] = s_broker ? cfg().mqtt_host2 : cfg().mqtt_host;
   o["up_s"] = connected() ? (millis() - s_connectedSince) / 1000 : 0;
@@ -411,8 +500,8 @@ void toJson(JsonObject o) {
 
 void print(Print& out) {
   const Config& c = cfg();
-  out.printf("MQTT %s  broker=%s (%s:%ld)  connected %lus  fails=%lu  last error='%s'\n",
-             connected() ? "CONNECTED" : "disconnected", s_broker ? "fallback" : "primary",
+  out.printf("MQTT %s%s  broker=%s (%s:%ld)  connected %lus  fails=%lu  last error='%s'\n",
+             connected() ? "CONNECTED" : "disconnected", viaWifi() ? " (Wi-Fi)" : "", s_broker ? "fallback" : "primary",
              s_broker ? c.mqtt_host2 : c.mqtt_host, (long)(s_broker ? c.mqtt_port2 : c.mqtt_port),
              connected() ? (unsigned long)((millis() - s_connectedSince) / 1000) : 0UL, (unsigned long)s_fails,
              s_lastError);

@@ -30,6 +30,7 @@
 #include "services/offline_store.h"
 #include "services/ota.h"
 #include "services/phone.h"
+#include "services/uplink/uplink.h"
 #include "services/power.h"
 #include "services/reporter.h"
 
@@ -501,6 +502,7 @@ static const Command COMMANDS[] = {
   {"gnss",     "location / fix details",                          cGnss},
   {"gps",      "cold|warm|hot|power|agnss|lbs|wifi|net|sky",      cGps},
   {"phone",    "SIM inbox, SMS control / alerts, USSD: counters",  cPhone},
+  {"wifi",     "known Wi-Fi summary (set|get|test|clear: E2EE only)", uplink::console},
   {"ussd",     "USSD test: ussd send *123# | reply 1 | cancel",   cUssd},
   {"obd",      "vehicle bus state",                               cObd},
   {"pids",     "live OBD-II values",                              cPids},

@@ -21,6 +21,7 @@
 #include "services/obd/obd.h"
 #include "services/offline_store.h"
 #include "services/phone.h"
+#include "services/uplink/uplink.h"
 #include "services/reporter.h"
 
 namespace e2ee {
@@ -154,6 +155,7 @@ bool execCommand(const std::string& id, const std::string& line, const std::stri
   if (first("diag")) return obd::diagCommand(id, line, out);
   if (first("immobilize")) return immob::command(line, out);
   if (first("ussd") || (first("phone") && line.size() > 5)) return phone::command(id, line, args, out);
+  if (first("wifi") && line.size() > 5) return uplink::command(line, args, out);
   String o;
   bool ok = cmd::runCaptured(line.c_str(), o);
   out.assign(o.c_str(), o.length());
@@ -274,6 +276,7 @@ bool release(const char* id, String& out, bool byGroup) {
   alerts::eraseAll();  // rules + fences belong to the previous owner
   car::eraseAll();     // the profile tells which car it was
   phone::eraseAll();   // SMS control numbers / PIN too
+  uplink::eraseAll();  // saved Wi-Fi names and passwords
   bus::event("e2ee_released", "{}");
   out = "released";
   return true;
@@ -295,6 +298,7 @@ void console(int argc, char** argv, Print& out) {
     alerts::eraseAll();  // fences / rules / rev belong to the previous owner
     car::eraseAll();     // the profile tells which car it was
     phone::eraseAll();   // SMS control numbers / PIN too
+    uplink::eraseAll();  // saved Wi-Fi names and passwords
     out.println(ok ? "E2EE keys, pins and DEKs erased; new identity generated - print a new label "
                      "('e2ee pairing-code')"
                    : "factory reset FAILED (see log)");

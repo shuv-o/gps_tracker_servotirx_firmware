@@ -31,7 +31,7 @@ constexpr uint16_t NO_AGE = 0xFFFF;     // no Wi-Fi scan yet / unknown
 
 enum Pwr : uint8_t { PWR_ACTIVE = 0, PWR_PARKED = 1, PWR_BATTERY = 2 };
 enum Vsup : uint8_t { VSUP_UNKNOWN = 0, VSUP_PRESENT = 1, VSUP_ABSENT = 2 };
-enum Wifi : uint8_t { WIFI_OFF = 0, WIFI_SCAN = 1, WIFI_AP = 2 };
+enum Wifi : uint8_t { WIFI_OFF = 0, WIFI_SCAN = 1, WIFI_AP = 2, WIFI_NET = 3 };
 
 struct Moments {
   uint32_t boot;        // boot number this record belongs to
@@ -104,7 +104,7 @@ inline const char* pwrName(uint8_t p) {
 inline const char* vsupName(uint8_t v) {
   return v == VSUP_PRESENT ? "present" : v == VSUP_ABSENT ? "absent" : "unknown";
 }
-inline const char* wifiName(uint8_t w) { return w == WIFI_SCAN ? "scan" : w == WIFI_AP ? "app" : "off"; }
+inline const char* wifiName(uint8_t w) { return w == WIFI_SCAN ? "scan" : w == WIFI_AP ? "app" : w == WIFI_NET ? "net" : "off"; }
 
 // JSON object for the boot event: {"boot":..,"up":..,"vbat":4.75,...}. The modem name is
 // copied with only [a-z0-9_ ] so a corrupt record cannot break the JSON. Returns the

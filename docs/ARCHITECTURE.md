@@ -34,12 +34,17 @@ src/
     tcan4550.*          CAN controller (SPI, M_CAN)
     status_led.*        RGB LED driver (brightness led_bright, lamp test)
     led_logic.*         LED language: colour = category, rhythm = detail (docs/STATUS_LED.md)
-    wifi_radio.*        Wi-Fi arbiter: STA scans (wifiloc) and the SoftAP (local link) share the radio
+    wifi_radio.*        Wi-Fi arbiter: STA scans (wifiloc), known Wi-Fi (uplink) and the SoftAP (local link)
                         off = driver stopped; de-initialised only while BLE is off (with BLE
                         the deinit times out under Wi-Fi/BT coexistence and broke later scans)
   services/             behaviour
     cellular.*          network state machine, recovery, 4G→2G failover, delivery
-    mqtt_client.*       A7672 native MQTT
+    mqtt_client.*       the one server connection: A7672 native MQTT, or over a saved Wi-Fi
+    uplink/             known Wi-Fi as second way to the server (1.7.0, MQTT_PROTOCOL "Known Wi-Fi")
+      uplink_logic.*    pure C++: settings, when to scan / join / leave / retry mobile data (test/uplink_host)
+      uplink.*          glue: radio steps, NVS "wifinet", commands, test of saved networks
+      wifi_net.*        esp-mqtt, HTTPS ranges (OTA), TLS check; big TLS buffers in PSRAM
+      server_ca.h       Let's Encrypt roots the server is checked against
     gnss.*              location + fallback chain
     wifiloc*.*          passive ESP32-S3 Wi-Fi scan (no-fix hints + learning samples)
     netloc*.*           no fix: tracker asks geo_url (BeaconDB) for a position, src "net"
@@ -357,6 +362,7 @@ bus::publish / publishPrivate ── tap ──> {"t":"data"} to ready sessions 
 | Network | L1 PDP re-attach → L2 radio off/on → L3 `AT+CRESET` → L4 RESET pin → L5 power cycle with 2, 4, then 8 min pause (30 min before 1.5.4; a car that starts driving ends the pause). Resets to L0 after 5 min stable. |
 | Radio (`services/net_logic.h`, since 1.5.4) | LTE data failing → force GSM (2G). The modem has one radio, so on 2G the tracker looks for LTE in short probes: after 3, 6, 12 min, then every `lte_retry_s` (15 min) - LTE only, at most 45 s for a cell and 150 s in all. MQTT connected on LTE = it stays there, 2G is dropped; otherwise back to 2G. Same when the modem took 2G by itself. 2G failing too **ends** the force: all networks are searched again (before 1.5.4 LTE was only retried while 2G was online: 6 h outages) |
 | MQTT | at once on a new data session, then 3 s → 1 min with jitter (3 min after 10 failures) → fallback broker after 3 failures. TLS time 45 s first, then 75 s (2G: 150 / 300 s). From the 2nd failure the network is checked: DNS or the HTTP check without answer → escalation; both fine = broker side, no modem reset, but on LTE 2G is tried once an hour after 6 failures (3 on a weak signal: small packets pass where a TLS handshake does not) |
+| Server link (1.7.0) | mobile data → after 60 s without server a saved Wi-Fi → mobile data again when it answers (asked after 10-60 min) or the Wi-Fi is gone. The AT wait hook (`onAtWait`) keeps the Wi-Fi and outgoing messages going while the modem blocks the cell task |
 | Data | RAM queue → flash queue (main + priority for alerts/driving events/DTCs, each drops its own oldest; sized from the partition) → replay on reconnect, priority first, `dly` marker on late records |
 | Location | GNSS → AGNSS assist → cell-tower LBS → last known (flash) + cell IDs in every message |
 | Time | GNSS → network NITZ/CCLK → uptime (`up`) |

@@ -23,6 +23,7 @@
 #include "services/offline_store.h"
 #include "services/ota.h"
 #include "services/power.h"
+#include "services/uplink/uplink.h"
 #include "services/wifiloc.h"
 
 namespace report {
@@ -254,6 +255,7 @@ static bool sendHealth() {
   d["log_w"] = logx::warnCount();
   cell::toJson(d["net"].to<JsonObject>());
   mqtt::toJson(d["mqtt"].to<JsonObject>());
+  if (uplink::configured()) uplink::toJson(d["wnet"].to<JsonObject>());  // state, signal - never names
   gnss::toJson(d["gnss"].to<JsonObject>());
   obd::healthJson(d["obd"].to<JsonObject>());
   JsonObject c = d["cnt"].to<JsonObject>();
