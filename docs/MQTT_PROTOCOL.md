@@ -97,6 +97,10 @@ after reconnect, so `ts` can be in the past. Order by `ts`, not by arrival time.
   alert") and to skip SMS for alerts over 1 h old (docs/ALERTS.md). It is untrusted
   metadata: the true time is `ts` inside the payload / ciphertext. Not added when the
   clock was unknown at queue time or now (`dly` absent = not delayed or unknown).
+* **Hand-over to a phone** (since 1.6.0): while a member's app is connected directly, it copies
+  the waiting sealed records and can bring them to the server before the tracker is online
+  again (web portal `docs/E2EE_PROTOCOL.md` §14.8). The tracker still sends them itself; the
+  server drops the second copy by `(kid, s)`.
 
 ## Device → server
 
@@ -775,7 +779,7 @@ until online) - the portal ignores it when the app already delivered it.
 Counters (`health.cnt`): `e2ee_sealed e2ee_withheld e2ee_keyx e2ee_pair_ok e2ee_pair_fail
 e2ee_bundle_ok e2ee_bundle_rej e2ee_cmd_ok e2ee_cmd_rej`; alerts: `alert_raised alert_drop`;
 diagnosis / immobilizer: `diag_sent diag_fail diag_refused immob_changes`; local link:
-`local_sessions local_auth_fail local_drop local_cmds local_wifi_on`.
+`local_sessions local_auth_fail local_drop local_cmds local_wifi_on local_hist` (records handed to a phone, 1.6.0).
 
 ## OTA
 

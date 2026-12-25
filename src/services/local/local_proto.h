@@ -157,6 +157,12 @@ bool advKey(const Pins& p, uint8_t key[32]);
 void advTag(const uint8_t key[32], uint64_t slot, uint8_t tag[8]);
 inline uint64_t advSlot(uint64_t unixS) { return unixS ? unixS / ADV_SLOT_S : 0; }
 
+// §14.8 (since 1.6.0): stored records handed to a phone, signed so that the server knows they
+// come from this tracker: Sign(DS, tlv("svx-relay-v1", imei, batch)).
+constexpr size_t HIST_MAX_BATCH = 7600;  // bytes of text
+constexpr size_t HIST_MAX_JSON = 7900;   // the same inside the JSON string; leaves room for sig, cursor
+bool signRelay(Identity& id, const std::string& imei, const char* batch, size_t len, uint8_t sig[64]);
+
 // §14.7: claimTag = HMAC(PK, tlv("svx-local-claim-v1", imei))[0:8]
 void claimTag(const uint8_t pk[32], const std::string& imei, uint8_t tag[8]);
 // The engine's PairRequest rejection reason -> the error code the app sees (§14.7).

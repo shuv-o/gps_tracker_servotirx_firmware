@@ -313,6 +313,12 @@ bool Session::onPair(JsonObjectConst o) {
   return true;
 }
 
+bool signRelay(Identity& id, const std::string& imei, const char* batch, size_t len, uint8_t sig[64]) {
+  c::Tlv m("svx-relay-v1");
+  m.str(imei).bytes((const uint8_t*)batch, len);
+  return id.signDs(m.data(), m.size(), sig);
+}
+
 void claimTag(const uint8_t pk[32], const std::string& imei, uint8_t tag[8]) {
   c::Tlv m(L_CLAIM);
   m.str(imei);

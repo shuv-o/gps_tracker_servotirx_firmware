@@ -396,6 +396,26 @@ static void testClaim() {
   }
 }
 
+// §14.8: the signature over handed-over records == the shared message, and binds the IMEI
+static void testRelay() {
+  JsonVariantConst R = V["relay"];
+  struct Capture : VecIdentity {
+    Bytes msg;
+    bool signDs(const uint8_t* m, size_t n, uint8_t sig[64]) override {
+      msg.assign(m, m + n);
+      return VecIdentity::signDs(m, n, sig);
+    }
+  } id;
+  std::string batch = R["batch"].as<std::string>(), imei = V["ids"]["imei"].as<std::string>();
+  uint8_t sig[64];
+  CHECK(batch.size() > 100 && local::signRelay(id, imei, batch.data(), batch.size(), sig), "relay signed");
+  CHECK(toHex(id.msg.data(), id.msg.size()) == R["expect_msg_hex"].as<std::string>(), "relay message == vector");
+  Bytes theirs;
+  CHECK(b64uDecode(R["sig"] | "", theirs) && verify(key("device_ds").pub, id.msg.data(), id.msg.size(), theirs.data()),
+        "vector signature verifies");
+  CHECK(verify(key("device_ds").pub, id.msg.data(), id.msg.size(), sig), "own signature verifies");
+}
+
 int main(int argc, char** argv) {
   const char* path = argc > 1 ? argv[1] : "../servotrix_gps_tracker_webportal/docs/e2ee-test-vectors.json";
   std::ifstream f(path);
@@ -414,6 +434,7 @@ int main(int argc, char** argv) {
   testRejections();
   testAdv();
   testClaim();
+  testRelay();
   printf("%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

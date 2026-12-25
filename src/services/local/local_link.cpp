@@ -9,6 +9,7 @@
 #include "core/counters.h"
 #include "core/log.h"
 #include "core/msgbus.h"
+#include "core/psram.h"
 #include "core/supervisor.h"
 #include "drivers/wifi_radio.h"
 #include "fw_version.h"
@@ -19,6 +20,7 @@
 #include "services/local/local_proto.h"
 #include "services/local/wifi_link.h"
 #include "services/obd/obd.h"
+#include "services/offline_store.h"
 #include "services/reporter.h"
 
 namespace local {
@@ -225,6 +227,7 @@ static void onReady(Slot& s) {
   d["fw"] = FW_VERSION;
   JsonObject caps = d["caps"].to<JsonObject>();
   caps["wifi"] = true;
+  caps["hist"] = true;  // since 1.6.0: "hist" below
   obd::State st = obd::state();
   caps["obd"] = st != obd::State::Disabled && st != obd::State::NoChip;
   JsonObject live = d["live"].to<JsonObject>();
@@ -305,6 +308,50 @@ static void onWifi(Slot& s, JsonObjectConst o) {
   sendJson(s, r);
 }
 
+// §14.8 (since 1.6.0): {"t":"hist","after":<cursor>} -> the next records waiting in flash,
+// signed with DS so that the server can take them from a phone it does not trust. One
+// answer per question: the phone sets the pace and live values keep flowing in between.
+static void onHist(Slot& s, JsonObjectConst o) {
+  static constexpr size_t READ = 16384;  // > longest record (bus::MAX_PAYLOAD + header)
+  static constexpr int READS = 6;        // per answer: ops records are only passed over
+  static char* const raw = (char*)psram::alloc(READ);
+  static char* const text = (char*)psram::alloc(HIST_MAX_BATCH + 1);
+  JsonDocument r;
+  r["t"] = "hist";
+  local::Pins pins;
+  offline_logic::Cursor c;
+  offline_logic::parseCursor(o["after"] | "", sup::bootCount(), c);
+  offline_logic::Batch b(text, HIST_MAX_BATCH, HIST_MAX_JSON);
+  bool more = true;
+  for (int i = 0; i < READS && !b.full; i++) {
+    bool last = false;
+    size_t n = offline::readAt(c, raw, READ, last);
+    if (!n) {
+      more = false;
+      break;
+    }
+    c.ofs += (uint32_t)offline_logic::takeRecords(raw, n, last, b);
+  }
+  if (b.records) {
+    text[b.len] = 0;
+    uint8_t sig[64];
+    if (!e2ee::localPins(pins) || !pins.paired ||
+        !signRelay(s_ident, pins.imei, text, b.len, sig)) {
+      r["error"] = "sign";
+      sendJson(s, r);
+      return;
+    }
+    r["batch"] = (const char*)text;
+    r["sig"] = e2ee::crypto::b64u(sig, sizeof sig);
+    CNT_ADD(local_hist, b.records);
+  }
+  char next[48];
+  offline_logic::writeCursor(next, sizeof next, sup::bootCount(), c);
+  r["next"] = next;
+  r["more"] = more;
+  sendJson(s, r);
+}
+
 static void onMessage(Slot& s, const std::string& json) {
   JsonDocument d;
   if (deserializeJson(d, json) || !d.is<JsonObjectConst>()) return;  // ignored (sealed, so it was the app)
@@ -322,6 +369,8 @@ static void onMessage(Slot& s, const std::string& json) {
     onCommand(s, o);
   } else if (!strcmp(t, "wifi")) {
     onWifi(s, o);
+  } else if (!strcmp(t, "hist")) {
+    onHist(s, o);
   }
   // unknown t: ignored (forward compatible, §14.3)
 }

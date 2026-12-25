@@ -227,6 +227,38 @@ void ack() {
   if (++n % 10 == 0 || q.count == 0) saveTail(q);  // limit flash writes
 }
 
+size_t readAt(offline_logic::Cursor& c, char* buf, size_t cap, bool& last) {
+  last = true;
+  if (!s_ok) return 0;
+  Lock l;
+  for (;;) {
+    const Queue& q = c.prio ? s_prio : s_main;
+    if (c.seg < q.tail || c.seg > q.head || (c.seg == q.tail && c.ofs < q.tailOfs)) {
+      c.seg = q.tail;  // sent or dropped meanwhile, or the queue was cleared
+      c.ofs = q.tailOfs;
+    }
+    for (; c.seg <= q.head; c.seg++, c.ofs = 0) {
+      File f = LittleFS.open(segPath(q, c.seg), "r");
+      if (!f) continue;
+      const size_t size = f.size();
+      if (c.ofs < size && f.seek(c.ofs)) {
+        const size_t n = f.read((uint8_t*)buf, min(cap, size - c.ofs));
+        f.close();
+        if (n) {
+          last = c.ofs + n >= size;
+          return n;
+        }
+      } else {
+        f.close();
+      }
+      if (c.seg == q.head) break;  // keep the place: new records are appended here
+    }
+    if (!c.prio) return 0;
+    c = offline_logic::Cursor();
+    c.prio = false;
+  }
+}
+
 uint32_t count() { return s_main.count + s_prio.count; }
 uint32_t priorityCount() { return s_prio.count; }
 

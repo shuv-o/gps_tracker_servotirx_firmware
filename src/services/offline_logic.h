@@ -94,4 +94,101 @@ inline size_t withDelay(const char* payload, size_t len, uint32_t delay, char* o
   return o;
 }
 
+// ------------------------------------------------ hand-over to a phone (since 1.6.0)
+// Web portal docs/E2EE_PROTOCOL.md §14.8: a member's phone next to the car copies what is
+// waiting here. Only what is sealed anyway goes out (envelopes and their key announcements);
+// ops messages stay for the server. Reading never removes anything.
+inline bool relayable(const char* suffix, size_t n) {
+  if (n == 4 && !memcmp(suffix, "keyx", 4)) return true;
+  if (n < 5 || memcmp(suffix, "e2e/", 4)) return false;
+  return !(n == 7 && !memcmp(suffix, "e2e/cmd", 7));
+}
+
+// Place in the queues after which the phone wants to go on: "<boot>.<p|m>.<segment>.<offset>".
+// `boot` because segment numbers may start again after a restart.
+struct Cursor {
+  bool prio = true;
+  uint32_t seg = 0, ofs = 0;
+};
+inline bool parseCursor(const char* s, uint32_t boot, Cursor& c) {
+  unsigned long b = 0, seg = 0, ofs = 0;
+  char q = 0, extra = 0;
+  c = Cursor();
+  if (!s || strlen(s) > 40 || sscanf(s, "%lu.%c.%lu.%lu%c", &b, &q, &seg, &ofs, &extra) != 4) return false;
+  if (b != boot || (q != 'p' && q != 'm')) return false;
+  c.prio = q == 'p';
+  c.seg = (uint32_t)seg;
+  c.ofs = (uint32_t)ofs;
+  return true;
+}
+inline void writeCursor(char* out, size_t cap, uint32_t boot, const Cursor& c) {
+  snprintf(out, cap, "%lu.%c.%lu.%lu", (unsigned long)boot, c.prio ? 'p' : 'm', (unsigned long)c.seg,
+           (unsigned long)c.ofs);
+}
+
+// Collects records as lines "<suffix>\t<epoch>\t<payload>\n" (epoch 0 = clock was unknown).
+// `room` counts what the text costs inside a JSON string.
+struct Batch {
+  Batch(char* o, size_t c, size_t r) : out(o), cap(c), room(r) {}  // (C++11: no aggregate here)
+  char* out;
+  size_t cap;       // bytes of `out`
+  size_t room;      // JSON budget left
+  size_t len = 0;
+  uint32_t records = 0;
+  bool full = false;
+};
+inline size_t jsonCost(const char* p, size_t n) {
+  size_t c = n;
+  for (size_t i = 0; i < n; i++) {
+    uint8_t ch = (uint8_t)p[i];
+    if (ch == '"' || ch == '\\' || ch == '\t' || ch == '\n') c++;
+    else if (ch < 0x20 || ch == 0x7f) c += 5;
+  }
+  return c;
+}
+
+// Takes whole records from `buf` (n bytes of a segment, `last` = nothing follows in it).
+// Returns the bytes dealt with; stops with b.full when the next record does not fit any more.
+// A record that never fits, a torn or a corrupt one is passed over.
+inline size_t takeRecords(const char* buf, size_t n, bool last, Batch& b) {
+  size_t at = 0;
+  while (at < n) {
+    const char* line = buf + at;
+    const char* nl = (const char*)memchr(line, '\n', n - at);
+    if (!nl) return last || at == 0 ? n : at;  // torn end / longer than any record
+    const size_t len = (size_t)(nl - line), next = at + len + 1;
+    const char* t1 = (const char*)memchr(line, '\t', len);
+    const char* t2 = t1 ? (const char*)memchr(t1 + 1, '\t', (size_t)(nl - t1 - 1)) : nullptr;
+    const char* t3 = t2 ? (const char*)memchr(t2 + 1, '\t', (size_t)(nl - t2 - 1)) : nullptr;
+    if (t3 && relayable(line, (size_t)(t1 - line))) {
+      uint32_t epoch = 0;
+      const char* p = t3 + 1;
+      if (*p == 'e') {  // bounded by the '\n' at nl: parseEpoch stops at the first non-digit
+        p = parseEpoch(p, &epoch);
+      }
+      const size_t plen = p < nl ? (size_t)(nl - p) : 0, slen = (size_t)(t1 - line);
+      char mid[16];
+      const int m = snprintf(mid, sizeof mid, "\t%lu\t", (unsigned long)epoch);
+      const size_t cost = slen + (size_t)m + 2 + jsonCost(p, plen) + 2;
+      const size_t size = slen + (size_t)m + plen + 1;
+      if (plen >= 2 && p[0] == '{') {
+        if (cost <= b.room && b.len + size <= b.cap) {
+          memcpy(b.out + b.len, line, slen);
+          memcpy(b.out + b.len + slen, mid, (size_t)m);
+          memcpy(b.out + b.len + slen + m, p, plen);
+          b.len += size;
+          b.out[b.len - 1] = '\n';
+          b.room -= cost;
+          b.records++;
+        } else if (b.records) {
+          b.full = true;
+          return at;
+        }  // else: larger than a whole message (a full diagnosis): it goes through the cloud
+      }
+    }
+    at = next;
+  }
+  return at;
+}
+
 }  // namespace offline_logic

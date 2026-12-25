@@ -331,6 +331,11 @@ app ── Wi-Fi AP + TCP 7300 (on request) ┴─> local::rx -> event queue -> 
 bus::publish / publishPrivate ── tap ──> {"t":"data"} to ready sessions (local only)
 "cmd" -> cmdclass::allowedE2e(role) -> e2ee::execCommand (immobilizer rules unchanged)
 ```
+- **Stored records** (`hist`, since 1.6.0, §14.8): the phone asks, the local task answers with
+  up to ~7.6 KB of what waits in the offline queue (`offline::readAt` + `offline_logic::
+  takeRecords`), sealed envelopes and `keyx` only, signed with DS. Reading removes nothing:
+  the queue is emptied by the tracker's own replay over MQTT, and the server ignores what it
+  already has. The place (`next`) belongs to the current boot.
 - Paired adverts carry no name, only a tag that rotates every 15 min with a random static
   address; only key-group members can recognise the car.
 - Unpaired (since 1.4.0, §14.7): adverts carry the claim tag (`0xFFFF‖0x02‖tag`, from the
@@ -344,7 +349,7 @@ bus::publish / publishPrivate ── tap ──> {"t":"data"} to ready sessions 
   tap 24 - a full queue drops and counts `local_drop`).
 - Settings: `ble_en` (1), `ble_adv_ms` (1000; doubled while parked), `wifi_ap_ttl_s`
   (300). Wi-Fi scans pause while the AP is up. Console `local` shows sessions, roles,
-  back-off and counters `local_sessions local_auth_fail local_drop local_cmds local_wifi_on`.
+  back-off and counters `local_sessions local_auth_fail local_drop local_cmds local_wifi_on local_hist`.
 
 ## Failover chains
 | area | chain |
