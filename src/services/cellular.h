@@ -7,8 +7,9 @@
 //
 // Recovery ladder (escalates on repeated failure, resets after 5 min healthy):
 //   L1 PDP re-attach -> L2 radio off/on -> L3 AT+CRESET -> L4 RESET pin -> L5 power cycle (+backoff)
-// RAT failover (rat_mode=0): data keeps failing on LTE -> force GSM (2G);
-//   retry LTE every lte_retry_s, keep it if MQTT reconnects.
+// RAT failover (rat_mode=0, net_logic.h): data keeps failing on LTE -> force GSM (2G). On 2G
+//   LTE is looked for after 3, 6, 12 min ... at most every lte_retry_s; it stays when MQTT
+//   connects there. 2G failing too ends the force: all networks are searched again.
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <functional>
@@ -55,12 +56,13 @@ typedef std::function<void(AtChannel&)> Job;
 bool exec(Job job, uint32_t timeoutMs);
 
 // Feedback from the data layer (MQTT) used to escalate recovery.
-void dataFailure(const char* why);
+void dataFailure(const char* why, uint32_t fails);  // fails = connects failed on this network
 void dataSuccess();
 
 // Debug / commands
 void forceRecovery(uint8_t level);  // 1..5
 void setRatMode(int mode);          // 0 auto, 1 LTE, 2 GSM (persists in config)
+void test2G();                      // go to 2G as if LTE data had failed; comes back by itself
 bool online();
 bool modemAsleep();                 // DTR released: the modem may sleep (parked + idle) - runtime totals
 void toJson(JsonObject o);

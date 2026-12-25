@@ -329,6 +329,12 @@ static void cModem(int argc, char** argv, Print& out) {
 
 static void cRat(int argc, char** argv, Print& out) {
   if (argc < 2) { out.printf("rat_mode %ld (0 auto 1 lte 2 gsm)\n", (long)cfg().rat_mode); return; }
+  if (eq(argv[1], "test2g")) {
+    if (cfg().rat_mode != 0) { out.println("needs `rat auto`"); return; }
+    cell::test2G();
+    out.println("going to 2G as if 4G data had failed; looks for 4G again after 3 min");
+    return;
+  }
   int m = eq(argv[1], "lte") ? 1 : eq(argv[1], "gsm") || eq(argv[1], "2g") ? 2 : 0;
   cell::setRatMode(m);
   out.printf("network mode -> %s\n", m == 1 ? "LTE only" : m == 2 ? "GSM only" : "auto");
@@ -513,7 +519,7 @@ static const Command COMMANDS[] = {
   {"config",   "list | get | set | reset confirm",                cConfig},
   {"at",       "send AT command to the modem",                    cAt},
   {"modem",    "modem info | recover <1-5>",                      cModem},
-  {"rat",      "auto | lte | gsm",                                cRat},
+  {"rat",      "auto | lte | gsm | test2g",                       cRat},
   {"report",   "send now: loc|obd|dtc|health|info",               cReport},
   {"live",     "live map mode: live <seconds> (0 = stop)",         cLive},
   {"ota",      "<url> version= size= sha256= sig= signed update",  cOta},

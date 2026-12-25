@@ -19,6 +19,7 @@ __pycache__/
 # macOS Finder metadata
 .DS_Store
 test/watch_host/build/
+test/net_host/build/
 test/sky_host/build/
 test/clock_host/build/
 test/runtime_host/build/

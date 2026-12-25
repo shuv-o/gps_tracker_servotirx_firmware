@@ -8,6 +8,7 @@
 #include "core/msgbus.h"
 #include "core/supervisor.h"
 #include "services/cellular.h"
+#include "services/net_logic.h"
 
 namespace mqtt {
 
@@ -21,6 +22,7 @@ static volatile St s_st = St::Stopped;
 static bool s_started = true;
 static uint32_t s_nextAttemptMs = 0;
 static uint32_t s_fails = 0;
+static uint32_t s_netFails = 0;         // of these, on the current network (cell::networkReady)
 static uint8_t s_broker = 0;            // 0 primary, 1 fallback
 static uint32_t s_connectedSince = 0;
 static volatile bool s_lost = false;
@@ -148,6 +150,7 @@ static void credentialFailed() {
 }
 
 uint32_t failStreak() { return s_fails; }
+uint32_t netFails() { return s_netFails; }
 
 static uint32_t s_session = 0, s_sessionsThisBoot = 0;
 uint32_t session() { return s_session; }
@@ -163,7 +166,8 @@ static void onConnectFail(const char* why) {
   strlcpy(s_lastError, why, sizeof s_lastError);
   s_fails++;
   CNT_INC(mqtt_connect_fail);
-  uint32_t backoff = min<uint32_t>(300, 5u << min<uint32_t>(s_fails - 1, 6));
+  s_netFails++;
+  uint32_t backoff = netlogic::retryS(s_netFails);
   backoff += esp_random() % (backoff / 4 + 1);
   s_nextAttemptMs = after(backoff * 1000);
   LOGW(TAG, "connect failed (%s), attempt %lu, retry in %lu s", why, (unsigned long)s_fails, (unsigned long)backoff);
@@ -172,7 +176,7 @@ static void onConnectFail(const char* why) {
     CNT_INC(broker_failovers);
     LOGW(TAG, "switching to %s broker", s_broker ? "fallback" : "primary");
   }
-  if (s_fails >= 3) cell::dataFailure("mqtt connect");
+  cell::dataFailure("mqtt connect", s_netFails);
 }
 
 // "Not provisioned" is not a connection failure: no failure counter, no broker failover
@@ -214,7 +218,7 @@ static bool connectNow(AtChannel& at) {
   //                       LTE for a multi-KB certificate chain; 300 s is the maximum
   //   enableSNI 1       = required: the broker sits behind Traefik, which routes by SNI
   if (c.mqtt_tls) {
-    const int negotiate = cell::onGsm() ? 300 : 90;
+    const int negotiate = netlogic::tlsS(cell::onGsm(), s_netFails);
     if (at.cmd(3000, nullptr, "AT+CSSLCFG=\"sslversion\",0,4") != At::OK ||
         at.cmd(3000, nullptr, "AT+CSSLCFG=\"authmode\",0,0") != At::OK ||
         at.cmd(3000, nullptr, "AT+CSSLCFG=\"ignorelocaltime\",0,1") != At::OK ||
@@ -237,8 +241,14 @@ static bool connectNow(AtChannel& at) {
   char clientId[48];
   snprintf(clientId, sizeof clientId, "ft-%s", cell::deviceId());
   if (at.cmd(5000, nullptr, "AT+CMQTTACCQ=0,\"%s\",%d", clientId, c.mqtt_tls ? 1 : 0) != At::OK) {
-    onConnectFail("CMQTTACCQ");
-    return false;
+    // the client of the session before the network was lost is still in use: free it now
+    // instead of losing a whole attempt
+    hardStop(at);
+    if (at.cmdUrc(12000, "+CMQTTSTART:", urc, sizeof urc, nullptr, "AT+CMQTTSTART") == At::OK) s_started = true;
+    if (!s_started || at.cmd(5000, nullptr, "AT+CMQTTACCQ=0,\"%s\",%d", clientId, c.mqtt_tls ? 1 : 0) != At::OK) {
+      onConnectFail("CMQTTACCQ");
+      return false;
+    }
   }
   // MQTT protocol version: the A76XX default is MQTT 3.1 (protocol name "MQIsdp", level 3)
   // per the A76XX AT Command Manual (AT+CMQTTCFG "version": 3 = MQTT 3.1, the default;
@@ -273,7 +283,7 @@ static bool connectNow(AtChannel& at) {
   // alone can take minutes, so the wait must exceed negotiatetime (else we abandon a
   // connect the modem is still completing and the next attempt collides with it).
   const bool gsm = cell::onGsm();
-  const uint32_t connectWait = c.mqtt_tls ? (gsm ? 320000 : 120000) : (gsm ? 90000 : 45000);
+  const uint32_t connectWait = c.mqtt_tls ? (netlogic::tlsS(gsm, s_netFails) + 20) * 1000 : (gsm ? 90000 : 45000);
   LOGI(TAG, "connecting %s:%d (%s, %s)", host, port, c.mqtt_tls ? "tls" : "tcp", gsm ? "2G" : "LTE");
   if (s_usingOld && !c.mqtt_pass_old[0]) s_usingOld = false;
   const char* pass = s_usingOld ? c.mqtt_pass_old : c.mqtt_pass;
@@ -313,6 +323,7 @@ static bool connectNow(AtChannel& at) {
   s_st = St::Connected;
   s_lost = false;
   s_fails = 0;
+  s_netFails = 0;
   s_connectedSince = millis();
   s_healthyMarked = false;
   s_lastError[0] = 0;
@@ -324,12 +335,12 @@ static bool connectNow(AtChannel& at) {
   return true;
 }
 
-void step(AtChannel& at) {
+void step(AtChannel& at, bool mayConnect) {
   if (s_lost && s_st == St::Connected) {
     s_st = St::Stopped;
     CNT_INC(mqtt_conn_lost);
     LOGW(TAG, "connection lost (cause %d)", s_lastLostCause);
-    s_nextAttemptMs = after(3000);
+    s_nextAttemptMs = after(1000);
     bus::event("mqtt_lost", nullptr);
   }
   if (s_st == St::Connected) {
@@ -340,7 +351,7 @@ void step(AtChannel& at) {
     }
     return;
   }
-  if (!due(s_nextAttemptMs)) return;
+  if (!mayConnect || !due(s_nextAttemptMs)) return;
   s_lost = false;
   connectNow(at);
 }
@@ -350,6 +361,11 @@ void networkLost() {
   s_st = St::Stopped;
   s_started = false;  // modem stack is gone with the network / reset
   s_nextAttemptMs = after(2000);
+}
+
+void networkReady() {
+  s_netFails = 0;
+  s_nextAttemptMs = 0;
 }
 
 void reconnectNow() {

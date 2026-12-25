@@ -19,7 +19,7 @@ static const CfgItem ITEMS[] = {
   SS(sim_pin,        "",            "SIM PIN if locked"),
   I (rat_mode,       0, 0, 2,       "0 auto(LTE->2G fallback) 1 LTE only 2 GSM only"),
   I (reg_timeout_s,  120, 30, 600,  "network registration timeout"),
-  I (lte_retry_s,    900, 120, 86400, "on 2G fallback, retry LTE every N s"),
+  I (lte_retry_s,    900, 120, 86400, "on 2G: look for LTE after 3, 6, 12 min, then every N s"),
   I (modem_baud,     115200, 9600, 921600, "modem UART baud"),
   // ---- MQTT ----
   // Secure defaults: the Servotrix broker over TLS. A tracker never publishes to a

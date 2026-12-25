@@ -349,9 +349,9 @@ bus::publish / publishPrivate ── tap ──> {"t":"data"} to ready sessions 
 ## Failover chains
 | area | chain |
 |---|---|
-| Network | L1 PDP re-attach → L2 radio off/on → L3 `AT+CRESET` → L4 RESET pin → L5 power cycle with 2…30 min backoff. Resets to L0 after 5 min stable. |
-| Radio | LTE data failing → force GSM (2G) → retry LTE every `lte_retry_s`; kept if MQTT reconnects within 4 min |
-| MQTT | backoff 5 s → 5 min with jitter → fallback broker after 3 failures → network escalation only if DNS also fails (a broker outage never resets the modem) |
+| Network | L1 PDP re-attach → L2 radio off/on → L3 `AT+CRESET` → L4 RESET pin → L5 power cycle with 2, 4, then 8 min pause (30 min before 1.5.4; a car that starts driving ends the pause). Resets to L0 after 5 min stable. |
+| Radio (`services/net_logic.h`, since 1.5.4) | LTE data failing → force GSM (2G). The modem has one radio, so on 2G the tracker looks for LTE in short probes: after 3, 6, 12 min, then every `lte_retry_s` (15 min) - LTE only, at most 45 s for a cell and 150 s in all. MQTT connected on LTE = it stays there, 2G is dropped; otherwise back to 2G. Same when the modem took 2G by itself. 2G failing too **ends** the force: all networks are searched again (before 1.5.4 LTE was only retried while 2G was online: 6 h outages) |
+| MQTT | at once on a new data session, then 3 s → 1 min with jitter (3 min after 10 failures) → fallback broker after 3 failures. TLS time 45 s first, then 75 s (2G: 150 / 300 s). From the 2nd failure the network is checked: DNS or the HTTP check without answer → escalation; both fine = broker side, no modem reset, but on LTE 2G is tried once an hour after 6 failures (3 on a weak signal: small packets pass where a TLS handshake does not) |
 | Data | RAM queue → flash queue (main + priority for alerts/driving events/DTCs, each drops its own oldest; sized from the partition) → replay on reconnect, priority first, `dly` marker on late records |
 | Location | GNSS → AGNSS assist → cell-tower LBS → last known (flash) + cell IDs in every message |
 | Time | GNSS → network NITZ/CCLK → uptime (`up`) |

@@ -17,6 +17,7 @@
 #include "services/e2ee/e2ee.h"
 #include "services/gnss.h"
 #include "services/mqtt_client.h"
+#include "services/net_logic.h"
 #include "services/obd/obd.h"
 #include "services/offline_store.h"
 #include "services/ota.h"
@@ -43,20 +44,22 @@ static uint8_t s_powerCycles = 0;
 static uint32_t s_nextRefresh = 0, s_nextSlow = 0, s_nextClock = 0;
 static uint32_t s_regLostSince = 0;
 static uint8_t s_atFailStreak = 0;
-static bool s_forced2G = false;
-static uint32_t s_lteRetryAt = 0;
-static bool s_lteTrial = false;
-static uint32_t s_lteTrialDeadline = 0;
+static netlogic::RatPolicy s_rat;         // 4G / 2G choice, only used with rat_mode 0
+static uint32_t s_brokerTryAt = 0;        // next time 2G may be tried although the internet works
+static uint32_t s_nextRegPoll = 0;
+static uint8_t s_attachBounces = 0;       // registration lost while attaching, in a row
 static uint32_t s_mqttOkSince = 0;
 static volatile uint8_t s_forceLevel = 0;
 static bool s_ratDirty = true;            // apply AT+CNMP on the next Register pass
 static volatile int8_t s_ratRequest = -1; // rat mode change requested by another task
 static uint32_t s_curBaud = 115200;
 static void handleRatRequest();
+static void endProbe(const char* why);
 
 // URC flags
 static volatile bool f_modemRebooted = false, f_simLost = false, f_pdpLost = false, f_timeUpdate = false;
 static volatile bool f_dataFailure = false;
+static volatile bool f_test2G = false;    // console `rat test2g`
 static char s_dataFailWhy[48];
 
 struct JobBox {
@@ -87,12 +90,12 @@ const char* phaseName(NetPhase p) {
 }
 
 const char* deviceId() { return s_devId; }
-bool onGsm() { return !strncmp(s_info.rat, "GSM", 3) || s_forced2G; }
+bool onGsm() { return !strncmp(s_info.rat, "GSM", 3) || (s_rat.forced2G() && !s_rat.probing()); }
 bool online() { return s_phase == NetPhase::Online; }
 
 static void setPhase(NetPhase p) {
   if (p != s_phase) LOGI(TAG, "%s -> %s", phaseName(s_phase), phaseName(p));
-  if (p == NetPhase::Register) s_ratDirty = true;
+  if (p == NetPhase::Register) { s_ratDirty = true; s_nextRegPoll = 0; }
   s_phase = p;
   s_phaseSince = millis();
   Lock l;
@@ -225,7 +228,7 @@ static void refreshSignal(bool slow) {
     if (tac[0]) strlcpy(s_info.tac, tac, sizeof s_info.tac);
     if (band[0]) strlcpy(s_info.band, band, sizeof s_info.band);
     if (cid) s_info.cellId = cid;
-    s_info.forced2G = s_forced2G;
+    s_info.forced2G = s_rat.forced2G();
     s_info.recoveryLevel = s_level;
   }
   if (!slow) return;
@@ -245,6 +248,15 @@ static void refreshSignal(bool slow) {
 }
 
 // ------------------------------------------------------------------ recovery
+static void use2G(const char* why) {
+  s_rat.fallback(millis(), cfg().lte_retry_s);
+  CNT_INC(rat_fallbacks);
+  char d[96];
+  snprintf(d, sizeof d, "{\"from\":\"LTE\",\"to\":\"GSM\",\"why\":\"%s\"}", why);
+  bus::event("rat_fallback", d);
+  setPhase(NetPhase::Register);
+}
+
 static void recover(const char* why) {
   failNote(why);
   mqtt::networkLost();
@@ -252,16 +264,14 @@ static void recover(const char* why) {
   if (forced) { s_level = s_forceLevel - 1; s_forceLevel = 0; }
 
   // 4G -> 2G failover: LTE registers but data keeps failing
-  if (!forced && cfg().rat_mode == 0 && !s_forced2G && s_level >= 1 && !strcmp(s_info.rat, "LTE")) {
-    s_forced2G = true;
-    s_lteRetryAt = after(cfg().lte_retry_s * 1000UL);
-    CNT_INC(rat_fallbacks);
-    char d[96];
-    snprintf(d, sizeof d, "{\"from\":\"LTE\",\"to\":\"GSM\",\"why\":\"%s\"}", why);
-    bus::event("rat_fallback", d);
-    setPhase(NetPhase::Register);
+  if (!forced && cfg().rat_mode == 0 && !s_rat.forced2G() && !s_rat.probing() && s_level >= 1 &&
+      !strcmp(s_info.rat, "LTE")) {
+    use2G(why);
     return;
   }
+  // 2G failed too: search 4G and 2G again, together with the next recovery step
+  if (s_rat.forced2G()) LOGW(TAG, "2G does not work either (%s): all networks again", why);
+  s_rat.giveUp2G();
 
   if (s_level < 5) s_level++;
   LOGW(TAG, "RECOVERY L%u: %s", s_level, why);
@@ -312,9 +322,9 @@ static void recover(const char* why) {
         sup::report("modem", "power_cycle", "recovery ladder L5");
       }
       delay(5000);
-      // keep power cycling, but with growing pauses (2,4,8..30 min) to save power
-      uint32_t mins = min<uint32_t>(30, 2u << min<uint8_t>(s_powerCycles, 4));
-      s_powerCycles++;
+      // keep power cycling, with growing pauses (2, 4, 8 min) to save power
+      uint32_t mins = netlogic::powerPauseMin(s_powerCycles);
+      if (s_powerCycles < 255) s_powerCycles++;
       s_backoffUntil = after(mins * 60000UL);
       LOGW(TAG, "modem power cycled; next full retry pause %lu min", (unsigned long)mins);
       setPhase(NetPhase::Off);
@@ -344,19 +354,22 @@ static void initModem() {
 }
 
 static void applyRat() {
-  int want = cfg().rat_mode == 1 ? 38 : cfg().rat_mode == 2 ? 13 : (s_forced2G ? 13 : 2);
+  int want = (int)s_rat.want(cfg().rat_mode);
   AtResp r;
   char v[16];
   int cur = -1;
   if (s_at.cmd(2000, &r, "AT+CNMP?") == At::OK && r.get("+CNMP:", v, sizeof v)) cur = atoi(v);
   if (cur != want) {
     LOGI(TAG, "network mode %d -> %d", cur, want);
-    s_at.cmd(10000, nullptr, "AT+CNMP=%d", want);
+    if (s_at.cmd(10000, nullptr, "AT+CNMP=%d", want) != At::OK) s_ratDirty = true;  // next pass again
+    Lock l;
+    s_info.rat[0] = 0;  // the old network is no longer the current one
   }
 }
 
 static void phaseOff() {
-  if (!due(s_backoffUntil)) return;
+  // a car that drives has left the place without coverage: do not sit out the long pause
+  if (!due(s_backoffUntil) && !(inPhaseMs() > 120000 && ota::vehicleMoving())) return;
   setPhase(NetPhase::PowerOn);
   if (!modemhw::isOn() && !modemhw::powerOn(15000)) {
     failNote("modem did not power on (STATUS stays off)");
@@ -440,20 +453,28 @@ static void phaseSim() {
   }
 }
 
-static uint32_t s_nextRegPoll = 0;
 static void phaseRegister() {
-  if (s_ratDirty) { s_ratDirty = false; applyRat(); }
   if (!due(s_nextRegPoll)) return;
   s_nextRegPoll = after(2000);
+  if (s_ratDirty) {
+    s_ratDirty = false;
+    applyRat();  // refused = still dirty: again in 2 s
+  }
   int ce = regStat("AT+CEREG?", "+CEREG:");
   int cr = regStat("AT+CREG?", "+CREG:");
   int cg = regStat("AT+CGREG?", "+CGREG:");
   if (isReg(ce) || isReg(cr) || isReg(cg)) {
     refreshSignal(true);
-    LOGI(TAG, "registered on %s (%s) CSQ %d", s_info.op, s_info.rat, s_info.csq);
-    setPhase(NetPhase::Attach);
-    return;
+    if (!netlogic::ratFits(s_rat.want(cfg().rat_mode), isReg(ce), isReg(cr) || isReg(cg), s_info.rat)) {
+      failNote("still changing the network");
+    } else {
+      LOGI(TAG, "registered on %s (%s) CSQ %d", s_info.op, s_info.rat, s_info.csq);
+      f_pdpLost = false;  // of the network it came from
+      setPhase(NetPhase::Attach);
+      return;
+    }
   }
+  if (s_rat.probing() && inPhaseMs() > netlogic::PROBE_REGISTER_MS) { endProbe("no cell"); return; }
   if (ce == 3 || cr == 3) failNote("registration denied");
   if (inPhaseMs() > (uint32_t)cfg().reg_timeout_s * 1000UL) {
     CNT_INC(reg_failures);
@@ -483,8 +504,21 @@ static void phaseAttach() {
     if (n >= 2) { unquote(t[1]); strlcpy(ip, t[1], sizeof ip); }
   }
   if (!ip[0] || !strcmp(ip, "0.0.0.0")) {
-    if (inPhaseMs() > 120000) recover("no IP address (APN / data plan?)");
-    else delay(3000);
+    // a 4G probe must never cost the 2G connection that works: no recovery step for it
+    if (s_rat.probing()) {
+      if (inPhaseMs() > 30000) endProbe("no data session");
+      else delay(3000);
+      return;
+    }
+    // not registered any more: wait for the network, not for an address
+    if (!isReg(regStat("AT+CEREG?", "+CEREG:")) && !isReg(regStat("AT+CGREG?", "+CGREG:")) &&
+        !isReg(regStat("AT+CREG?", "+CREG:")) && ++s_attachBounces < 4) {
+      LOGW(TAG, "registration lost while attaching");
+      setPhase(NetPhase::Register);
+    } else if (inPhaseMs() > (onGsm() ? 120000 : 60000)) {
+      s_attachBounces = 0;
+      recover("no IP address (APN / data plan?)");
+    } else delay(3000);
     return;
   }
   {
@@ -493,12 +527,14 @@ static void phaseAttach() {
   }
   s_regLostSince = 0;
   s_backoffUntil = 0;
+  s_attachBounces = 0;
   setPhase(NetPhase::Online);
   readClock();
   char d[200];
   snprintf(d, sizeof d, "{\"rat\":\"%s\",\"op\":\"%s\",\"csq\":%d,\"ip\":\"%s\",\"fb2g\":%s}", s_info.rat, s_info.op,
-           s_info.csq, ip, s_forced2G ? "true" : "false");
+           s_info.csq, ip, s_rat.forced2G() ? "true" : "false");
   bus::event("net_online", d);
+  mqtt::networkReady();
 }
 
 // Operator block check: DNS and TCP connects can work while the operator diverts all
@@ -507,17 +543,20 @@ static void phaseAttach() {
 // (err 32) that looks like a broker or TLS problem. A plain-HTTP connectivity check must
 // answer 204; any other status means the operator intercepts traffic. Not a modem
 // fault: never reset the modem for it (that cannot fix a missing data package).
-static uint16_t operatorBlockStatus() {
+// Returns the HTTP status, -1 = no answer (the link does not carry data), 0 = not asked.
+static int connectivityCheck() {
   char urc[64] = "";
   s_at.cmd(5000, nullptr, "AT+HTTPTERM");  // a stale HTTP session would make INIT fail
   if (s_at.cmd(5000, nullptr, "AT+HTTPINIT") != At::OK) return 0;
-  uint16_t status = 0;
+  int status = 0;
   if (s_at.cmd(5000, nullptr, "AT+HTTPPARA=\"URL\",\"http://connectivitycheck.gstatic.com/generate_204\"") ==
-          At::OK &&
-      s_at.cmdUrc(onGsm() ? 90000 : 45000, "+HTTPACTION:", urc, sizeof urc, nullptr, "AT+HTTPACTION=0") == At::OK) {
+      At::OK) {
     int method = -1, code = 0, len = 0;
-    if (sscanf(urc, "+HTTPACTION: %d,%d,%d", &method, &code, &len) == 3 && code != 204 && code > 0 && code < 600)
-      status = (uint16_t)code;
+    status = -1;
+    // 6xx / 7xx are the modem's own codes: no connection, DNS or network error
+    if (s_at.cmdUrc(onGsm() ? 60000 : 30000, "+HTTPACTION:", urc, sizeof urc, nullptr, "AT+HTTPACTION=0") == At::OK &&
+        sscanf(urc, "+HTTPACTION: %d,%d,%d", &method, &code, &len) == 3 && code > 0 && code < 600)
+      status = code;
   }
   s_at.cmd(5000, nullptr, "AT+HTTPTERM");
   return status;
@@ -582,9 +621,22 @@ static void phaseOnline() {
 
   if (f_dataFailure) {
     f_dataFailure = false;
-    if (internetReachable()) {
-      uint16_t blk = operatorBlockStatus();
-      s_info.blockedHttp = blk;
+    if (s_rat.probing()) { endProbe(s_dataFailWhy); return; }
+    const bool dns = internetReachable();
+    const int http = dns ? connectivityCheck() : -1;
+    netlogic::Act act = netlogic::decide({dns, http, cfg().rat_mode == 0 && !onGsm(),
+                                          netlogic::weakLte(s_info.csq, s_info.rsrp), mqtt::netFails(),
+                                          due(s_brokerTryAt)});
+    s_info.blockedHttp = act == netlogic::Act::Blocked ? http : 0;
+    if (act == netlogic::Act::Recover) { recover(s_dataFailWhy); return; }
+    if (act == netlogic::Act::Try2G) {
+      s_brokerTryAt = after(netlogic::BROKER_TRY_MS);
+      mqtt::networkLost();
+      use2G("mqtt connect, internet works");
+      return;
+    }
+    {
+      const int blk = s_info.blockedHttp;
       if (blk) {
         LOGE(TAG, "operator intercepts data (HTTP %u instead of 204): no data package or blocked SIM - "
                   "recharge / activate data on the SIM; no modem reset", blk);
@@ -595,19 +647,30 @@ static void phaseOnline() {
       } else {
         LOGW(TAG, "data failure (%s) but internet works -> broker side, no reset", s_dataFailWhy);
       }
-    } else { recover(s_dataFailWhy); return; }
+    }
+  }
+  if (f_test2G) {
+    f_test2G = false;
+    if (cfg().rat_mode == 0 && !onGsm()) {
+      mqtt::disconnect(s_at);
+      mqtt::networkLost();
+      use2G("test");
+      return;
+    }
   }
 
+  // the server connection has just ended: look at the network now, not at the next slow check
+  if (!mqtt::connected() && s_mqttOkSince) s_nextRefresh = 0;
   if (due(s_nextRefresh)) {
     bool slow = due(s_nextSlow);
-    s_nextRefresh = after(power::parked() ? 120000 : 20000);  // parked: let the modem sleep
+    s_nextRefresh = after(!mqtt::connected() ? 10000 : power::parked() ? 120000 : 20000);  // parked: let the modem sleep
     if (slow) s_nextSlow = after(120000);
     refreshSignal(slow);
     if (s_atFailStreak >= 3) { recover("AT timeouts while online"); return; }
     int ce = regStat("AT+CEREG?", "+CEREG:"), cr = regStat("AT+CREG?", "+CREG:");
     if (!isReg(ce) && !isReg(cr)) {
       if (!s_regLostSince) s_regLostSince = now;
-      if (now - s_regLostSince > 60000) {
+      if (now - s_regLostSince > (mqtt::connected() ? 60000u : 20000u)) {
         LOGW(TAG, "registration lost");
         mqtt::networkLost();
         bus::event("net_lost", nullptr);
@@ -632,33 +695,42 @@ static void phaseOnline() {
       s_level = 0;
       s_powerCycles = 0;
     }
+    if (now - s_mqttOkSince > 300000UL && !onGsm()) s_rat.lteStable();
   } else {
     s_mqttOkSince = 0;
   }
 
-  // LTE trial while on forced 2G
-  if (s_lteTrial && mqtt::connected()) {
-    s_lteTrial = false;
-    CNT_INC(rat_restores);
-    bus::event("rat_restore", "{\"to\":\"LTE\"}");
-  } else if (s_lteTrial && due(s_lteTrialDeadline)) {
-    s_lteTrial = false;
-    s_forced2G = true;
-    s_lteRetryAt = after(cfg().lte_retry_s * 1000UL);
-    LOGW(TAG, "LTE trial failed, back to 2G");
-    mqtt::networkLost();
-    setPhase(NetPhase::Register);
-  } else if (s_forced2G && due(s_lteRetryAt)) {
-    LOGI(TAG, "trying LTE again");
-    s_forced2G = false;
-    s_lteTrial = true;
-    s_lteTrialDeadline = after(240000UL);
+  // 4G probe while on 2G (net_logic.h)
+  if (cfg().rat_mode != 0) return;
+  if (s_rat.probing()) {
+    if (mqtt::connected()) {
+      s_rat.probeWon();  // AT+CNMP stays "4G only" until the next registration: a change now could drop it
+      CNT_INC(rat_restores);
+      bus::event("rat_restore", "{\"to\":\"LTE\"}");
+    }
+  } else if (s_rat.probeDue(now, onGsm(), cfg().lte_retry_s) && !ota::inProgress()) {
+    LOGI(TAG, "on 2G: looking for 4G");
+    s_rat.startProbe(now);
+    f_dataFailure = false;
+    mqtt::disconnect(s_at);  // cleanly, so the server does not report the tracker as offline
     mqtt::networkLost();
     setPhase(NetPhase::Register);
   }
 }
 
+static void endProbe(const char* why) {
+  LOGI(TAG, "no 4G (%s), back to 2G", why);
+  s_rat.probeFailed(millis(), cfg().lte_retry_s);
+  f_dataFailure = false;
+  mqtt::networkLost();
+  setPhase(NetPhase::Register);
+}
+
 static void netStep() {
+  if (s_rat.probeExpired(millis()) && !mqtt::connected() && s_phase >= NetPhase::Register) {
+    endProbe("timeout");
+    return;
+  }
   switch (s_phase) {
     case NetPhase::Off:      phaseOff(); break;
     case NetPhase::PowerOn:  setPhase(NetPhase::Sync); break;
@@ -782,7 +854,7 @@ static void task(void*) {
     netStep();
     bool on = s_phase == NetPhase::Online;
     if (on) {
-      mqtt::step(s_at);
+      mqtt::step(s_at, !s_regLostSince);  // no cell: a connect would only block for its timeout
       mqtt::Inbound in;
       while (mqtt::popInbound(in)) {
         if (in.kind == mqtt::InKind::Cmd) cmd::handleRemote(in.data);
@@ -828,7 +900,8 @@ bool exec(Job job, uint32_t timeoutMs) {
   return xSemaphoreTake(mine->done, pdMS_TO_TICKS(timeoutMs)) == pdTRUE;
 }
 
-void dataFailure(const char* why) {
+void dataFailure(const char* why, uint32_t fails) {
+  if (!s_rat.probing() && !netlogic::checkNet(fails, s_level > 0)) return;
   strlcpy(s_dataFailWhy, why, sizeof s_dataFailWhy);
   f_dataFailure = true;
 }
@@ -850,11 +923,12 @@ void setRatMode(int mode) {
   s_ratRequest = mode;  // applied by the cellular task
 }
 
+void test2G() { f_test2G = true; }
+
 static void handleRatRequest() {
   if (s_ratRequest < 0) return;
   s_ratRequest = -1;
-  s_forced2G = false;
-  s_lteTrial = false;
+  s_rat.giveUp2G();
   if (s_phase >= NetPhase::Register) {
     mqtt::networkLost();
     setPhase(NetPhase::Register);
@@ -866,7 +940,7 @@ void snapshot(NetInfo& out) {
   out = s_info;
   out.phase = s_phase;
   out.recoveryLevel = s_level;
-  out.forced2G = s_forced2G;
+  out.forced2G = s_rat.forced2G();
 }
 
 void toJson(JsonObject o) {

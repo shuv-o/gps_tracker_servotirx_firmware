@@ -8,7 +8,8 @@
 //   pair <- PairRequest        pair/resp -> PairResponse
 //   e2e/cmd <- CmdEnvelope     e2e/<type> -> envelopes   keyx -> key announcement (retained)
 //
-// Failover: exponential backoff with jitter (5 s .. 5 min); after 3 failed
+// Failover: backoff with jitter (3 s .. 1 min, 3 min after 10 failures; net_logic.h), from
+// the start again on every new network; after 3 failed
 // connects switch to the fallback broker (mqtt_host2); repeated failures are
 // reported to the network layer which escalates its recovery ladder.
 #include <Arduino.h>
@@ -19,11 +20,13 @@ namespace mqtt {
 void init();
 void onUrc(const char* line);                       // fed by the cellular URC handler
 void onRx(const char* topic, const char* payload, size_t len);
-void step(AtChannel& at);                           // call when the network is online
+void step(AtChannel& at, bool mayConnect);          // call when the network is online
+void networkReady();                                // new data session: connect now
 void networkLost();                                 // network went down
 bool connected();
 // Failed CONNECT attempts in a row since the last successful one (status LED).
 uint32_t failStreak();
+uint32_t netFails();                                // of these, on the current network
 // Session number of the current/last CONNECT: boot count * 1000 + connects this boot.
 // Monotonic across reconnects and reboots; carried in the online status and the last will
 // so the portal can ignore a stale will of an older session (it may arrive late).
