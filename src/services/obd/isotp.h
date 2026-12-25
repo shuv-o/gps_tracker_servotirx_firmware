@@ -30,6 +30,10 @@ struct Unit {
 };
 int requestUnit(Tcan4550& can, const Unit& u, const uint8_t* req, uint8_t reqLen, uint8_t* resp, size_t cap,
                 uint32_t timeoutMs, uint8_t* nrc = nullptr);
+// Like requestUnit, for a unit whose answer id is not known (rx 0 = any id the CAN filter lets
+// pass, unit_scan.h). *from = who answered, also when it refused.
+int requestAny(Tcan4550& can, uint32_t tx, uint32_t rx, const uint8_t* req, uint8_t reqLen, uint8_t* resp,
+               size_t cap, uint32_t timeoutMs, uint32_t* from, uint8_t* nrc);
 
 bool sendSingle(Tcan4550& can, bool ext, uint32_t txId, const uint8_t* req, uint8_t reqLen);
 }  // namespace isotp

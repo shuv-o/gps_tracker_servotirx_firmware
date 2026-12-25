@@ -448,7 +448,7 @@ static void cCan(int argc, char** argv, Print& out) {
 // The full diagnosis is an E2EE command only: its result is a sealed e2e/diag report (the
 // E2EE service routes "diag" with the command id to obd::diagCommand).
 static void cDiag(int, char**, Print& out) {
-  out.println("diag read is an E2EE command (e2e/cmd); the report is sealed as e2e/diag");
+  out.println("diag read | units are E2EE commands (e2e/cmd); the reports are sealed as e2e/diag, e2e/units");
 }
 
 static void cReport(int argc, char** argv, Print& out) {
@@ -502,12 +502,12 @@ static const Command COMMANDS[] = {
   {"gnss",     "location / fix details",                          cGnss},
   {"gps",      "cold|warm|hot|power|agnss|lbs|wifi|net|sky",      cGps},
   {"phone",    "SIM inbox, SMS control / alerts, USSD: counters",  cPhone},
-  {"wifi",     "known Wi-Fi summary (set|get|test|clear: E2EE only)", uplink::console},
+  {"wifi",     "known Wi-Fi summary (scan|seen|try|set|get|test|clear: E2EE only)", uplink::console},
   {"ussd",     "USSD test: ussd send *123# | reply 1 | cancel",   cUssd},
   {"obd",      "vehicle bus state",                               cObd},
   {"pids",     "live OBD-II values",                              cPids},
   {"dtc",      "fault codes [read | clear confirm]",              cDtc},
-  {"diag",     "full vehicle diagnosis (E2EE only: diag read)",   cDiag},
+  {"diag",     "full vehicle diagnosis (E2EE only: diag read | units)",   cDiag},
   {"immobilize", "on | off | status (on/off: E2EE org or USB)",   immob::console},
   {"car",      "car profile summary (set|get|test|clear: E2EE only)", car::console},
   {"alerts",   "alert rules summary (set|get|clear: E2EE only)",  alerts::console},

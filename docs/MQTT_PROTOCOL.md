@@ -412,6 +412,13 @@ are dropped from the end first, then `freeze` frames, and `"truncated":true` is 
 typical report is 1–3 KB. Never logged (the log only shows its size). Counters `diag_sent
 diag_fail diag_refused`.
 
+### `units` (sealed as `e2e/units`, since 1.8.0) - fault codes of all control units
+Normative: web portal `docs/DIAGNOSTICS.md` §1b. E2EE command `diag units` (member class), answered
+`"units scheduled"` or `no obd` / `ignition off` / `moving` / `busy` / `bus fault`; then ONE envelope
+`{"ts","req","proto","asked","done","units":[{"addr","name"?,"st":"ok|refused","nrc"?,"codes":[{"c","s"}],"more"?}],"errors"}`.
+Source `src/services/obd/unit_scan.*`: only UDS 19 02 and 22 F1xx can be sent, one physical address
+at a time, only standing with the ignition on, after 3 s of silent listening.
+
 ### `sms` and `call` (sealed as `e2e/sms` / `e2e/call`, since 1.1.28) - SIM inbox
 The tracker's SIM receives SMS (operator balance / data-package messages, anyone who texts
 the number) and calls. The owner reads them in the portal; the server never sees number or
@@ -571,7 +578,7 @@ Firmware updates go over whichever link is connected. Network time is asked for 
 tracker has no clock at all. Position requests (`geo_url`) use mobile data only.
 
 **Commands** (E2EE or local link only; feature `remote_commands`): `wifi get` (member), `wifi set`,
-`wifi test`, `wifi clear` (admin, signer **org**). `wifi set` args:
+`wifi test`, `wifi clear`, since 1.8.0 `wifi scan`, `wifi seen`, `wifi try` (admin, signer **org**). `wifi set` args:
 ```json
 {"v":1,"on":true,"nets":[{"ssid":"Home","psk":"secret-12"},{"ssid":"Garage"}]}
 ```
@@ -595,6 +602,24 @@ Nothing saved: `{"v":1,"set":false}`. Stored in NVS `wifinet` (not encrypted the
 and passwords are never logged or sent in plaintext; the console and `health` show counts, state
 and signal only. Outgoing messages leave over the Wi-Fi even while the modem is busy; an incoming
 command waits for the running modem step (normally a second, up to 150 s while mobile data fails).
+
+**Choose from a list, save only what works (since 1.8.0).** This is how clients add a network;
+`wifi set` stays for switching on / off, removing, and firmware 1.7.0 (which answers the new commands with
+`usage: wifi set | get | test | clear`: the client then asks for the name).
+- `wifi scan` → `"looking for networks"`: one passive scan, also while mobile data works. Refused
+  while the tracker's own access point is up (the app is on it) and in safe mode, `busy` during a try.
+- `wifi seen` → `{"v":1,"scanning":true}`, then
+  `{"v":1,"scanning":false,"age":2,"nets":[{"ssid":"Home","rssi":-48},{"ssid":"Cafe","rssi":-55,"no":"open"}]}`;
+  `"failed":true` when the radio did not answer, no `nets` when there was no scan. At most 20 names,
+  usable ones first, strongest first, hidden ones left out. `no` = can not be used: `open` (no
+  password), `old` (WEP / WPA), `login` (company network with user names). In RAM for 5 minutes.
+- `wifi try` `{"v":1,"ssid":"Home","psk":"secret-12"}` → `"trying the network"`: joined and a
+  verified TLS connection to the server opened, also while mobile data works. Only when that
+  succeeds is it saved (new, or the new password of a saved name) and the feature switched on; until then
+  the password is in RAM only and wiped when the try ends. `wifi get` tells how it goes, in every state:
+  `"try":{"ssid":"Home","busy":true}`, then `{"ssid":"Home","busy":false,"st":"ok"}` with `st` as above.
+  Up to 3 scans, at most 4 min (a modem step can hold it up; normally 10-30 s). The tracker may be offline
+  meanwhile when a saved Wi-Fi was its way to the server; it returns there when the try fails.
 
 ### Immobilizer (`immobilize on|off|status`)
 Normative: web portal `docs/DIAGNOSTICS.md` §2. A relay on a tracker GPIO cuts the starter /

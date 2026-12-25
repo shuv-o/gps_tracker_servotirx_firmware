@@ -30,7 +30,7 @@ void trialFailed();
 bool trial();                // running
 bool trialExpired();
 
-// "wifi set|get|test|clear" (class already checked).
+// "wifi scan|seen|try|set|get|test|clear" (class already checked).
 bool command(const std::string& line, const std::string& args, std::string& out);
 void eraseAll();
 bool configured();           // networks are saved

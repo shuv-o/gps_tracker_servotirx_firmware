@@ -42,6 +42,7 @@ src/
     mqtt_client.*       the one server connection: A7672 native MQTT, or over a saved Wi-Fi
     uplink/             known Wi-Fi as second way to the server (1.7.0, MQTT_PROTOCOL "Known Wi-Fi")
       uplink_logic.*    pure C++: settings, when to scan / join / leave / retry mobile data (test/uplink_host)
+                        and, since 1.8.0, the list to choose from + trying a network before it is saved
       uplink.*          glue: radio steps, NVS "wifinet", commands, test of saved networks
       wifi_net.*        esp-mqtt, HTTPS ranges (OTA), TLS check; big TLS buffers in PSRAM
       server_ca.h       Let's Encrypt roots the server is checked against
@@ -63,6 +64,7 @@ src/
       e2ee.*            device glue: NVS "e2ee", message bus sink, console, privacy
     obd/                isotp, pid_table, obd (protocol detect, polling, DTC, trips, diag glue)
       diag_engine.*     pure C++: full diagnosis sequence + decoders + JSON / size cap (host-testable)
+      unit_scan.*   fault codes of all control units, read only, standing (1.8.0, DIAGNOSTICS.md §1b)
     immob/              immobilizer relay (web portal docs/DIAGNOSTICS.md §2)
       immob_engine.*    pure C++: off/pending/on state machine + safety rules (host-testable)
       immob.*           glue: config pin, GPIO, NVS "immob", 1 Hz samples, sealed event + info

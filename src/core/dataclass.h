@@ -6,7 +6,7 @@
 //           (ignition, trip, harsh driving, moving/stopped), command contents and
 //           responses of E2EE commands, alert config + alerts (services/alerts, always
 //           sent with publishPrivate("alert")), the full diagnosis report (publishPrivate
-//           "diag"), the immobilizer state (event "immobilizer", info.immob) and the
+//           "diag"), the fault codes of all control units ("units"), the immobilizer state (event "immobilizer", info.immob) and the
 //           SIM inbox: SMS and calls (publishPrivate "sms" / "call", services/phone)
 //   Ops   : status, health, info without VIN, all other events (boot, net, mqtt,
 //           ota, gnss fix/lost, dtc_clear, reboot), plaintext cmd/resp of ops commands

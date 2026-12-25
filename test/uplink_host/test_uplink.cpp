@@ -52,14 +52,41 @@ static void settings() {
   CHECK(!c.set && !c.n && !c.nets[0].psk[0] && !c.nets[1].ssid[0]);
 }
 
+static void tryAndSeen() {
+  Config c; std::string e; Net n = {};
+  auto t = [&](const char* j) { e.clear(); return parseTry(j, strlen(j), c, n, e); };
+  CHECK(t(R"({"v":1,"ssid":"Home","psk":"secret-12"})") && !strcmp(n.ssid, "Home") && !strcmp(n.psk, "secret-12"));
+  CHECK(addNet(c, n, "org-1") == 0 && c.set && c.on && c.n == 1 && !strcmp(c.org, "org-1"));
+  for (const char* bad : {"", "[]", R"({"ssid":"Home"})", R"({"ssid":"","psk":"secret-12"})", R"({"ssid":"A","psk":"short"})",
+                          R"({"v":2,"ssid":"A","psk":"secret-12"})", R"({"ssid":"A","psk":"secret-12","on":true})",
+                          R"({"ssid":"A\u0000B","psk":"secret-12"})"})
+    CHECK(!t(bad) && !e.empty() && e.find("secret") == std::string::npos);
+  for (const char* s : {"2", "3", "4", "5"}) { snprintf(n.ssid, sizeof n.ssid, "%s", s); addNet(c, n, "org-1"); }
+  CHECK(c.n == 5 && !t(R"({"ssid":"6","psk":"secret-12"})") && e == "at most 5 networks");
+  CHECK(t(R"({"ssid":"3","psk":"new-secret"})") && addNet(c, n, "org-1") == 2 && c.n == 5 && !strcmp(c.nets[2].psk, "new-secret"));
+  CHECK(addNet(c, n, "org-2") == 0 && c.n == 1 && !strcmp(c.org, "org-2"));  // nothing of the last owner
+
+  Seen l[MAX_SEEN]; size_t k = 0;
+  addSeen(l, k, "far", -80, Kind::Psk); addSeen(l, k, "cafe", -30, Kind::Open); addSeen(l, k, "near", -40, Kind::Psk);
+  addSeen(l, k, "far", -50, Kind::Psk); addSeen(l, k, "near", -20, Kind::Open); addSeen(l, k, "near", -70, Kind::Psk);
+  for (const char* bad : {"", "\xff\xfe", "a\x01", "\xe0\xa6", "\xed\xa0\x80"}) addSeen(l, k, bad, -10, Kind::Psk);
+  CHECK(k == 3 && !strcmp(l[0].ssid, "near") && l[0].rssi == -40 && !strcmp(l[1].ssid, "far") && l[1].rssi == -50);
+  std::string j; seenJson(l, k, j);
+  CHECK(j == R"([{"ssid":"near","rssi":-40},{"ssid":"far","rssi":-50},{"ssid":"cafe","rssi":-30,"no":"open"}])");
+  char name[SSID_CAP]; memset(name, '"', 32); name[32] = 0;
+  for (int i = 0; i < 60; i++) { name[0] = (char)('A' + i % 26); name[1] = (char)('A' + i / 26); addSeen(l, k, name, -90 + i, Kind::Psk); }
+  j.clear(); seenJson(l, k, j); CHECK(k == MAX_SEEN && l[0].rssi == -31 && j.size() < 4000);  // fits a command answer
+}
+
 struct World {
   Policy p;
   uint32_t now;
-  int rssi[MAX_NETS] = {};
-  bool rightPsk[MAX_NETS] = {true, true, true, true, true};
-  bool internet[MAX_NETS] = {true, true, true, true, true};
+  int rssi[SLOTS] = {};
+  bool rightPsk[SLOTS] = {true, true, true, true, true, true};
+  bool internet[SLOTS] = {true, true, true, true, true, true};
   bool mobileWorks = false, mobile = false, lte = true, driving = false, battery = false, allowed = true, busy = false;
   int scans = 0, joins = 0, trials = 0;
+  size_t slot = 0, slotN = 1;  // where uplink.cpp saves a network that works
   bool server = false;  // over the Wi-Fi
   uint32_t scanDone = 0, joinDone = 0;
 
@@ -72,7 +99,7 @@ struct World {
     if (!mobile && mobileWorks && !p.useWifi()) mobile = true;
     if (!mobile && p.trial() && (!mobileWorks || p.trialExpired(now))) p.trialFailed(now);
     const Policy::St before = p.state();
-    if (p.step({now, allowed, mobile, busy, driving, battery})) { scans++; scanDone = now + 3000; }
+    if (p.step({now, allowed, mobile, busy, driving, battery, true})) { scans++; scanDone = now + 3000; }
     if (p.state() == Policy::St::Scanning && passed(now, scanDone)) {
       p.scanned(now, rssi);
       if (p.state() == Policy::St::Joining) { joins++; joinDone = now + 4000; }
@@ -82,6 +109,7 @@ struct World {
     }
     if (p.state() != Policy::St::Joined) { server = false; return; }
     if (before == Policy::St::Joined && !rssi[p.pick()]) { p.lost(now); server = false; return; }
+    if (p.tryJoined() && internet[CAND]) { p.tryOk(now, slot, slotN); std::swap(rssi[slot], rssi[CAND]); return; }
     if (p.checkOnly()) { internet[p.pick()] ? p.serverUp(now) : p.serverFailed(now); return; }
     if (p.useWifi() && !server) {
       if (internet[p.pick()]) { server = true; p.serverUp(now); } else p.serverFailed(now);
@@ -160,13 +188,58 @@ static void rules(uint32_t t0) {
     // the network in use is removed
     w.p.networks(0, w.now); w.run(1); CHECK(w.p.state() == Policy::St::Idle && !w.p.useWifi());
   }
+  {  // tried while mobile data works: it reaches the server, then the radio goes off again
+    World w(1, t0); w.mobileWorks = true; w.run(30); w.slot = 1; w.slotN = 2;
+    w.rssi[CAND] = -60; w.p.tryNew(w.now); CHECK(w.p.trying());
+    w.run(60); CHECK(!w.p.trying() && w.p.result(CAND) == NetState::Ok && w.p.result(1) == NetState::Ok);
+    CHECK(w.mobile && w.p.state() == Policy::St::Idle && w.p.result(0) == NetState::New);
+  }
+  {  // each way to fail is told apart, nothing is left behind, no endless tries
+    const struct { int rssi; bool psk, net; NetState st; } C[] = {
+        {0, true, true, NetState::Unseen}, {-90, true, true, NetState::Unseen},
+        {-50, false, true, NetState::Password}, {-50, true, false, NetState::NoInternet}};
+    for (const auto& c : C) {
+      World w(0, t0); w.mobileWorks = true; w.run(5);
+      w.rssi[CAND] = c.rssi; w.rightPsk[CAND] = c.psk; w.internet[CAND] = c.net;
+      w.p.tryNew(w.now); w.run(60);
+      CHECK(!w.p.trying() && w.p.result(CAND) == c.st && w.p.state() == Policy::St::Idle);
+      const int s = w.scans; w.run(3600); CHECK(w.scans == s);
+    }
+  }
+  {  // tried while a saved Wi-Fi is the way to the server: never the way itself before it is
+     // saved; a wrong password brings the tracker back over the saved one
+    World w(1, t0); w.rssi[0] = -60; w.run(120); CHECK(w.server);
+    w.rssi[CAND] = -50; w.rightPsk[CAND] = false; w.p.tryNew(w.now);
+    w.run(2); CHECK(w.server);  // the answer still goes out
+    w.run(60); CHECK(w.p.result(CAND) == NetState::Password && w.server && w.p.pick() == 0);
+    w.rightPsk[CAND] = true; w.slot = 1; w.slotN = 2; w.p.tryNew(w.now);
+    for (int i = 0; i < 60; i++) { w.second(); CHECK(!(w.p.useWifi() && w.p.pick() == CAND)); }
+    CHECK(w.server && w.p.pick() == 1);  // works: stays on it
+  }
+  {  // no mobile data, nothing saved yet (new owner at home): becomes the way at once
+    World w(0, t0); w.allowed = false; w.run(300); w.rssi[CAND] = -50; w.p.tryNew(w.now);
+    for (int i = 0; i < 60 && w.p.trying(); i++) w.second();
+    w.allowed = true; w.run(3); CHECK(w.server && w.p.pick() == 0);
+  }
+  {  // released, replaced or cancelled in between
+    Policy p; p.begin(t0); p.tryNew(t0); uint32_t n = t0 + TRY_DELAY_MS;
+    p.step({n, false, true, false, false, false, true}); n += 1000;
+    CHECK(p.step({n, false, true, false, false, false, true}));
+    int r[SLOTS] = {}; r[CAND] = -50; p.scanned(n, r); p.joined(n); CHECK(p.tryJoined() && p.checkOnly());
+    p.tryNew(n); CHECK(p.trying() && !p.tryJoined() && p.state() == Policy::St::Idle);
+    p.tryOk(n, 0, 1); CHECK(p.trying());  // a late result of the one before
+    CHECK(!p.step({n, false, true, false, false, false, false}) && !p.trying() && p.result(CAND) == NetState::Failed);
+    p.tryNew(n); p.networks(0, n); CHECK(!p.trying());
+    p.tryNew(n); p.step({n + TRY_DELAY_MS, false, true, true, false, false, true});  // radio never free
+    p.step({n + TRY_MS, false, true, true, false, false, true}); CHECK(!p.trying() && p.result(CAND) == NetState::Failed);
+  }
   {  // driver never answers: scan and join time out by themselves
     Policy p; p.begin(t0); p.networks(1, t0); uint32_t n = t0 + AFTER_MS + 1000;
-    CHECK(p.step({n, true, false, false, false, false}) && p.state() == Policy::St::Scanning);
-    CHECK(!p.step({n + SCAN_MS + 1, true, false, false, false, false}) && p.state() == Policy::St::Idle);
-    n += 60000; CHECK(p.step({n, true, false, false, false, false}));
-    int r[MAX_NETS] = {-50}; p.scanned(n, r); CHECK(p.state() == Policy::St::Joining);
-    p.step({n + JOIN_MS + 1, true, false, false, false, false});
+    CHECK(p.step({n, true, false, false, false, false, false}) && p.state() == Policy::St::Scanning);
+    CHECK(!p.step({n + SCAN_MS + 1, true, false, false, false, false, false}) && p.state() == Policy::St::Idle);
+    n += 60000; CHECK(p.step({n, true, false, false, false, false, false}));
+    int r[SLOTS] = {-50}; p.scanned(n, r); CHECK(p.state() == Policy::St::Joining);
+    p.step({n + JOIN_MS + 1, true, false, false, false, false, false});
     CHECK(p.state() == Policy::St::Idle && p.result(0) == NetState::Failed);
     p.joined(n); p.serverUp(n); p.serverFailed(n); p.lost(n); p.scanned(n, r);  // late events change nothing
     CHECK(p.state() == Policy::St::Idle && p.result(0) == NetState::Failed);
@@ -175,6 +248,7 @@ static void rules(uint32_t t0) {
 
 int main() {
   settings();
+  tryAndSeen();
   rules(1000);
   rules(0xFFFFFFFFu - 300000u);  // millis() wraps during the test
   printf("uplink: %d checks, %d failed\n", checks, fails);

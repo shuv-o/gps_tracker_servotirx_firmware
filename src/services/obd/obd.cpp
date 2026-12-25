@@ -15,6 +15,7 @@
 #include "services/gnss.h"
 #include "services/obd/car.h"
 #include "services/obd/diag_engine.h"
+#include "services/obd/unit_scan.h"
 #include "services/obd/isotp.h"
 #include "services/obd/pid_table.h"
 #include "services/reporter.h"
@@ -104,6 +105,8 @@ static QueueHandle_t s_rawQ;
 static diag::Gate s_diagGate;
 static char s_diagReq[e2ee::proto::MAX_ID_LEN + 1] = "";
 static volatile bool r_diag = false;
+static bool s_diagUnits = false;      // the request is "diag units" (unit_scan.h), not "diag read"
+static bool s_unitsBusOff = false;    // the bus failed while reading all units: not again in this drive
 
 // car profile (car_engine.h): generation whose answer ids are in the CAN filter
 static uint32_t s_carGen = 0;
@@ -646,6 +649,7 @@ static bool detect(bool quick) {
 }
 
 static void onIgnitionOn() {
+  s_unitsBusOff = false;
   s_timeoutStreak = 0;
   s_lastOkMs = millis();
   for (auto& t : s_tierNext) t = 0;
@@ -688,8 +692,8 @@ static constexpr size_t DIAG_MAX = e2ee::MAX_DIAG_PLAINTEXT < diag::SPEC_MAX_BYT
 
 // Hand the report to the E2EE sink (sealed e2e/diag, QoS 1, offline-buffered) and release
 // the gate. Exactly one call per accepted "diag read". Contents are never logged.
-static void finishDiag(std::string& json) {
-  bool ok = !json.empty() && bus::publishPrivate("diag", json.c_str(), 1, false, true);
+static void finishDiag(std::string& json, bool units) {
+  bool ok = !json.empty() && bus::publishPrivate(units ? "units" : "diag", json.c_str(), 1, false, true);
   if (ok) CNT_INC(diag_sent);
   else CNT_INC(diag_fail);
   LOGI(TAG, "diagnosis report %s (%u B)", ok ? "queued" : "NOT queued", (unsigned)json.size());
@@ -747,7 +751,96 @@ static void runDiag() {
     }
   }
   LOGI(TAG, "full diagnosis done in %lu ms", (unsigned long)(millis() - t0));
-  finishDiag(json);
+  finishDiag(json, false);
+}
+
+// ---- fault codes of all control units (unit_scan.h has the rules)
+// Asked before every request: may the tracker go on? Reads the speed itself, because the
+// normal polling pauses meanwhile (trips, alerts and the immobilizer need it too).
+static const char* unitsStop() {
+  if (s_can.status().busOff) {
+    s_unitsBusOff = true;
+    s_busOffs++;
+    if (car::active()) car::suspend();  // as in checkBus(): only standard questions in this drive
+    sup::report("can", "bus_off", "CAN controller bus-off while reading all units");
+    return "bus fault";
+  }
+  if (!fresh(0x0D, 1000)) {
+    uint8_t d[1];
+    if (readMode01(0x0D, d, 1)) {
+      Lock l;
+      s_vals[0x0D] = {(float)d[0], millis()};
+    }
+  }
+  if (s_timeoutStreak >= 3) return "ignition off";
+  if (!fresh(0x0D, 3000)) return "speed unknown";  // never guess that it stands
+  return s_vals[0x0D].v < 1 ? nullptr : "moving";
+}
+
+// Silent for 3 s: which 11-bit diagnostic ids does the car use itself, is another tester
+// plugged in (it would get our answers and we its)? nullptr = free to ask.
+static const char* unitsListen(unitscan::Heard& heard) {
+  if (!s_can.configure(s_kbps, true, false, false)) return "bus fault";
+  bool tester = false;
+  uint32_t t0 = millis();
+  CanFrame f;
+  while (millis() - t0 < 3000) {
+    while (s_can.receive(f)) {
+      if (f.ext || isotp::isResponseId(false, f.id)) tester |= isotp::isResponseId(f.ext, f.id);
+      if (!f.ext) heard.add(f.id);
+    }
+    sup::feed();
+    s_can.waitRx(20);
+  }
+  s_lastOkMs = millis();
+  if (!s_can.configure(s_kbps, false, false, false)) return "bus fault";
+  return tester ? "other tester" : nullptr;
+}
+
+static void runUnits() {
+  sup::setNote(s_hb, "units");
+  uint32_t t0 = millis();
+  std::string json;
+  {
+    std::unique_ptr<unitscan::Report> rep(new (std::nothrow) unitscan::Report());
+    char id[sizeof s_diagReq];
+    {
+      Lock l;
+      strlcpy(id, s_diagReq, sizeof id);
+    }
+    if (!rep) {
+      json = diag::errorJson(clockx::now(), id, "out of memory");
+    } else {
+      unitscan::Heard heard;
+      const char* why = unitsStop();
+      if (!why) {
+        s_can.setDiagRange(true);
+        why = unitsListen(heard);
+        if (!why) {
+          unitscan::Hooks h;
+          h.ask = [](uint32_t tx, uint32_t rx, const uint8_t* q, uint8_t n, uint8_t* resp, size_t cap, uint32_t to,
+                     uint32_t* from, uint8_t* nrc) {
+            int k = isotp::requestAny(s_can, tx, rx, q, n, resp, cap, to, from, nrc);
+            s_lastOkMs = millis();  // a unit that is not there is no silence of the engine unit
+            return k;
+          };
+          h.stop = unitsStop;
+          h.nowMs = []() { return (uint32_t)millis(); };
+          unitscan::run(s_ext, s_kbps, heard, h, *rep);
+        }
+        s_can.setDiagRange(false);
+        configurePolling(s_kbps);
+      }
+      if (why) rep->error = why;
+      rep->ts = clockx::now();
+      rep->req = id;
+      json = unitscan::toJson(*rep);
+      // counts only: which units and codes there are is the owner's business
+      LOGI(TAG, "all units: %d addresses in %lu ms%s", rep->asked, (unsigned long)(millis() - t0),
+           rep->error.empty() ? "" : ", ended early");
+    }
+  }
+  finishDiag(json, true);
 }
 
 // A scheduled diagnosis that can no longer run (ignition off, OBD disabled, chip lost)
@@ -755,12 +848,14 @@ static void runDiag() {
 static void abortDiagIfIdle() {
   if (!r_diag || s_state == State::Running || s_state == State::Detect) return;
   char id[sizeof s_diagReq];
+  bool units;
   {
     Lock l;
     strlcpy(id, s_diagReq, sizeof id);
+    units = s_diagUnits;
   }
   std::string json = diag::errorJson(clockx::now(), id, s_state == State::IgnOff ? "ignition off" : "no obd");
-  finishDiag(json);
+  finishDiag(json, units);
 }
 
 bool diagCommand(const std::string& id, const std::string& line, std::string& out) {
@@ -772,22 +867,26 @@ bool diagCommand(const std::string& id, const std::string& line, std::string& ou
     if (q != std::string::npos) sub = line.substr(q, line.find_first_of(" \t", q) - q);
   }
   for (auto& ch : sub) ch = (char)tolower((unsigned char)ch);
-  if (sub != "read") {
-    out = "usage: diag read";
+  const bool units = sub == "units";
+  if (!units && sub != "read") {
+    out = "usage: diag read | diag units";
     return false;
   }
   State st = s_state;
   bool ok = false;
   if (st == State::Disabled || st == State::NoChip || !s_kbps) out = "no obd";  // no CAN OBD vehicle found
   else if (st != State::Running) out = "ignition off";                        // known vehicle, ECUs asleep
+  else if (units && !(fresh(0x0D, 5000) && s_vals[0x0D].v < 1)) out = "moving";  // or not known: only standing
+  else if (units && s_unitsBusOff) out = "bus fault";                         // not again in this drive
   else {
     Lock l;
     if (const char* busy = s_diagGate.tryStart(millis())) {
       out = busy;
     } else {
       strlcpy(s_diagReq, id.c_str(), sizeof s_diagReq);
+      s_diagUnits = units;
       r_diag = true;
-      out = "diag scheduled";
+      out = units ? "units scheduled" : "diag scheduled";
       ok = true;
     }
   }
@@ -1105,7 +1204,7 @@ static void task(void*) {
         }
         runCustom();
         runCar();
-        if (r_diag) runDiag();  // on-demand full diagnosis (one sealed e2e/diag)
+        if (r_diag) s_diagUnits ? runUnits() : runDiag();  // on demand: one sealed e2e/diag or e2e/units
         checkBus();
         if (r_rescan) { r_rescan = false; setState(State::Detect); }
         if (s_timeoutStreak >= 6 || millis() - s_lastOkMs > 15000) {

@@ -31,6 +31,9 @@ class Tcan4550 {
   // 29-bit answers (0x18DAF1xx) always pass.
   static constexpr int MAX_EXTRA_IDS = 16;
   void setExtraIds(const uint32_t* ids, int n);
+  // All 11-bit ids 0x700-0x7FF instead of the extra ids (reading all control units,
+  // services/obd/unit_scan.h). Used from the next configure() on.
+  void setDiagRange(bool on) { _diagRange = on; }
   bool send(const CanFrame& f);
   bool receive(CanFrame& f);          // non blocking
   // Block the calling task until RX FIFO0 holds a frame or timeoutMs passes (true = frame
@@ -80,5 +83,6 @@ class Tcan4550 {
   uint16_t _kbps = 0;
   uint16_t _extra[MAX_EXTRA_IDS] = {0};
   uint8_t _nExtra = 0;
+  bool _diagRange = false;
   bool rxPending();
 };

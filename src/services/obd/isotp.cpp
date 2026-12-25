@@ -56,6 +56,7 @@ static bool matches(const uint8_t* req, uint8_t reqLen, const uint8_t* r, size_t
   // earlier request of the same mode is not taken for this one - diag reads many PIDs)
   if ((req[0] == 0x01 || req[0] == 0x02 || req[0] == 0x06 || req[0] == 0x09) && reqLen >= 2)
     return n >= 2 && r[1] == req[1];
+  if (req[0] == 0x19 && reqLen >= 2) return n >= 2 && r[1] == req[1];  // UDS: echoes the sub-function
   if (req[0] == 0x21 && reqLen >= 2) return n >= 2 && r[1] == req[1];  // KWP2000: echoes the local id
   if (req[0] == 0x22 && reqLen >= 3) return n >= 3 && r[1] == req[1] && r[2] == req[2];
   return true;
@@ -150,6 +151,11 @@ int requestUnit(Tcan4550& can, const Unit& u, const uint8_t* req, uint8_t reqLen
   if (!u.rx) return TX_FAIL;
   return exchange(can, {u.tx > 0x7FF, u.tx, u.rx, true, (uint8_t)(u.hasX ? 1 : 0), u.x, u.y, 1}, req, reqLen, resp, cap,
                   timeoutMs, nullptr, nrc);
+}
+
+int requestAny(Tcan4550& can, uint32_t tx, uint32_t rx, const uint8_t* req, uint8_t reqLen, uint8_t* resp, size_t cap,
+               uint32_t timeoutMs, uint32_t* from, uint8_t* nrc) {
+  return exchange(can, {tx > 0x7FF, tx, rx, true, 0, 0, 0, 1}, req, reqLen, resp, cap, timeoutMs, from, nrc);
 }
 
 }  // namespace isotp

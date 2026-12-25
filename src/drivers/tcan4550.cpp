@@ -320,13 +320,15 @@ bool Tcan4550::configure(uint16_t kbps, bool listenOnly, bool acceptAll, bool no
   uint32_t xf[2] = {(1u << 29) | 0x18DAF100u, (2u << 30) | 0x1FFFFF00u};
   wrN(MRAM + XID_OFS, xf, 2);
   //   std classic, one filter per control unit of the car profile -> FIFO0
-  if (_nExtra) {
+  uint8_t nMore = _diagRange ? 1 : _nExtra;
+  if (nMore) {
     uint32_t list[1 + MAX_EXTRA_IDS];
     list[0] = (2u << 30) | (1u << 27) | (0x7E8u << 16) | 0x7F8u;
-    for (uint8_t i = 0; i < _nExtra; i++) list[1 + i] = (2u << 30) | (1u << 27) | ((uint32_t)_extra[i] << 16) | 0x7FFu;
-    wrN(MRAM + SID_LONG_OFS, list, 1 + _nExtra);
+    if (_diagRange) list[1] = (2u << 30) | (1u << 27) | (0x700u << 16) | 0x700u;
+    else for (uint8_t i = 0; i < _nExtra; i++) list[1 + i] = (2u << 30) | (1u << 27) | ((uint32_t)_extra[i] << 16) | 0x7FFu;
+    wrN(MRAM + SID_LONG_OFS, list, 1 + nMore);
   }
-  wr(M_SIDFC, ((uint32_t)(1 + _nExtra) << 16) | (_nExtra ? SID_LONG_OFS : SID_OFS));
+  wr(M_SIDFC, ((uint32_t)(1 + nMore) << 16) | (nMore ? SID_LONG_OFS : SID_OFS));
   wr(M_XIDFC, (1u << 16) | XID_OFS);
   wr(M_XIDAM, 0x1FFFFFFF);
   // GFC: non-matching std/ext -> FIFO0 (accept all) or reject; always reject remote frames

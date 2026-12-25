@@ -42,11 +42,23 @@ static volatile bool s_use = false;
 
 // radio (cellular task only)
 static bool s_held = false, s_scanning = false;
-static uint8_t s_bssid[MAX_NETS][6];
-static int32_t s_channel[MAX_NETS];
+static uint8_t s_bssid[SLOTS][6];
+static int32_t s_channel[SLOTS];
 static uint8_t s_joinTries = 0;
 static volatile uint8_t s_reason = 0;  // of the last disconnect (Wi-Fi event task)
 static bool s_ntpOn = false;
+
+// `wifi try`: the network being tried, in RAM only until it has reached the server. The
+// password is wiped as soon as the try is over, the name stays for the answer.
+static Net s_cand = {};
+static char s_candOrg[40] = "";
+// `wifi scan` / `wifi seen`: networks around, for the owner to choose from. RAM only.
+enum class List : uint8_t { None, Wanted, Running, Done, Failed };
+static List s_list = List::None;
+static Seen s_seen[MAX_SEEN];
+static size_t s_seenN = 0;
+static uint32_t s_listAt = 0;
+static constexpr uint32_t LIST_WAIT_MS = 45000, LIST_KEEP_MS = 300000;
 
 struct Lock {
   Lock() { xSemaphoreTake(s_mtx, portMAX_DELAY); }
@@ -85,6 +97,20 @@ void begin() {
   s_policy.networks(s_cfg.n, millis());
 }
 
+static void wipePsk() {
+  volatile char* p = s_cand.psk;
+  for (size_t i = 0; i < sizeof s_cand.psk; i++) p[i] = 0;
+}
+static void forgetTry() {
+  wipePsk();
+  s_cand.ssid[0] = s_candOrg[0] = 0;
+}
+static void forgetList() {
+  s_seenN = 0;
+  memset(s_seen, 0, sizeof s_seen);
+  if (s_list != List::Running) s_list = List::None;
+}
+
 static bool passwordReason(uint8_t r) {
   return r == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT || r == WIFI_REASON_HANDSHAKE_TIMEOUT || r == WIFI_REASON_AUTH_FAIL ||
          r == WIFI_REASON_MIC_FAILURE;
@@ -102,7 +128,58 @@ static void radioOff() {
 static void joinPicked() {
   const size_t i = s_policy.pick();
   s_reason = 0;
-  WiFi.begin(s_cfg.nets[i].ssid, s_cfg.nets[i].psk, s_channel[i], s_bssid[i]);
+  const Net& n = i == CAND ? s_cand : s_cfg.nets[i];
+  WiFi.begin(n.ssid, n.psk, s_channel[i], s_bssid[i]);
+}
+
+static Kind kindOf(wifi_auth_mode_t a) {
+  switch (a) {
+    case WIFI_AUTH_OPEN: return Kind::Open;
+    case WIFI_AUTH_WPA2_PSK:
+    case WIFI_AUTH_WPA_WPA2_PSK:
+    case WIFI_AUTH_WPA3_PSK:
+    case WIFI_AUTH_WPA2_WPA3_PSK: return Kind::Psk;
+    case WIFI_AUTH_WPA2_ENTERPRISE: return Kind::Login;
+    default: return Kind::Old;  // WEP, WPA: not joined
+  }
+}
+
+// Fills the list from any finished scan, also one of the policy's own.
+static void listFrom(int16_t n, uint32_t now) {
+  s_seenN = 0;
+  for (int16_t k = 0; k < n; k++) addSeen(s_seen, s_seenN, WiFi.SSID(k).c_str(), WiFi.RSSI(k), kindOf(WiFi.encryptionType(k)));
+  s_list = List::Done;
+  s_listAt = now;
+}
+
+// A scan only for the list, while the policy has no scan or join going. True: it has the radio.
+static bool listStep(uint32_t now, bool radioBusy) {
+  if (s_list == List::Running) {
+    const int16_t n = WiFi.scanComplete();
+    if (n == WIFI_SCAN_RUNNING && !passed(now, s_listAt + SCAN_MS)) return true;
+    if (n >= 0) listFrom(n, now);
+    else { CNT_INC(wifi_fail); s_list = List::Failed; }
+    WiFi.scanDelete();
+    s_scanning = false;
+    radio::linkBusy(false);
+    return false;
+  }
+  if (s_list == List::Done && passed(now, s_listAt + LIST_KEEP_MS)) forgetList();
+  if (s_list != List::Wanted) return false;
+  const Policy::St st = s_policy.state();
+  if (radioBusy || st == Policy::St::Scanning || st == Policy::St::Joining) {
+    if (passed(now, s_listAt + LIST_WAIT_MS)) s_list = List::Failed;
+    return false;
+  }
+  s_held = radio::linkOn();
+  radio::linkBusy(true);
+  if (s_held) s_scanning = WiFi.scanNetworks(true, false, true, 120) == WIFI_SCAN_RUNNING;
+  s_listAt = now;
+  if (s_scanning) { s_list = List::Running; return true; }
+  CNT_INC(wifi_fail);
+  radio::linkBusy(false);
+  s_list = List::Failed;
+  return false;
 }
 
 static void scanStep(uint32_t now) {
@@ -115,13 +192,16 @@ static void scanStep(uint32_t now) {
     s_policy.scanFailed(now);
     return;
   }
-  int rssi[MAX_NETS] = {};
+  int rssi[SLOTS] = {};
+  const bool cand = s_policy.trying();
+  if (s_list == List::Wanted) listFrom(n, now);
   for (int16_t k = 0; k < n; k++) {
     const String name = WiFi.SSID(k);
     // same name without a password is someone else's (or a trap)
     if (WiFi.encryptionType(k) == WIFI_AUTH_OPEN || !WiFi.BSSID(k)) continue;
-    for (size_t i = 0; i < s_cfg.n; i++) {
-      if (strcmp(name.c_str(), s_cfg.nets[i].ssid) || (rssi[i] && WiFi.RSSI(k) <= rssi[i])) continue;
+    for (size_t i = 0; i < SLOTS; i++) {
+      if (i == CAND ? !cand : i >= s_cfg.n) continue;
+      if (strcmp(name.c_str(), i == CAND ? s_cand.ssid : s_cfg.nets[i].ssid) || (rssi[i] && WiFi.RSSI(k) <= rssi[i])) continue;
       rssi[i] = std::min<int>(WiFi.RSSI(k), -1);
       memcpy(s_bssid[i], WiFi.BSSID(k), 6);
       s_channel[i] = WiFi.channel(k);
@@ -130,7 +210,7 @@ static void scanStep(uint32_t now) {
   WiFi.scanDelete();
   s_policy.scanned(now, rssi);
   if (s_policy.state() == Policy::St::Joining) {
-    LOGI(TAG, "joining a saved network (%d dBm)", rssi[s_policy.pick()]);  // never its name
+    LOGI(TAG, "joining a network (%d dBm)", rssi[s_policy.pick()]);  // never its name
     s_joinTries = 1;
     joinPicked();
   }
@@ -169,7 +249,10 @@ void step(bool mayBlock) {
     in.now = now;
     in.allowed = s_mine && s_cfg.on && !sup::safeMode();
     in.mobile = mqtt::viaModem();
-    in.radioBusy = wifiloc::scanning() || radio::apActive();
+    const bool others = wifiloc::scanning() || radio::apActive();
+    const bool listing = listStep(now, others);
+    in.radioBusy = others || listing;
+    in.mayTry = s_candOrg[0] && org == s_candOrg && !sup::safeMode();
     in.driving = obd::ignitionOn();
     in.battery = power::onBattery();
     const Policy::St before = s_policy.state();
@@ -206,7 +289,8 @@ void step(bool mayBlock) {
         check = mayBlock && s_policy.checkOnly();
       }
     }
-    if (s_policy.state() == Policy::St::Idle) {
+    if (!s_policy.trying() && s_cand.psk[0]) wipePsk();
+    if (s_policy.state() == Policy::St::Idle && s_list != List::Running) {
       radioOff();
       radio::linkBusy(false);
       if (before == Policy::St::Joined) LOGI(TAG, "Wi-Fi left");
@@ -215,7 +299,17 @@ void step(bool mayBlock) {
   }
   if (!check) return;
   const bool ok = serverReachable(cfg().mqtt_host, cfg().mqtt_port);
-  ok ? serverUp() : serverFailed();
+  Lock l;
+  if (!s_policy.trying()) ok ? s_policy.serverUp(millis()) : s_policy.serverFailed(millis());
+  else if (!ok) s_policy.serverFailed(millis());
+  else if (s_policy.tryJoined() && org == s_candOrg) {  // it works: only now it is saved
+    const size_t i = addNet(s_cfg, s_cand, org.c_str());
+    save();
+    s_policy.tryOk(millis(), i, s_cfg.n);
+    s_mine = true;
+    LOGI(TAG, "tried network works, saved (%u networks)", s_cfg.n);
+  }
+  s_use = s_policy.useWifi();
 }
 
 bool useWifi() { return s_use; }
@@ -261,7 +355,13 @@ bool command(const std::string& line, const std::string& args, std::string& out)
   Lock l;
   const bool mine = s_cfg.set && org == s_cfg.org;
   if (!strcmp(verb, "get")) {
-    if (!mine) { out = "{\"v\":1,\"set\":false}"; return true; }
+    std::string t;
+    if (s_cand.ssid[0] && org == s_candOrg) {
+      t = ",\"try\":{\"ssid\":";
+      jsonStr(t, s_cand.ssid);
+      t += s_policy.trying() ? ",\"busy\":true}" : std::string(",\"busy\":false,\"st\":\"") + stateName(s_policy.result(CAND)) + "\"}";
+    }
+    if (!mine) { out = "{\"v\":1,\"set\":false" + t + "}"; return true; }
     NetState st[MAX_NETS];
     configJson(s_cfg, false, s_policy.results(st), out);
     out.pop_back();
@@ -274,7 +374,39 @@ bool command(const std::string& line, const std::string& args, std::string& out)
       out += ",\"rssi\":" + std::to_string((int)WiFi.RSSI());
       out += mqtt::viaWifi() ? ",\"server\":true}" : ",\"server\":false}";
     }
+    out += t + '}';
+    return true;
+  }
+  if (!strcmp(verb, "seen")) {
+    const bool done = s_list == List::Done;
+    out = s_list == List::Wanted || s_list == List::Running ? "{\"v\":1,\"scanning\":true" : "{\"v\":1,\"scanning\":false";
+    if (s_list == List::Failed) out += ",\"failed\":true";
+    if (done) {
+      out += ",\"age\":" + std::to_string((millis() - s_listAt) / 1000) + ",\"nets\":";
+      seenJson(s_seen, s_seenN, out);
+    }
     out += '}';
+    return true;
+  }
+  if (!strcmp(verb, "scan") || !strcmp(verb, "try")) {
+    if (sup::safeMode()) { out = "not available now, try again later"; return false; }
+    if (radio::apActive()) { out = "the tracker's own Wi-Fi is in use: disconnect the phone from it first"; return false; }
+    if (verb[0] == 's') {
+      if (s_policy.trying()) { out = "busy"; return false; }
+      if (s_list != List::Running) s_list = List::Wanted, s_listAt = millis();
+      out = "looking for networks";
+      return true;
+    }
+    Net n = {};
+    std::string err;
+    if (!parseTry(args.data(), args.size(), mine ? s_cfg : Config(), n, err)) { out = err; return false; }
+    s_cand = n;
+    snprintf(s_candOrg, sizeof s_candOrg, "%s", org.c_str());
+    volatile char* p = n.psk;
+    for (size_t i = 0; i < sizeof n.psk; i++) p[i] = 0;
+    s_policy.tryNew(millis());
+    out = "trying the network";
+    LOGI(TAG, "trying a network");
     return true;
   }
   if (!strcmp(verb, "set")) {
@@ -286,7 +418,7 @@ bool command(const std::string& line, const std::string& args, std::string& out)
     s_cfg = c;
     c.wipe();
     save();
-    if (!same) s_policy.networks(s_cfg.n, millis());
+    if (!same) { forgetTry(); s_policy.networks(s_cfg.n, millis()); }
     if (s_cfg.on && !same) s_policy.test(millis());
     out = "Wi-Fi settings saved";
     LOGI(TAG, "settings saved: %s, %u networks", s_cfg.on ? "on" : "off", s_cfg.n);
@@ -300,19 +432,22 @@ bool command(const std::string& line, const std::string& args, std::string& out)
   }
   if (!strcmp(verb, "clear")) {
     s_cfg.wipe();
+    forgetTry();
     s_policy.networks(0, millis());
     save();
     out = "Wi-Fi settings cleared";
     LOGI(TAG, "settings cleared");
     return true;
   }
-  out = "usage: wifi set | get | test | clear";
+  out = "usage: wifi scan | seen | try | set | get | test | clear";
   return false;
 }
 
 void eraseAll() {
   Lock l;
   s_cfg.wipe();
+  forgetTry();
+  forgetList();
   s_policy.networks(0, millis());
   save();
 }
@@ -326,7 +461,7 @@ void toJson(JsonObject o) {
 }
 
 void console(int argc, char**, Print& out) {
-  if (argc > 1) { out.println("set | get | test | clear are E2EE commands (app or portal)"); return; }
+  if (argc > 1) { out.println("scan | seen | try | set | get | test | clear are E2EE commands (app or portal)"); return; }
   Lock l;
   out.printf("known Wi-Fi: %s%s, %u networks, joined %lu times\n", stateText(), s_mine || !s_cfg.set ? "" : " (other owner)",
              s_cfg.n, (unsigned long)g_cnt.wifinet_joins);

@@ -22,3 +22,10 @@ mkdir -p "$BUILD"
   "$ROOT/src/services/obd/diag_engine.cpp" "$ROOT/src/services/obd/pid_table.cpp" "$HERE/test_diag.cpp" \
   -o "$BUILD/test_diag"
 "$BUILD/test_diag"
+
+# fault codes of all control units (src/services/obd/unit_scan.cpp, DIAGNOSTICS.md §1b)
+"$CXX" -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined \
+  -I"$ROOT/src" -I"$ARDUINOJSON_DIR" \
+  "$ROOT/src/services/obd/unit_scan.cpp" "$ROOT/src/services/obd/diag_engine.cpp" \
+  "$ROOT/src/services/obd/pid_table.cpp" "$HERE/test_units.cpp" -o "$BUILD/test_units"
+"$BUILD/test_units"

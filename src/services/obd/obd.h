@@ -54,6 +54,8 @@ void setSniff(bool on);
 // E2EE command "diag read" (web portal docs/DIAGNOSTICS.md §1), called on the cellular task
 // with the command id. Never blocks: answers "diag scheduled" (ok) or "no obd" / "ignition
 // off" / "busy" (not ok); the OBD task then reads the bus and publishes ONE sealed e2e/diag.
+// "diag units" (since 1.8.0, unit_scan.h): the fault codes of all control units, only while
+// the car stands ("moving"); ends with ONE sealed e2e/units.
 bool diagCommand(const std::string& id, const std::string& line, std::string& out);
 bool sendRaw(uint32_t id, bool ext, const uint8_t* data, uint8_t len);
 void print(Print& out);

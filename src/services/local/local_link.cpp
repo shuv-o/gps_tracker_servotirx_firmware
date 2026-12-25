@@ -93,7 +93,7 @@ static void transportDrop(Transport t) {
 
 // ------------------------------------------------------------------ bus tap
 static bool forwarded(const char* type) {
-  static const char* const T[] = {"loc", "obd", "dtc", "event", "info", "alert", "diag", "status", "health"};
+  static const char* const T[] = {"loc", "obd", "dtc", "event", "info", "alert", "diag", "units", "status", "health"};
   for (const char* x : T)
     if (!strcmp(type, x)) return true;
   return false;
