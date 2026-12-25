@@ -1,0 +1,89 @@
+#pragma once
+// When to download assistance data (AGPS) and when to cold start the GNSS engine (pure,
+// host-tested in test/sky_host). Since 1.8.1.
+//
+// Seen 2026-12-25 (fw 1.8.0): parked indoors, the tracker cold started the engine after 30 min
+// without a fix. That erases the ephemeris, and the next AGPS download was blocked for 2 h
+// because one had been made after the boot. The car then set off with an empty receiver:
+// minutes without a fix, the map stayed at the old place. So now:
+//  - cold start only against a STUCK engine: good satellite signals for STUCK_MS on end and still
+//    no fix. No sky (garage, indoors) is never a reason;
+//  - assistance again at once after a cold start, and when the ignition goes on without a fix
+//    and the data is older than DRIVE_MS (ephemeris ages; the drive is when a fix matters);
+//  - a failed download is tried again after 5, 10, 20 ... 120 min instead of 2 h.
+#include <stdint.h>
+
+#include "services/gnss_sky.h"
+
+namespace gnss {
+
+class Aid {
+ public:
+  static constexpr uint32_t EVERY_MS = 2 * 3600000UL;    // no fix for long: refreshed
+  static constexpr uint32_t DRIVE_MS = 30 * 60000UL;     // setting off without a fix
+  static constexpr uint32_t RETRY_MS = 5 * 60000UL;      // after a failure, doubled up to EVERY_MS
+  static constexpr uint32_t STUCK_MS = 10 * 60000UL;     // good signals and no fix
+  static constexpr uint32_t COLD_EVERY_MS = 6 * 3600000UL;
+  static constexpr uint32_t SKY_GAP_MS = 120000;         // samples further apart are not "on end"
+  static constexpr uint8_t GOOD_SATS = 5, GOOD_CN0 = 30;
+
+  // Every poll. True: download now (the caller reports back with downloaded()).
+  bool wantAgps(uint32_t now, bool fix, uint32_t noFixS, uint32_t afterS, bool online, bool ignition) {
+    if (ignition && !ign_) drive_ = true;
+    if (!ignition || fix) drive_ = false;
+    ign_ = ignition;
+    if (fix || !afterS || !online) return false;
+    if (fails_) return now - at_ >= retryMs();
+    if (!have_) return noFixS >= afterS;
+    return (drive_ && now - at_ >= DRIVE_MS) || (noFixS >= afterS && now - at_ >= EVERY_MS);
+  }
+  void downloaded(uint32_t now, bool ok) {
+    at_ = now;
+    have_ = ok;
+    fails_ = ok ? 0 : fails_ < 10 ? fails_ + 1 : fails_;
+  }
+
+  // Estimates from towers and Wi-Fi while there is no fix: a car that drives is somewhere
+  // else every minute, a standing one is not.
+  static constexpr uint32_t EST_DRIVE_S = 60, EST_STAND_S = 300;
+  static uint32_t estimateEveryS(bool driving) { return driving ? EST_DRIVE_S : EST_STAND_S; }
+  // Is the last satellite position still better than a tower estimate? Standing: for
+  // KEEP_S. Driving: only while the estimate's circle contains it.
+  static constexpr uint32_t KEEP_S = 600;
+  static bool keepLast(uint32_t fixAgeS, bool driving, double distM, double accM) {
+    return fixAgeS < KEEP_S && (!driving || distM <= accM);
+  }
+
+  // A sky sample while there is no fix.
+  void sky(uint32_t now, const sky::Summary& s) {
+    const bool good = s.valid && s.withSignal >= GOOD_SATS && s.cn0Top4 >= GOOD_CN0;
+    if (!good) { good_ = false; return; }
+    if (!good_ || now - goodLast_ > SKY_GAP_MS) goodSince_ = now;
+    good_ = true;
+    goodLast_ = now;
+  }
+  void gotFix() { good_ = false; }
+  bool wantCold(uint32_t now) const {
+    return good_ && now - goodLast_ <= SKY_GAP_MS && goodLast_ - goodSince_ >= STUCK_MS &&
+           (!colds_ || now - coldAt_ >= COLD_EVERY_MS);
+  }
+  // Cold started (also by a command): what was downloaded is gone.
+  void coldStarted(uint32_t now) {
+    coldAt_ = now;
+    colds_ = true;
+    good_ = false;
+    have_ = false;
+    fails_ = 0;
+  }
+
+ private:
+  uint32_t retryMs() const {
+    const uint32_t ms = RETRY_MS << (fails_ < 6 ? fails_ - 1 : 5);
+    return ms < EVERY_MS ? ms : EVERY_MS;
+  }
+  uint32_t at_ = 0, coldAt_ = 0, goodSince_ = 0, goodLast_ = 0;
+  uint8_t fails_ = 0;
+  bool have_ = false, colds_ = false, good_ = false, ign_ = false, drive_ = false;
+};
+
+}  // namespace gnss

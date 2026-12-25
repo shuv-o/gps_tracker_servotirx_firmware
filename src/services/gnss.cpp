@@ -5,6 +5,7 @@
 #include "core/clock.h"
 #include "core/config.h"
 #include "core/counters.h"
+#include "services/gnss_aid.h"
 #include "services/gnss_fresh.h"
 #include "core/deadline.h"
 #include "core/log.h"
@@ -29,7 +30,8 @@ static bool s_engineOn = false;
 static FixHold s_hold;                // has a fix; one bad record is not a loss (gnss_fresh.h)
 static uint8_t s_errStreak = 0;
 static uint32_t s_nextPollMs = 0;
-static uint32_t s_lastAgnssMs = 0, s_lastLbsMs = 0, s_lastColdMs = 0;
+static uint32_t s_lastLbsMs = 0;
+static Aid s_aid;                     // when to download assistance data / cold start (gnss_aid.h)
 static bool s_lbsUnsupported = false;
 static bool s_lastFromNet = false;    // src Last holds a dropped network position, not a GNSS point
 static double s_prevLat = 0, s_prevLon = 0;
@@ -164,6 +166,7 @@ static uint32_t s_skyMs = 0;    // when it was taken (0 = never)
 static const uint32_t SKY_START_MAX_MS = 8000;
 static const uint32_t SKY_AFTER_FIRST_MS = 1200;
 static const uint32_t SKY_NOFIX_MS = 30000;   // no fix: every 30 s (the interesting case)
+static const uint32_t SKY_DRIVE_MS = 60000;   // no fix while driving: it holds up the search result ~6 s
 static const uint32_t SKY_FIX_MS = 300000;    // with a fix: every 5 min
 
 void onNmea(const char* line) {
@@ -240,7 +243,7 @@ static uint32_t s_lastStaleRestartMs = 0;  // last restart because the record wa
 bool restart(AtChannel& at, const char* how) {
   CNT_INC(gnss_restarts);
   bool ok;
-  if (!strcmp(how, "cold")) { ok = at.cmd(5000, nullptr, "AT+CGPSCOLD") == At::OK; s_lastColdMs = millis(); }
+  if (!strcmp(how, "cold")) { ok = at.cmd(5000, nullptr, "AT+CGPSCOLD") == At::OK; if (ok) s_aid.coldStarted(millis()); }
   else if (!strcmp(how, "warm")) ok = at.cmd(5000, nullptr, "AT+CGPSWARM") == At::OK;
   else if (!strcmp(how, "hot")) ok = at.cmd(5000, nullptr, "AT+CGPSHOT") == At::OK;
   else {
@@ -261,7 +264,6 @@ bool restart(AtChannel& at, const char* how) {
 // (basement) only LBS helps. Legacy configs that still hold "AT+CAGNSS" (wrong command for
 // A76XX) are mapped to AT+CAGPS.
 bool requestAgnss(AtChannel& at) {
-  s_lastAgnssMs = millis();
   const char* cmd = cfg().agnss_cmd;
   if (!strcmp(cmd, "AT+CAGNSS")) cmd = "AT+CAGPS";
   char urc[64] = "";
@@ -269,6 +271,7 @@ bool requestAgnss(AtChannel& at) {
   bool ok = res == At::OK && strstr(urc, "success");
   if (ok) { CNT_INC(agnss_ok); Lock l; s_loc.assisted = true; }
   else CNT_INC(agnss_fail);
+  s_aid.downloaded(millis(), ok);
   LOGI(TAG, "AGPS %s %s", ok ? "ok" : "failed", ok ? "" : (urc[0] ? urc : at.lastError()));
   return ok;
 }
@@ -280,7 +283,12 @@ bool requestAgnss(AtChannel& at) {
 // the position itself is sealed into e2e/loc like a GNSS fix.
 // Best-position rule: a GNSS fix younger than LBS_KEEP_GNSS_S (e.g. taken just before the
 // car drove into a basement) is more accurate than a cell estimate - keep it ("last").
-static constexpr uint32_t LBS_KEEP_GNSS_S = 600;
+// Not while the car drives and is out of the estimate's circle (Aid::keepLast, 1.8.1).
+static bool driving() {
+  bool ok;
+  const float kmh = obd::speedKmh(&ok);
+  return ok && kmh >= cfg().move_kmh;
+}
 
 int requestLbs(AtChannel& at) {
   s_lastLbsMs = millis();
@@ -296,7 +304,8 @@ int requestLbs(AtChannel& at) {
     Lock l;
     uint32_t gnssAgeS = s_lastFixMs ? (millis() - s_lastFixMs) / 1000 : UINT32_MAX;
     bool keepGnss = s_loc.valid && (s_loc.src == LocSrc::Gnss || s_loc.src == LocSrc::Net ||
-                                    (s_loc.src == LocSrc::Last && gnssAgeS < LBS_KEEP_GNSS_S));
+                                    (s_loc.src == LocSrc::Last && Aid::keepLast(gnssAgeS, driving(),
+                                        haversineKm(s_loc.lat, s_loc.lon, lat, lon) * 1000.0, acc)));
     if (!keepGnss) {
       s_loc.valid = true;
       s_loc.src = LocSrc::Lbs;
@@ -364,6 +373,13 @@ int requestNet(AtChannel& at) {
 }
 
 void step(AtChannel& at, bool netOnline) {
+  {
+    // the car starts: do not wait for the end of a slow parked interval
+    static bool wasParked = false;
+    const bool parked = power::parked();
+    if (wasParked && !parked) s_nextPollMs = millis();
+    wasParked = parked;
+  }
   if (!due(s_nextPollMs)) return;
   {
     // parked: each poll wakes the modem from sleep - poll slowly (towing still seen)
@@ -419,8 +435,8 @@ void step(AtChannel& at, bool netOnline) {
 
   // sky view: why there is no fix (no satellites / weak signal / good signal, wait). Not
   // in live mode - the 2 s window would delay the 1 s positions someone is watching.
-  if (!power::live() && (!s_skyMs || now - s_skyMs >= (fix ? SKY_FIX_MS : SKY_NOFIX_MS))) {
-    sampleSky(at);
+  if (!power::live() && (!s_skyMs || now - s_skyMs >= (fix ? SKY_FIX_MS : driving() ? SKY_DRIVE_MS : SKY_NOFIX_MS))) {
+    if (sampleSky(at) && !fix) s_aid.sky(millis(), s_sky);  // s_sky: written by this task only
     now = millis();
   }
 
@@ -428,6 +444,7 @@ void step(AtChannel& at, bool netOnline) {
     clockx::set(f.fixEpoch, clockx::GNSS);  // live record (time advancing): a good time source
     Lock l;
     s_hold.live();
+    s_aid.gotFix();
     if (!hadFix) {
       s_loc.ttffMs = now - s_engineStartMs;
       CNT_INC(gnss_fixes);
@@ -475,21 +492,18 @@ void step(AtChannel& at, bool netOnline) {
   persist(false);
 
   // ---- fallbacks while there is no fix
+  const uint32_t noFix = fix ? 0 : (now - (s_lastFixMs ? s_lastFixMs : s_engineStartMs)) / 1000;
+  const Config& c = cfg();
+  if (s_aid.wantAgps(now, fix, noFix, (uint32_t)c.agnss_after_s, netOnline, obd::ignitionOn())) requestAgnss(at);
   if (!fix) {
-    uint32_t noFix = (now - (s_lastFixMs ? s_lastFixMs : s_engineStartMs)) / 1000;
-    const Config& c = cfg();
-    if (netOnline && c.agnss_after_s && noFix >= (uint32_t)c.agnss_after_s &&
-        (!s_lastAgnssMs || now - s_lastAgnssMs > 2 * 3600000UL))
-      requestAgnss(at);
     // position from cell + Wi-Fi, asked by the tracker itself (needs the Wi-Fi scan: after it)
     netloc::Result nr{};
     if (netloc::step(at, netOnline, noFix, nr)) applyNet(nr);
     else dropNet();
     if (netOnline && c.lbs_after_s && noFix >= (uint32_t)c.lbs_after_s &&
-        (!s_lastLbsMs || now - s_lastLbsMs > 300000UL))  // every 5 min while there is no fix
+        (!s_lastLbsMs || now - s_lastLbsMs > Aid::estimateEveryS(driving()) * 1000UL))
       tryLbs(at);
-    // stuck for 30 min: purge ephemeris once every 6 h
-    if (noFix > 1800 && (!s_lastColdMs || now - s_lastColdMs > 6 * 3600000UL)) restart(at, "cold");
+    if (s_aid.wantCold(millis())) restart(at, "cold");  // good signals for 10 min and no fix: engine stuck
     // Wi-Fi access points as a location hint (basements: ~20-100 m, the browser resolves them)
     wifiloc::step(false, noFix, 0, 0, 0, obd::state() == obd::State::IgnOff);
   } else {

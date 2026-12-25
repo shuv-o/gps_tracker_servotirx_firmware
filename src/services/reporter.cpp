@@ -364,6 +364,12 @@ static void schedule() {
     char d[48];
     snprintf(d, sizeof d, "{\"src\":\"%s\"}", gnss::srcName(l.src));
     bus::event(fix ? "gnss_fix" : "gnss_lost", d);
+    // the first position after a garage goes out at once, not at the end of an interval of up
+    // to rpt_park_s (a GNSS that comes and goes while parked: at most one a minute)
+    if (fix && now - s_lastLocMs >= (obd::ignitionOn() ? 2000UL : 60000UL)) {
+      sendLoc();
+      s_lastLocMs = now;
+    }
   }
 
   // location - live mode first: someone watches the live map (not stored when offline)
@@ -402,6 +408,10 @@ static void schedule() {
   if (ign != s_prevIgn) {
     s_prevIgn = ign;
     s_lastObdMs = now - c.rpt_obd_s * 1000UL + 5000;  // first report 5 s after ignition on
+    if (ign) {  // "engine on" shows at once, not up to rpt_park_s later
+      sendLoc();
+      s_lastLocMs = now;
+    }
   }
   if (ign && now - s_lastObdMs >= (uint32_t)c.rpt_obd_s * 1000UL) {
     sendObd();

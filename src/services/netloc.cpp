@@ -1,5 +1,7 @@
 // Tracker-side network geolocation - see netloc.h for the why and the flow.
 #include "services/netloc.h"
+#include "services/gnss_aid.h"
+#include "services/obd/obd.h"
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include "core/config.h"
@@ -130,6 +132,11 @@ static Outcome query(AtChannel& at, const Env& e, Result& out) {
 bool step(AtChannel& at, bool netOnline, uint32_t noFixSec, Result& out) {
   const Config& c = cfg();
   if (!c.geo_url[0] || !c.geo_after_s || noFixSec < (uint32_t)c.geo_after_s) return false;
+  // while the car drives without satellites every minute is a new place (gnss_aid.h)
+  bool spdOk;
+  const float kmh = obd::speedKmh(&spdOk);
+  uint32_t everyS = (uint32_t)c.geo_every_s;
+  if (spdOk && kmh >= c.move_kmh && everyS > gnss::Aid::EST_DRIVE_S) everyS = gnss::Aid::EST_DRIVE_S;
   Env e;
   currentEnv(e);
   if (!hasHints(e)) return false;
@@ -138,7 +145,7 @@ bool step(AtChannel& at, bool netOnline, uint32_t noFixSec, Result& out) {
     out = s_answer;
     return true;
   }
-  if (!netOnline || !due(s_sched, e, uptimeS(), (uint32_t)c.geo_every_s)) return false;
+  if (!netOnline || !due(s_sched, e, uptimeS(), everyS)) return false;
   return query(at, e, out) == Outcome::Answered;
 }
 
