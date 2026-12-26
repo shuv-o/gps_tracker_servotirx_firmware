@@ -1,5 +1,6 @@
 #include "services/obd/obd.h"
 #include "core/psram.h"
+#include <Preferences.h>
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
 #include "core/clock.h"
@@ -17,6 +18,7 @@
 #include "services/obd/diag_engine.h"
 #include "services/obd/unit_scan.h"
 #include "services/obd/isotp.h"
+#include "services/obd/obd_logic.h"
 #include "services/obd/pid_table.h"
 #include "services/reporter.h"
 
@@ -54,6 +56,9 @@ static uint16_t s_kbps = 0;
 static uint32_t s_ecus[8];
 static uint8_t s_nEcus = 0;
 static uint32_t s_primaryRx = 0;   // usually 0x7E8 (engine)
+static bool s_direct = false;      // answers only when the engine unit is asked by its own address
+static ReplyWatch s_reply;         // OBD task; others read s_replyNow
+static volatile Reply s_replyNow = Reply::Unknown;
 
 // data
 struct Val { float v; uint32_t ms; };
@@ -78,7 +83,8 @@ static uint32_t s_dtcSeq = 0;      // completed DTC reads (alert engine: dtc_new
 // trip
 struct Trip {
   uint32_t startEpoch, startMs;
-  float km, maxKmh, idleS, fuelL;
+  float km, maxKmh, idleS;
+  TripFuel fuel;
   uint16_t harshAccel, harshBrake, overRev;
 } s_trip{};
 static float s_prevSpeed = -1;
@@ -142,6 +148,7 @@ static const char* nameOf(State st) {
 const char* stateName() { return nameOf(s_state); }
 State state() { return s_state; }
 bool ignitionOn() { return s_state == State::Running; }
+bool ignitionReadable() { return ignitionOn() || !replyNever(s_replyNow); }
 
 static bool fresh(uint8_t pid, uint32_t maxAgeMs) {
   return s_vals[pid].ms && millis() - s_vals[pid].ms < maxAgeMs;
@@ -357,7 +364,9 @@ static void readDtcs() {
 
 static void clearDtcs() {
   uint8_t r[1] = {0x04}, resp[8];
-  int k = req(isotp::functionalId(s_ext), r, 1, resp, sizeof resp, 0, 2000);
+  // a car that ignores the general address is asked where it answers
+  int k = s_direct ? req(primaryTx(), r, 1, resp, sizeof resp, s_primaryRx, 2000)
+                   : req(isotp::functionalId(s_ext), r, 1, resp, sizeof resp, 0, 2000);
   LOGW(TAG, "clear DTC (mode 04) -> %s", k > 0 ? "ok" : "failed (engine must be off, ignition on)");
   bus::event("dtc_clear", k > 0 ? "{\"ok\":true}" : "{\"ok\":false}");
   s_nextDtcMs = after(2000);
@@ -495,19 +504,31 @@ static void runCar() {
 
 // ------------------------------------------------------------------ trip / events
 static void tripStart() {
-  memset(&s_trip, 0, sizeof s_trip);
+  s_trip = Trip{};
   s_trip.startEpoch = clockx::now();
   s_trip.startMs = millis();
   s_prevSpeed = -1;
 }
 
+// Fuel flow now, L/h; < 0 = this car gives nothing to tell it from. The caller holds no lock:
+// only the OBD task writes the values.
+static float fuelNow(uint32_t maxAgeMs, bool* measured) {
+  *measured = fresh(0x5E, maxAgeMs);
+  if (*measured) return s_vals[0x5E].v;
+  if (!fresh(0x10, maxAgeMs)) return -1;
+  if (supported(0x51) && !s_vals[0x51].ms) return -1;  // a diesel must not count as petrol meanwhile
+  return fuelLph(s_vals[0x10].v, fresh(0x44, 12000) ? s_vals[0x44].v : 0, s_vals[0x51].ms ? (int)s_vals[0x51].v : -1);
+}
+
 static void tripEnd() {
-  char d[256];
+  char d[288], fuel[48] = "";
+  if (s_trip.fuel.known())
+    snprintf(fuel, sizeof fuel, "\"fuel_l\":%.2f,\"fuel_src\":\"%s\",", s_trip.fuel.litres(), s_trip.fuel.source());
   snprintf(d, sizeof d,
-           "{\"start\":%lu,\"dur_s\":%lu,\"km\":%.2f,\"max_kmh\":%.0f,\"idle_s\":%.0f,\"fuel_l\":%.2f,"
+           "{\"start\":%lu,\"dur_s\":%lu,\"km\":%.2f,\"max_kmh\":%.0f,\"idle_s\":%.0f,%s"
            "\"harsh_accel\":%u,\"harsh_brake\":%u,\"over_rev\":%u}",
            (unsigned long)s_trip.startEpoch, (unsigned long)((millis() - s_trip.startMs) / 1000), s_trip.km,
-           s_trip.maxKmh, s_trip.idleS, s_trip.fuelL, s_trip.harshAccel, s_trip.harshBrake, s_trip.overRev);
+           s_trip.maxKmh, s_trip.idleS, fuel, s_trip.harshAccel, s_trip.harshBrake, s_trip.overRev);
   bus::event("trip_end", d);
 }
 
@@ -520,9 +541,9 @@ static void updateTrip() {
     if (dt > 0 && dt < 5) {
       s_trip.km += (v + s_prevSpeed) / 2 * dt / 3600.0f;
       if (engineRunning() && v < 1) s_trip.idleS += dt;
-      float fuel = fresh(0x5E, 3000) ? s_vals[0x5E].v
-                   : fresh(0x10, 3000) ? s_vals[0x10].v * 3600.0f / (14.7f * 745.0f) : 0;  // L/h
-      s_trip.fuelL += fuel * dt / 3600.0f;
+      bool measured;
+      float lph = fuelNow(3000, &measured);
+      s_trip.fuel.add(lph, measured, dt);
       float acc = (v - s_prevSpeed) / dt;  // km/h per s
       if (millis() - s_lastHarshMs > 5000) {
         char d[64];
@@ -564,32 +585,42 @@ static int passiveListen(uint16_t kbps, uint32_t ms, bool* errors) {
   return n;
 }
 
-// Send 01 00 and collect every ECU that answers.
-static bool probe(uint16_t kbps, bool ext) {
+// Ask 01 00 and collect every ECU that answers: all units at once (functional address), or with
+// `direct` only the engine unit by its own address - some cars ignore the general question.
+// tries > 1 (only on a bus with clean traffic, so at the right bitrate): the frame goes out
+// single-shot, and on a busy bus it can lose against the car's own frames - then ask again.
+static bool probe(uint16_t kbps, bool ext, bool direct, int tries, bool* refused) {
   s_can.configure(kbps, false, false, true);  // OBD filters, single-shot transmit
   uint8_t sf[8] = {0x02, 0x01, 0x00, 0, 0, 0, 0, 0};
+  const uint32_t engine = ext ? 0x18DAF110 : 0x7E8;
   CanFrame f{};
-  f.id = isotp::functionalId(ext);
+  f.id = direct ? isotp::requestIdFor(ext, engine) : isotp::functionalId(ext);
   f.ext = ext;
   f.dlc = 8;
   memcpy(f.data, sf, 8);
   CanFrame rx;
   while (s_can.receive(rx)) {}
-  if (!s_can.send(f)) return false;
   uint8_t n = 0;
   uint32_t ecus[8];
-  uint32_t t0 = millis();
-  while (millis() - t0 < 300) {
-    if (!s_can.receive(rx)) {
-      uint32_t left = 300 - (millis() - t0);
-      s_can.waitRx(left > 20 ? 20 : (left ? left : 1));
-      continue;
+  for (int t = 0; t < tries && !n; t++) {
+    if (!s_can.send(f)) return false;
+    uint32_t t0 = millis();
+    while (millis() - t0 < 300) {
+      if (!s_can.receive(rx)) {
+        uint32_t left = 300 - (millis() - t0);
+        s_can.waitRx(left > 20 ? 20 : (left ? left : 1));
+        continue;
+      }
+      if (rx.ext != ext || !isotp::isResponseId(ext, rx.id)) continue;
+      if (rx.data[1] == 0x41 && rx.data[2] == 0x00) {
+        bool dup = false;
+        for (int i = 0; i < n; i++) dup |= ecus[i] == rx.id;
+        if (!dup && n < 8) ecus[n++] = rx.id;
+      } else if (direct && rx.id == engine && rx.data[1] == 0x7F && rx.data[2] == 0x01 && finalRefusal(rx.data[3])) {
+        *refused = true;
+      }
     }
-    if (rx.ext == ext && isotp::isResponseId(ext, rx.id) && rx.data[1] == 0x41 && rx.data[2] == 0x00) {
-      bool dup = false;
-      for (int i = 0; i < n; i++) dup |= ecus[i] == rx.id;
-      if (!dup && n < 8) ecus[n++] = rx.id;
-    }
+    if (*refused || s_can.lastSent()) break;
   }
   CanStatus st = s_can.status();
   if (st.busOff) s_can.recoverBusOff();
@@ -604,7 +635,28 @@ static bool probe(uint16_t kbps, bool ext) {
   s_primaryRx = ecus[0];
   s_ext = ext;
   s_kbps = kbps;
+  s_direct = direct;
   return true;
+}
+
+// The result of ReplyWatch changed: keep it over a restart (it is learned only while driving)
+// and tell the owner and the console.
+static void replyChanged() {
+  s_replyNow = s_reply.get();
+  Preferences nv;
+  if (nv.begin("obd", false)) {
+    nv.putUChar("reply", (uint8_t)s_replyNow);
+    nv.end();
+  }
+  const char* name = replyName(s_replyNow);
+  LOGI(TAG, "car answers: %s", name ? name : "not known yet");
+  report::send("info");  // plain bus state + sealed vehicle info
+}
+
+static bool driving() {
+  LocInfo li{};
+  gnss::snapshot(li);
+  return li.valid && li.src == LocSrc::Gnss && li.ageMs < 10000 && li.speedKmh > 10.0f;
 }
 
 static bool detect(bool quick) {
@@ -628,6 +680,8 @@ static bool detect(bool quick) {
   else if (c.obd_idmode == 2) { modes[0] = true; nModes = 1; }
   else if (quick && s_kbps) { modes[0] = s_ext; nModes = 1; }
 
+  bool heard = false, refused = false;
+  const bool moving = driving();
   for (int i = 0; i < nRates; i++) {
     bool errors = false;
     int frames = passiveListen(rates[i], 250, &errors);
@@ -635,16 +689,22 @@ static bool detect(bool quick) {
       LOGD(TAG, "%u kbit/s: bus errors while listening -> wrong bitrate, not transmitting", rates[i]);
       continue;
     }
-    for (int m = 0; m < nModes; m++) {
-      sup::feed();
-      if (probe(rates[i], modes[m])) {
-        configurePolling(rates[i]);
-        LOGI(TAG, "vehicle found: CAN %u kbit/s %s-bit, %u ECU(s), primary 0x%lX", rates[i], modes[m] ? "29" : "11",
-             s_nEcus, (unsigned long)s_primaryRx);
-        return true;
+    heard |= frames > 0;
+    // all units at once first; the engine unit alone only when the car is awake (traffic, driving)
+    for (int direct = 0; direct < (frames || moving ? 2 : 1); direct++) {
+      for (int m = 0; m < nModes; m++) {
+        sup::feed();
+        if (probe(rates[i], modes[m], direct, frames ? 3 : 1, &refused)) {
+          configurePolling(rates[i]);
+          LOGI(TAG, "vehicle found: CAN %u kbit/s %s-bit, %u ECU(s), primary 0x%lX%s", rates[i], modes[m] ? "29" : "11",
+               s_nEcus, (unsigned long)s_primaryRx, direct ? " (asked directly)" : "");
+          if (s_reply.answered()) replyChanged();
+          return true;
+        }
       }
     }
   }
+  if (s_reply.failed(moving, heard, refused)) replyChanged();
   return false;
 }
 
@@ -947,6 +1007,7 @@ static void setVehiclePower(bool present) {
   s_silentReported = false;
   if (present) LOGI(TAG, "vehicle supply present (CAN chip answers)");
   else LOGW(TAG, "no vehicle supply - CAN chip silent (tracker unplugged?)");
+  if (present && !startInCar && s_reply.replugged()) replyChanged();  // maybe another car now
   if (!startInCar) bus::event("vehicle_power", present ? "{\"state\":\"present\"}" : "{\"state\":\"absent\"}");
 }
 
@@ -1007,6 +1068,14 @@ static void checkBus() {
 
 static void task(void*) {
   s_hb = sup::registerTask("obd", 60000);
+  {
+    Preferences nv;
+    if (nv.begin("obd", true)) {  // absent before 1.8.3: not known yet
+      s_reply.load(nv.getUChar("reply", 0));
+      s_replyNow = s_reply.get();
+      nv.end();
+    }
+  }
   s_task = xTaskGetCurrentTaskHandle();
   isotp::setHook(sniffHook);
   uint32_t nextProbe = 0, nextChipTry = 0, nextChipFull = 0;
@@ -1144,19 +1213,17 @@ static void task(void*) {
         // obd_off_probe_s up to obd_off_max_s. Listening is passive: bus traffic (doors,
         // key, ignition) or GNSS movement triggers a probe at once (rate limited).
         static uint32_t lastWakeProbe = 0;
-        bool wakeOk = millis() - lastWakeProbe > 20000;
+        bool wakeOk = millis() - lastWakeProbe > s_reply.retryMs();
         bool activity = seen > 3 && wakeOk;
-        bool moving = false;
-        if (wakeOk && !activity) {
-          LocInfo li;
-          gnss::snapshot(li);
-          moving = li.valid && li.src == LocSrc::Gnss && li.ageMs < 10000 && li.speedKmh > 10.0f;
-        }
+        bool moving = wakeOk && !activity && driving();
         if (r_rescan || activity || moving || due(nextProbe)) {
           bool timed = !(r_rescan || activity || moving);
           if (!timed) lastWakeProbe = millis();
           r_rescan = false;
-          if (detect(true) || (s_kbps == 0 && detect(false))) onIgnitionOn();
+          // known car: only its own bitrate and id mode. Driving without an answer there: search
+          // everything (the tracker may sit in another car since the last stop).
+          const bool known = s_kbps != 0;
+          if (detect(known) || (known && driving() && detect(false))) onIgnitionOn();
           else {
             s_can.configure(s_kbps ? s_kbps : 500, true, true, false);
             if (timed) probeEveryS = probeEveryS * 2 > cfg().obd_off_max_s ? cfg().obd_off_max_s : probeEveryS * 2;
@@ -1247,13 +1314,18 @@ void toJson(JsonObject o) {
     uint8_t p = t[i].pid;
     if (supported(p) && fresh(p, pids::TIER_MS[t[i].tier] * 3 + 2000)) v[t[i].key] = serialized(String(s_vals[p].v, 2));
   }
-  if (!fresh(0x5E, 5000) && fresh(0x10, 5000)) v["fuel_lph_est"] = serialized(String(s_vals[0x10].v * 3600.0f / (14.7f * 745.0f), 2));
+  bool measured;
+  float lph = fuelNow(5000, &measured);
+  if (!measured && lph >= 0) v["fuel_lph_est"] = serialized(String(lph, 2));
   if (ignitionOn()) {
     JsonObject tr = o["trip"].to<JsonObject>();
     tr["km"] = serialized(String(s_trip.km, 2));
     tr["max_kmh"] = (int)s_trip.maxKmh;
     tr["idle_s"] = (int)s_trip.idleS;
-    tr["fuel_l"] = serialized(String(s_trip.fuelL, 2));
+    if (s_trip.fuel.known()) {  // absent = this car gives nothing to tell it from
+      tr["fuel_l"] = serialized(String(s_trip.fuel.litres(), 2));
+      tr["fuel_src"] = s_trip.fuel.source();
+    }
     tr["dur_s"] = (millis() - s_trip.startMs) / 1000;
   }
   if (ignitionOn()) car::obdJson(o);
@@ -1307,6 +1379,7 @@ bool dtcChanged() {
 void infoJson(JsonObject o) {
   Lock l;
   o["state"] = stateName();
+  if (const char* r = replyName(s_replyNow)) o["reply"] = r;
   if (s_kbps) {
     char p[16];
     snprintf(p, sizeof p, "CAN%s/%u", s_ext ? "29" : "11", s_kbps);
@@ -1319,6 +1392,7 @@ void infoJson(JsonObject o) {
 void vehicleJson(JsonObject o) {
   Lock l;
   if (s_vin[0]) o["vin"] = s_vin;
+  if (const char* r = replyName(s_replyNow)) o["reply"] = r;
   JsonArray a = o["pids"].to<JsonArray>();
   size_t tn;
   const PidDef* t = pids::table(tn);
@@ -1370,6 +1444,8 @@ void print(Print& out) {
              s_ext ? "29" : "11", s_kbps, s_nEcus, (unsigned long)s_primaryRx,
              red ? privacy::REDACTED : s_vin[0] ? s_vin : "-");
   out.printf("  vehicle supply %s (CAN chip VSUP)\n", vpowName());
+  const char* reply = replyName(s_replyNow);
+  out.printf("  car answers: %s%s\n", reply ? reply : "not known yet", s_direct ? " (engine unit asked directly)" : "");
   out.printf("  MIL %s  DTC stored %u pending %u permanent %u  timeouts streak %u\n", s_mil ? "ON" : "off", s_nDtc[0],
              s_nDtc[1], s_nDtc[2], s_timeoutStreak);
   if (!red)

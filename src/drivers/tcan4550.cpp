@@ -22,7 +22,7 @@ enum : uint16_t {
   M_IR = 0x1050, M_IE = 0x1054, M_ILE = 0x105C, M_GFC = 0x1080, M_SIDFC = 0x1084, M_XIDFC = 0x1088,
   M_XIDAM = 0x1090, M_RXF0C = 0x10A0, M_RXF0S = 0x10A4, M_RXF0A = 0x10A8, M_RXBC = 0x10AC,
   M_RXF1C = 0x10B0, M_RXESC = 0x10BC, M_TXBC = 0x10C0, M_TXFQS = 0x10C4, M_TXESC = 0x10C8,
-  M_TXBAR = 0x10D0, M_TXEFC = 0x10F0,
+  M_TXBAR = 0x10D0, M_TXBTO = 0x10D8, M_TXEFC = 0x10F0,
 };
 enum : uint32_t { CCCR_INIT = 1u << 0, CCCR_CCE = 1u << 1, CCCR_MON = 1u << 5, CCCR_DAR = 1u << 6 };
 // MODE register 0x0800 (TCAN4550 datasheet / TI TCAN4x5x driver DEV_MODES_AND_PINS):
@@ -374,9 +374,12 @@ bool Tcan4550::send(const CanFrame& f) {
   el[3] = f.data[4] | (f.data[5] << 8) | (f.data[6] << 16) | ((uint32_t)f.data[7] << 24);
   wrN(MRAM + TXB_OFS + put * 16, el, 4);
   wr(M_TXBAR, 1u << put);
+  _lastPut = put;
   CNT_INC(can_tx);
   return true;
 }
+
+bool Tcan4550::lastSent() { return rd(M_TXBTO) & (1u << _lastPut); }
 
 bool Tcan4550::receive(CanFrame& f) {
   uint32_t s = rd(M_RXF0S);

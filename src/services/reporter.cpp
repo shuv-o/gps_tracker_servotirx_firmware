@@ -92,7 +92,7 @@ static void locDoc(JsonDocument& d, bool forCloud) {
   float v = obd::speedKmh(&obdOk);
   if (obdOk) d["obd_spd"] = (int)v;
   d["mv"] = s_moving;  // debounced (see s_moving); raw speed is in spd / obd_spd
-  d["ign"] = obd::ignitionOn();
+  if (obd::ignitionReadable()) d["ign"] = obd::ignitionOn();
   d["odo"] = serialized(String(l.odometerKm, 2));
   addCell(d["cell"].to<JsonObject>());
   if (!forCloud) return;

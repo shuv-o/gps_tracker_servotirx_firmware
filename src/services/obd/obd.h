@@ -23,6 +23,9 @@ void start();                         // starts the task (skipped in safe mode)
 State state();
 const char* stateName();
 bool ignitionOn();
+// false = this car never answers (obd_logic.h ReplyWatch): "off" would only be a guess, so
+// positions carry no `ign` and the ignition alerts are not evaluated.
+bool ignitionReadable();
 // Vehicle supply, sensed through the CAN chip (its VSUP comes from the vehicle; without it
 // the chip does not answer). Unknown until the chip was probed once after boot.
 enum class Supply : uint8_t { Unknown, Present, Absent };

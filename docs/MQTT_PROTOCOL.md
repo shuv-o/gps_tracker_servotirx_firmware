@@ -135,6 +135,9 @@ plaintext format documented below.
 speed ≥ `move_kmh` or OBD speed). `spd` = GNSS speed, reported as 0 while not moving and below
 `move_kmh` (a standing receiver jitters by a few km/h). Raw OBD speed is in `obd_spd`.
 Firmware ≤ 1.1.4 sent the raw per-fix flag and speed.
+`ign` is absent since 1.8.3 when this car never answers (`obd.reply` in `info`: `none`,
+`refused`, `no_can`): its ignition can not be read. Older firmware sends `false` there, also
+while driving, so clients find trips by movement when no position of the time range says `true`.
 `src` = location source, best first:
 
 | src | meaning |
@@ -218,6 +221,13 @@ no access points (it shares the LTE antenna), so the ESP32-S3 radio is used inst
 `v` contains only PIDs the vehicle supports and that were read recently. Keys and
 units: `src/services/obd/pid_table.cpp` (rpm, speed km/h, coolant °C, load %, maf g/s,
 fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
+
+`fuel_lph_est` = estimate from the air flow (petrol 14.7:1; since 1.8.3 corrected by the
+commanded lambda, ethanol 9:1, and **absent** for diesel and gas, where it was wrong). A car
+converted to CNG still reports petrol: the value is then its petrol equivalent. `trip.fuel_l`
+since 1.8.3: absent when the car gives nothing to tell it from (before: `"0.00"`), with
+`trip.fuel_src` = `rate` (the car's own fuel flow, PID 5E) or `est` (at least partly from the
+air flow). Without `fuel_src` clients treat a `fuel_l` of 0 as not known.
 
 Since 1.5.0, with a car profile (web portal `docs/CAR_PROFILES.md`), maker-specific values are
 added: `"car":{"id":"example-suv-2022","v":{"door_fl":"0","cabin_temp":"24.50"}}`. Absent
@@ -321,7 +331,7 @@ Pure logic: `src/drivers/led_logic.h` (`netLed`, `ReportGate`), host test `test/
 |---|---|
 | `boot` | fw, rst (reset reason), boot count, safe, ota_pending, crash (core-dump summary), stall (task that stopped making progress before this reboot, `task @ breadcrumb`, e.g. `cell @ mqtt connect`; since 1.1.6 such a reboot goes through a panic, so `rst` is `panic` and the core dump holds every task's stack), why (since 1.1.7: reason of a deliberate reboot - `command`, `ota installed`, `task stall`, `low heap`, `offline too long`, `leave safe mode` (1 h stable after automatic safe mode); empty after a power-on or an unplanned reset); since 1.1.24 **pre** - the last moments of the previous boot, kept in RTC RAM and written once a second (`core/last_moments.h`): `{"boot","up" (s),"vbat" (modem VBAT V or null),"vsup" (vehicle 12 V: present/absent/unknown),"pwr" (active/parked/battery),"mhz","modem" (network phase),"msleep","wifi" (off/scan/app),"wifi_ago" (s since the last Wi-Fi scan or null),"heap_kb"}`; absent when the record did not survive (real power loss) - and **rtc_kept**:true on a `power_on` reset whose record survived: the supply never went fully off (short dip or EN-pin pulse), not an unplugged tracker. Ops data only, no location) |
 | `ignition_on` / `ignition_off` ¹ | proto, ecus, vin |
-| `trip_end` ¹ | start, dur_s, km, max_kmh, idle_s, fuel_l, harsh_accel, harsh_brake, over_rev |
+| `trip_end` ¹ | start, dur_s, km, max_kmh, idle_s, fuel_l, fuel_src (`obd` above), harsh_accel, harsh_brake, over_rev |
 | `harsh_accel` / `harsh_brake` ¹ | kmh_s, kmh |
 | `moving` / `stopped` ¹ | – |
 | `immobilizer` ¹ | state `off` / `pending` / `on` (every change, see *Immobilizer*) |
@@ -664,6 +674,13 @@ releases the relay and erases the state. Every change → sealed `e2e/event`
  "rpt":{"move_s":10,"park_s":600,"obd_s":30,"health_s":300},
  "e2ee":{"v":1,"dk":"<b64u 65 B>","ds":"<b64u 65 B>","paired":true,"grp":"<group uuid>","ep":3}}
 ```
+`obd.reply` (since 1.8.3, also in the sealed info) = does this car answer standard OBD-II
+questions? Absent = not known yet; `ok`; `none` = CAN traffic on the port, but nobody answers;
+`refused` = the engine unit answers, but refuses the standard questions; `no_can` = no CAN
+traffic at all. The last three are decided only after 3 failed attempts, silence only while
+GNSS shows more than 10 km/h (`services/obd/obd_logic.h`). Kept over restarts; forgotten when
+the tracker is plugged in again. Clients then say that this car gives no engine values.
+
 `e2ee` = the device's **public** keys (DK ECDH, DS ECDSA, P-256 uncompressed points) and
 pairing state (`grp` `""` / `ep` `0` while unpaired) – untrusted until verified by
 pairing. The vehicle part is sent sealed as `e2e/info` after each connect / `report info`:

@@ -35,6 +35,9 @@ class Tcan4550 {
   // services/obd/unit_scan.h). Used from the next configure() on.
   void setDiagRange(bool on) { _diagRange = on; }
   bool send(const CanFrame& f);
+  // Single-shot mode (noRetransmit): did the last frame of send() reach the bus? false = it lost
+  // arbitration, nobody acknowledged it, or it is still waiting.
+  bool lastSent();
   bool receive(CanFrame& f);          // non blocking
   // Block the calling task until RX FIFO0 holds a frame or timeoutMs passes (true = frame
   // waiting). Event driven: nINT (PIN_CAN_INT) falls on "new frame" -> ISR -> FreeRTOS task
@@ -83,6 +86,7 @@ class Tcan4550 {
   uint16_t _kbps = 0;
   uint16_t _extra[MAX_EXTRA_IDS] = {0};
   uint8_t _nExtra = 0;
+  uint8_t _lastPut = 0;
   bool _diagRange = false;
   bool rxPending();
 };

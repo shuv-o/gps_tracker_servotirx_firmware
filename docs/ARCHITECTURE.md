@@ -436,7 +436,10 @@ Honda Insight). Padding (00 / spaces) is skipped; implausible answers are retrie
 ## Car safety (universal plug-in device)
 What the tracker sends on a car's CAN bus, in every mode:
 - detection: listen-only first at each bitrate; no transmit at a bitrate that shows bus
-  errors; then one single-shot `01 00` (functional 0x7DF / 0x18DB33F1), no retransmission
+  errors; then a single-shot `01 00` (functional 0x7DF / 0x18DB33F1), no retransmission. Since
+  1.8.3, only while the car is awake (traffic heard, or driving): if nobody answers, the same
+  question to the engine unit alone (0x7E0 / 0x18DA10F1), and up to 3 tries when the frame lost
+  against the car's own traffic. A car that never answers is then asked only every 5 min
 - running: standard read-only OBD-II requests only (modes 01, 03, 07, 09, 0A; 02 and 06 in
   the on-demand full diagnosis), one request in flight, ISO-TP flow control
 - ignition off: one probe at 60 s, doubling to every 15 min (12 V battery)
@@ -453,7 +456,7 @@ What the tracker sends on a car's CAN bus, in every mode:
 OBD-II over CAN (ISO 15765-4) only, which covers every car sold in the US since 2008 and
 in the EU from about 2008–2010 (Toyota, Honda, BMW, Mercedes, Nissan, Hyundai, VW, Ford, …),
 11- and 29-bit, 250/500 kbit/s. Older K-line (ISO 9141 / KWP2000) and J1850 cars need
-extra transceiver hardware this board does not have.
+extra transceiver hardware this board does not have. `info.obd.reply` tells the owner so.
 
 Standard OBD-II gives powertrain/emissions data (speed, RPM, temperatures, fuel level on
 most cars, faults, VIN, odometer on newer cars). Doors, locks, tyre pressure, exact fuel

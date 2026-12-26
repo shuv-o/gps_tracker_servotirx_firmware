@@ -77,7 +77,7 @@ static void build(Sample& s) {
   s.hdop = l.hdop;
   s.gnssKmh = l.speedKmh;
   obd::State st = obd::state();
-  s.ignKnown = st == obd::State::Running || st == obd::State::IgnOff;
+  s.ignKnown = (st == obd::State::Running || st == obd::State::IgnOff) && obd::ignitionReadable();
   s.ign = st == obd::State::Running;
   s.obdKmh = obd::speedKmh(&s.obdKmhValid);
   // vehicle voltage: OBD ecu_volt only. The board has no vehicle-supply ADC (the modem's
