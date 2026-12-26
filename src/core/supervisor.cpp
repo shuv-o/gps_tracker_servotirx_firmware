@@ -60,6 +60,8 @@ static char s_stall[52];  // task (15) + " @ " + note (31) + NUL
 static int s_mainId = -1;  // Arduino loop task: setup() + supervisor loop (hardware watchdog only)
 static char s_why[32];
 static bool s_stableMarked = false;
+static bool s_otaOffline = false;  // the pending image came while there was no server connection
+static const uint32_t OFFLINE_CONFIRM_S = 24 * 3600;
 static bool s_forcedSafe = false;
 
 static const char* reasonStr(esp_reset_reason_t r) {
@@ -164,6 +166,12 @@ void begin() {
   const esp_partition_t* run = esp_ota_get_running_partition();
   esp_ota_img_states_t st;
   if (esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) s_otaPending = true;
+  nv.begin("sys", false);  // written by the image before: good for this one start only
+  if (nv.getBool("ota_off", false)) {
+    s_otaOffline = s_otaPending;
+    nv.remove("ota_off");
+  }
+  nv.end();
 
   // the loop task was subscribed in startWatchdog(); give it a slot so feed() works
   s_mainId = registerTask("main", 0, false);
@@ -309,8 +317,9 @@ void tick() {
   }
 
   // Unconfirmed OTA image past its deadline -> roll back
-  if (s_otaPending && now > (uint32_t)cfg().ota_confirm_s * 1000UL) {
-    LOGE(TAG, "new firmware not confirmed within %ld s -> ROLLBACK", (long)cfg().ota_confirm_s);
+  const uint32_t confirmS = s_otaOffline ? OFFLINE_CONFIRM_S : (uint32_t)cfg().ota_confirm_s;
+  if (s_otaPending && now > confirmS * 1000UL) {
+    LOGE(TAG, "new firmware not confirmed within %lu s -> ROLLBACK", (unsigned long)confirmS);
     delay(200);
     esp_ota_mark_app_invalid_rollback_and_reboot();
   }
@@ -338,6 +347,14 @@ void markHealthy() {
 }
 
 bool otaPendingVerify() { return s_otaPending; }
+bool otaPendingOffline() { return s_otaPending && s_otaOffline; }
+
+void noteOfflineInstall() {
+  Preferences nv;
+  nv.begin("sys", false);
+  nv.putBool("ota_off", true);
+  nv.end();
+}
 const char* resetReason() { return s_reason; }
 bool abnormalBoot() { return s_abnormal; }
 uint32_t bootCount() { return s_bootCount; }

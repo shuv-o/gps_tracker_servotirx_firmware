@@ -98,12 +98,16 @@ class Session {
   typedef std::function<bool(const uint8_t*, size_t)> Writer;
   // A decrypted message of an established session (UTF-8 JSON object).
   typedef std::function<void(const std::string&)> OnMessage;
+  // A piece of a firmware image, frame kind 0x02 (§14.9, since 1.8.2).
+  typedef std::function<void(uint32_t offset, const uint8_t* p, size_t n)> OnPiece;
 
   Session(Identity& id, Writer w) : _id(id), _write(std::move(w)) {}
   ~Session();
   Session(const Session&) = delete;
   Session& operator=(const Session&) = delete;
 
+  // Without it such frames end the session, as before 1.8.2.
+  void setOnPiece(OnPiece f) { _onPiece = std::move(f); }
   // Feed received bytes. Returns false once the session is closed (closeReason()).
   bool feed(const uint8_t* p, size_t n, const OnMessage& onMsg);
   // Seal and send a JSON message (Ready only).
@@ -139,6 +143,7 @@ class Session {
 
   Identity& _id;
   Writer _write;
+  OnPiece _onPiece;
   FrameReader _rd;
   St _st = St::WaitHello;
   Role _role = Role::None;

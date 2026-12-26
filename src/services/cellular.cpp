@@ -868,7 +868,9 @@ static void task(void*) {
     // stuck (ESP32 UART / driver state, a modem that only a cold start clears). Power the
     // modem off, then reboot the whole tracker. Data waits in the flash queue meanwhile.
     // During a drive it waits for the stop (watch_logic.h).
-    if (mqtt::connected()) lastOnlineMs = millis();
+    // Not while an image a phone brought is being received, waits for parking or is on trial: the
+    // restart would throw it away (E2EE_PROTOCOL §14.9; each of these has its own end).
+    if (mqtt::connected() || ota::phoneBusy() || sup::otaPendingOffline()) lastOnlineMs = millis();
     else if (watch::offlineTooLong(millis(), lastOnlineMs, (uint32_t)cfg().offline_rb_min,
                                    obd::ignitionOn() || ota::vehicleMoving())) {
       LOGE(TAG, "no server connection for %ld min -> modem off, tracker reboot", (long)cfg().offline_rb_min);

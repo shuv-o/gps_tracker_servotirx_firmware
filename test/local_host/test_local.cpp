@@ -177,7 +177,20 @@ static void testHandshake() {
             got[1] == L["a2t_frame1"]["plaintext"].as<std::string>(),
         "app plaintexts == vector");
 
-  // replay of frame 0 (counter is at 2 now) closes the session
+  // a firmware piece shares the counter and arrives with its offset (§14.9)
+  uint32_t pieceAt = 0;
+  Bytes piece;
+  s.setOnPiece([&](uint32_t at, const uint8_t* p, size_t n) {
+    pieceAt = at;
+    piece.assign(p, p + n);
+  });
+  JsonVariantConst fwf = L["a2t_fw_frame2"];
+  Bytes f2 = framedBody(hex(fwf["expect_body_hex"]));
+  CHECK(s.feed(f2.data(), f2.size(), [&](const std::string& m) { got.push_back(m); }) && got.size() == 2,
+        "a piece is not a message");
+  CHECK(pieceAt == fwf["offset"].as<uint32_t>() && piece == hex(fwf["piece_hex"]), "firmware piece == vector");
+
+  // replay of frame 0 (counter is at 3 now) closes the session
   CHECK(!s.feed(f0.data(), f0.size(), [&](const std::string&) {}) && s.state() == Session::St::Closed &&
             !strcmp(s.closeReason(), "aead"),
         "replayed frame closes (aead)");

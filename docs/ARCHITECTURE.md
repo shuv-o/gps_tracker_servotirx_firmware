@@ -50,6 +50,8 @@ src/
     wifiloc*.*          passive ESP32-S3 Wi-Fi scan (no-fix hints + learning samples)
     netloc*.*           no fix: tracker asks geo_url (BeaconDB) for a position, src "net"
     ota.*               firmware download + install (signature / version / standstill checks)
+    ota_phone.h         image a phone brings (§14.9): pieces, hash, when to restart (pure)
+    gnss_filter.h       wrong jumps and weak fixes wait, antenna watch (pure)
     fw_sig.*            pure C++: signed-image verification, version compare, streaming SHA-256
     power.*             parked power saving (CPU 80 MHz while the ignition is off)
     offline_store.*     flash queue while offline: main + priority queue (offline_logic.h: record format, priority, dly)
@@ -372,7 +374,7 @@ bus::publish / publishPrivate ── tap ──> {"t":"data"} to ready sessions 
 | Time | GNSS → network NITZ/CCLK → uptime (`up`) |
 | CAN/OBD | passive listen → probe 500/250 k × 11/29-bit → bus-off recovery → re-detect → chip re-init |
 | Firmware | task heartbeat → panic + core dump (every task's stack; boot event `stall` = task @ breadcrumb); 30 s HW watchdog on every working task, start-up and the supervisor loop → panic + core dump; internal heap < 20 KB or no 4 KB block for 30 s → reboot; no server connection for `offline_rb_min` (30 min since 1.5.3; 6 h before; while driving it waits for the stop, 6 h at most, so the trip is not cut) → modem off + tracker reboot; every recovery action → event `watchdog` (portal: "Watchdog & recovery", acknowledged by staff); crash loop → safe mode (auto-exits after 1 h stable; brownouts from engine cranking do not count); bad OTA → bootloader rollback; last moments before any reset (modem VBAT, 12 V supply, parked/active, CPU clock, modem phase/sleep, Wi-Fi use, heap) written to RTC RAM every second in two CRC-checked slots (`core/last_moments.h`) → next boot event `pre`, and `rtc_kept` when a power-on reset did not lose RTC RAM (supply dip / EN-pin pulse, not a real power loss; 1.1.24) |
-| OTA | signature + newer version + standstill checked before download → 32 KB Range chunks, 3 tries each → size + SHA-256 checked before the slot becomes bootable → reboot in PENDING_VERIFY → confirmed on first MQTT success, else rollback after `ota_confirm_s` (also on crash loops) |
+| OTA | signature + newer version + standstill checked before download → 32 KB Range chunks, 3 tries each → size + SHA-256 checked before the slot becomes bootable → reboot in PENDING_VERIFY → confirmed on first MQTT success, else rollback after `ota_confirm_s` (also on crash loops). By phone without a server connection: 24 h, an authenticated app session counts too, and the `offline_rb_min` restart waits meanwhile |
 
 ## Power (parked)
 The tracker sits on the permanent 12 V supply, so a parked car must not be drained and

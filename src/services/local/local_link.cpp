@@ -21,6 +21,7 @@
 #include "services/local/wifi_link.h"
 #include "services/obd/obd.h"
 #include "services/offline_store.h"
+#include "services/ota.h"
 #include "services/reporter.h"
 
 namespace local {
@@ -181,6 +182,8 @@ static void endSession(Slot& s, bool dropTransport) {
   refreshReady();
 }
 
+static void answerFw(Slot& s, const char* err, uint32_t at);
+
 static void openSession(Slot& s) {
   endSession(s, false);
   Transport t = s.t;
@@ -189,6 +192,12 @@ static void openSession(Slot& s) {
     transportDrop(t);
     return;
   }
+  Slot* slot = &s;
+  s.s->setOnPiece([slot](uint32_t offset, const uint8_t* p, size_t n) {
+    uint32_t at = 0;
+    const char* err = ota::phonePiece(offset, p, n, at);
+    answerFw(*slot, err, at);
+  });
   s.openedMs = s.lastRxMs = millis();
   s.doneMs = 0;
 }
@@ -218,6 +227,9 @@ static void sendBuilt(Slot& s, const char* what, const char* type) {
 
 static void onReady(Slot& s) {
   s_ready++;
+  // A member's app reached the new firmware: enough for an image that came without a server
+  // connection. One that came over the network still has to reach the server itself.
+  if (sup::otaPendingOffline()) sup::markHealthy();
   s_backoffMs = 0;
   s_refuseUntil = 0;
   CNT_INC(local_sessions);
@@ -228,6 +240,7 @@ static void onReady(Slot& s) {
   JsonObject caps = d["caps"].to<JsonObject>();
   caps["wifi"] = true;
   caps["hist"] = true;  // since 1.6.0: "hist" below
+  caps["fw"] = true;    // since 1.8.2: "fw" below
   obd::State st = obd::state();
   caps["obd"] = st != obd::State::Disabled && st != obd::State::NoChip;
   JsonObject live = d["live"].to<JsonObject>();
@@ -352,6 +365,32 @@ static void onHist(Slot& s, JsonObjectConst o) {
   sendJson(s, r);
 }
 
+// §14.9 (since 1.8.2): the app brings a firmware image. Checks and flash: ota.cpp.
+static void answerFw(Slot& s, const char* err, uint32_t at) {
+  JsonDocument r;
+  r["t"] = "fw";
+  if (err) {
+    r["no"] = err;
+  } else {
+    r["at"] = at;
+    if (ota::phoneReady()) r["state"] = "ready";
+  }
+  sendJson(s, r);
+}
+
+static void onFw(Slot& s, JsonObjectConst o) {
+  if (strcmp(o["op"] | "", "begin")) return;
+  fwsig::Signed sig{};
+  uint32_t at = 0;
+  const char* v = o["version"] | "";
+  sig.size = o["size"].is<uint32_t>() ? o["size"].as<uint32_t>() : 0;
+  const bool ok = sig.size && strlcpy(sig.version, v, sizeof sig.version) < sizeof sig.version &&
+                  fwsig::parseHex32(o["sha256"] | "", sig.sha256) &&
+                  e2ee::crypto::b64uDecodeFixed(o["sig"] | "", sig.sig, fwsig::SIG_LEN);
+  const char* err = ok ? ota::phoneBegin(sig, at) : "bad";
+  answerFw(s, err, at);
+}
+
 static void onMessage(Slot& s, const std::string& json) {
   JsonDocument d;
   if (deserializeJson(d, json) || !d.is<JsonObjectConst>()) return;  // ignored (sealed, so it was the app)
@@ -371,6 +410,8 @@ static void onMessage(Slot& s, const std::string& json) {
     onWifi(s, o);
   } else if (!strcmp(t, "hist")) {
     onHist(s, o);
+  } else if (!strcmp(t, "fw")) {
+    onFw(s, o);
   }
   // unknown t: ignored (forward compatible, §14.3)
 }
@@ -457,6 +498,16 @@ static void drainTap() {
   }
 }
 
+// The vehicle is parked and the image is complete: tell the apps, restart into it.
+static void installFw() {
+  JsonDocument r;
+  r["t"] = "fw";
+  r["state"] = "installing";
+  for (Slot& s : s_slots)
+    if (s.s && s.s->state() == Session::St::Ready) sendJson(s, r);
+  ota::phoneInstall();
+}
+
 static void task(void*) {
   s_hb = sup::registerTask("local", 30000);
   bool ble = blelink::begin();
@@ -467,9 +518,10 @@ static void task(void*) {
     drainEvents();
     for (Slot& s : s_slots) serviceSlot(s);
     drainTap();
-    if (ble && millis() - lastTick >= 1000) {
+    if (millis() - lastTick >= 1000) {
       lastTick = millis();
-      blelink::tick();
+      if (ble) blelink::tick();
+      if (ota::phoneDue()) installFw();
     }
     // the step period stays while the app's Wi-Fi AP is up or a session is open (TCP
     // accept / reads are polled by wifilink::poll, handshake / idle timeouts); with

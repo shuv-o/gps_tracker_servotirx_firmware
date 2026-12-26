@@ -40,4 +40,13 @@ bool inProgress();
 // Moving by GNSS or the OBD speed PID (>= 5 km/h); unknown speed counts as stationary.
 bool vehicleMoving();
 uint8_t progress();   // 0..100
+
+// ---- image brought by a member's phone (E2EE_PROTOCOL §14.9, ota_phone.h); local task only.
+// Both return nullptr or the reason code; `at` = next offset wanted.
+const char* phoneBegin(const fwsig::Signed& sig, uint32_t& at);
+const char* phonePiece(uint32_t offset, const uint8_t* p, size_t n, uint32_t& at);
+bool phoneReady();    // complete and checked, waits until the vehicle is parked
+bool phoneBusy();     // being received right now, or ready (any task)
+bool phoneDue();      // ~1/s: ready, parked -> call phoneInstall()
+void phoneInstall();  // restarts the tracker; returns only when the image was refused
 }  // namespace ota

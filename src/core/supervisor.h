@@ -14,7 +14,9 @@
 //  - Last resort for memory: internal heap low for 30 s -> reboot ("low heap")
 //  - Crash-loop detection -> SAFE MODE (only connectivity + OTA + commands run)
 //  - OTA rollback: new firmware must call markHealthy() (MQTT connected)
-//    within ota_confirm_s or the bootloader rolls back to the previous image.
+//    within ota_confirm_s or the bootloader rolls back to the previous image. An image a
+//    phone brought while there was no server connection (E2EE_PROTOCOL §14.9): 24 h, and an
+//    authenticated session with a member's app counts too (services/local).
 #include <Arduino.h>
 #include "core/last_moments.h"
 
@@ -32,6 +34,8 @@ bool safeMode();
 void clearSafeMode();
 void markHealthy();                               // confirms a pending OTA image
 bool otaPendingVerify();
+void noteOfflineInstall();                        // right before the restart into such an image
+bool otaPendingOffline();                         // running it, not confirmed yet
 
 void reboot(const char* why, bool abnormal = false);
 const char* resetReason();

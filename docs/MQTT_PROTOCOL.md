@@ -259,6 +259,12 @@ starts with 1.1.12). Active vs parked time is E2EE-class: sealed `info` only.
 `sv` in view (almanac), `sv_sig` received, `cn0_max` / `cn0_avg` (best 4) C/N0 in dB-Hz.
 Reading: `sv_sig` 0 = no sky view or antenna fault; `cn0_avg` < 25 indoors / covered,
 25-32 weak, >= 32 good. Counts and signal levels only - no satellite ids or directions.
+`ant_fault`:true (since 1.8.2, `services/gnss_filter.h`) = the vehicle drove for 8 min and not
+one satellite was received: antenna plug, cable or supply. Stays until a satellite is received,
+absent otherwise; never raised while parked (garage). It tells the server no more than `rt` and
+the health interval already do about driving. `cnt.gnss_jumps` (since 1.8.2) = positions the
+vehicle could not have reached, held back until three records over 5 s confirmed them (20 s at
+most); a weak fix (2D or HDOP > 4) right after a good one waits up to 8 s for a better one.
 The window enables NMEA on the AT port (`AT+CGNSSPORTSWITCH=0,1`, `AT+CGNSSTST=1` for
 ~2 s); the AT driver treats `$` lines as URCs and only GSV is parsed - positions in
 GGA/RMC are never parsed, logged or sent.
@@ -329,7 +335,7 @@ Pure logic: `src/drivers/led_logic.h` (`netLed`, `ReportGate`), host test `test/
 | `watchdog` | since 1.1.7, one per recovery action (at most one per `src`+`act` per 10 min; `n` = how often it happened since the previous event): src `modem` act `self_reboot` / `reattach` (L1) / `radio_cycle` (L2) / `soft_reset` (L3) / `hard_reset` (L4, RESET pin) / `power_cycle` (L5) / `stuck` (ignores AT, RESET and PWRKEY: only removing power helps - the board has no switch on the modem supply) / `no_power_on`; src `can` act `bus_off` / `reinit` / `chip_reset` (TCAN4550 back to register defaults, e.g. a supply dip: its sleep timer is disabled again and OBD re-detects) / `silent` (since 1.1.9: the CAN chip does not answer while GNSS shows the vehicle driving for 2 min - VSUP should be there, so chip or wiring fault) / `fault` (why = the chip's fault flags; since 1.1.9 a lone UVSUP is reported only if the chip is still powered 3 s later - a dip while plugged in, e.g. cranking; when VSUP is gone it was an unplug: `vehicle_power` `absent` instead, and UVSUP latched while the chip powers up is ignored: UVSUP VSUP undervoltage, UVIO 3.3 V undervoltage, TSD thermal shutdown, WDTO chip watchdog, WKERR wake error, SMS slept because of a fault); src `mcu` act `test` (console `selftest report`, also sends an `error`) / `low_heap` / `stack_low` (why = task name; a firmware fix is needed) / `no_psram`; why = short text. Occurrences are counted in RTC memory and the event goes straight into the flash queue, so neither a reset nor an outage loses them (a power loss does). |
 | `error` | since 1.1.7: every firmware error log line (LOGE), as tag + msg = the message **template** (the format string; values are never sent - they may be private), n = occurrences; same rate limit and durability as `watchdog`. The console lists them under "Watchdog & recovery". ESP32 resets (panic, task watchdog, stall, low heap, offline too long) are reported by the next `boot` event (`rst`, `stall`, `why`). Ops data, no location. The portal console lists them under "Watchdog & recovery" for staff to acknowledge. |
 | `mqtt_cred` | state `confirmed` / `rolled_back` (remote password change, see *Provisioning*) |
-| `ota` | state start/progress/installed/failed, pct, err |
+| `ota` | state start/progress/installed/failed, pct, err; since 1.8.2 `via`:"phone" when a member's phone brought the image (E2EE_PROTOCOL §14.9; no `progress`) |
 | `ota_confirmed` | new firmware passed its health check (rollback cancelled) |
 | `dtc_clear`, `reboot` | – |
 | `e2ee_released` | since 1.3.0: the tracker forgot its owner after `release <org>` (staff release); `info.e2ee.paired` is false again, the identity and pairing code are unchanged |
@@ -878,6 +884,10 @@ Images must be **signed** with the offline firmware signing key (web portal
    `pct`, `version`, `signed`, `err`), reboots into the new image and confirms it (`ota_confirmed`)
    once MQTT works. If the new image cannot reach MQTT within `ota_confirm_s` (or crashes
    / resets before that), the bootloader **rolls back automatically** to the previous firmware.
+5. **Through a phone** (since 1.8.2, web portal `docs/E2EE_PROTOCOL.md` §14.9): a member's app next
+   to the tracker hands the same signed image over by Bluetooth. Same checks; it may be received
+   while driving and is installed when parked. An image that came while the tracker had no server
+   connection for 10 min has 24 h, and an authenticated app session confirms it like MQTT does.
 
 **Board identity (`hw`) is part of the signature** (`HW_REVISION` in `include/fw_version.h`):
 a tracker installs only images signed for its own `hw`. Firmware 1.3.1 renamed the board

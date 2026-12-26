@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <string>
 #include "services/gnss_aid.h"
+#include "services/gnss_filter.h"
 #include "services/gnss_sky.h"
 static int fails = 0, n = 0;
 static void check(bool c, const char* what) { n++; if (!c) { fails++; std::printf("FAIL %s\n", what); } }
@@ -80,7 +81,88 @@ static void aid() {
   }
 }
 
+// 1 deg of latitude = 111195 m
+static double north(double m) { return 23.8 + m / 111195.0; }
+
+static void testFilter() {
+  using F = gnss::FixFilter;
+  {
+    F f;
+    check(f.feed(1000, north(0), 90.4, 60, false), "first fix");
+    for (int i = 1; i <= 20; i++) check(f.feed(1000 + i * 1000, north(i * 16.7), 90.4, 60, false), "steady drive");
+    check(!f.feed(22000, north(334 + 900), 90.4, 60, false) && f.jumping(), "900 m in 1 s waits");
+    check(f.feed(23000, north(334 + 50), 90.4, 60, false) && !f.jumping(), "back on the road at once");
+  }
+  {
+    F f;
+    f.feed(1000, north(0), 90.4, 0, false);
+    check(!f.feed(3000, north(5000), 90.4, 40, false), "a real move waits");
+    check(!f.feed(5000, north(5022), 90.4, 40, false), "second");
+    check(!f.feed(7000, north(5044), 90.4, 40, false), "third, but only 4 s");
+    check(f.feed(9000, north(5066), 90.4, 40, false), "confirmed over 6 s");
+    check(f.feed(10000, north(5077), 90.4, 40, false), "goes on from there");
+  }
+  {
+    F f;  // every record somewhere else: never held for more than MAX_HOLD_MS
+    f.feed(1000, north(0), 90.4, 0, false);
+    uint32_t t = 2000;
+    int i = 1;
+    while (!f.feed(t, north((i & 1 ? 3000 : -3000) * i), 90.4, 0, false) && t < 90000) t += 2000, i++;
+    check(t - 2000 >= F::MAX_HOLD_MS && t - 2000 <= F::MAX_HOLD_MS + 2000, "hold is bounded");
+  }
+  {
+    F f;
+    f.feed(1000, north(0), 90.4, 0, false);
+    check(f.feed(1000 + F::GAP_MS + 1, north(40000), 90.4, 0, false), "after a gap nothing is compared");
+  }
+  {
+    F f;
+    f.feed(1000, north(0), 90.4, 30, false);
+    check(!f.feed(2000, north(8), 90.4, 30, true), "weak right after a good one waits");
+    check(!f.jumping(), "that is no jump");
+    check(f.feed(1000 + F::WEAK_WAIT_MS, north(60), 90.4, 30, true), "but not for long");
+    check(f.feed(10000, north(68), 90.4, 30, true), "weak after weak is all there is");
+  }
+  {
+    F f;  // millis() wraps after 49 days
+    f.feed(0xFFFFFF00u, north(0), 90.4, 60, false);
+    check(f.feed(0x00000100u, north(9), 90.4, 60, false), "clock wrap");
+    f.feed(0x00000200u, 23.8, 179.9999, 60, false);
+  }
+  {
+    F f;
+    f.feed(1000, 0, 179.99999, 60, false);
+    check(f.feed(2000, 0, -179.99999, 60, false), "date line");
+  }
+  check(F::weak(2, 1.0f) && F::weak(3, 4.5f) && !F::weak(3, 2.0f), "what is weak");
+}
+
+static void testAntenna() {
+  using A = gnss::AntennaWatch;
+  A a;
+  uint32_t t = 0;
+  for (; t < A::FAULT_MS; t += 30000) a.sample(t, true, 0, true);
+  check(!a.fault(), "not before 8 min");
+  a.sample(t, true, 0, true);
+  check(a.fault(), "8 min of driving, nothing received");
+  a.sample(t + 60000, true, 0, false);
+  check(a.fault(), "stays while parked");
+  a.sample(t + 90000, true, 3, false);
+  check(!a.fault(), "one satellite clears it");
+  A g;
+  for (t = 0; t < 3600000; t += 30000) g.sample(t, true, 0, false);
+  check(!g.fault(), "an hour in a garage is no fault");
+  A n;
+  for (t = 0; t < 3600000; t += 30000) n.sample(t, false, 0, true);
+  check(!n.fault(), "no answer from the modem is no fault");
+  A s;
+  for (t = 0; t < 3600000; t += 200000) s.sample(t, true, 0, true);
+  check(!s.fault(), "samples far apart");
+}
+
 int main() {
+  testFilter();
+  testAntenna();
   sky::Collector c;
   check(!c.summary().valid, "nothing seen");
   check(c.add(nmea("GPGSV,2,1,07,02,45,120,38,05,30,200,31,12,10,040,,15,60,300,42").c_str()), "GPS msg 1");

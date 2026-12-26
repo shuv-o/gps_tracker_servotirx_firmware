@@ -12,6 +12,7 @@
 #include "services/gnss.h"
 #include "services/mqtt_client.h"
 #include "services/obd/obd.h"
+#include "services/ota_phone.h"
 #include "services/uplink/wifi_net.h"
 
 namespace ota {
@@ -24,6 +25,23 @@ static volatile uint8_t s_pct = 0;
 
 bool inProgress() { return s_busy; }
 uint8_t progress() { return s_pct; }
+
+// Only one image at a time goes into the spare partition: s_mx guards who writes it.
+static SemaphoreHandle_t mx() {
+  static SemaphoreHandle_t m = xSemaphoreCreateMutex();
+  return m;
+}
+struct Guard {
+  Guard() { xSemaphoreTake(mx(), portMAX_DELAY); }
+  ~Guard() { xSemaphoreGive(mx()); }
+};
+struct PartitionFlash : PhoneImage::Flash {
+  bool begin(uint32_t size) override { return Update.begin(size); }
+  bool write(const uint8_t* p, size_t n) override { return Update.write(const_cast<uint8_t*>(p), n) == n; }
+  void abort() override { Update.abort(); }
+};
+static PartitionFlash s_flash;
+static PhoneImage s_phone(s_flash);
 
 // Same shape as every other event (bus::event): {"ts","up","ev":"ota","d":{state,pct,...}}.
 static void notify(AtChannel& at, const char* state, const char* extra) {
@@ -132,7 +150,20 @@ bool run(AtChannel& at, const Request& req, String& err) {
     LOGW(TAG, "refused: %s", err.c_str());
     return false;
   }
-  s_busy = true;
+  bool phone;
+  {
+    Guard g;
+    phone = s_phone.ready() || s_phone.receiving(millis());
+    if (!phone) {
+      s_phone.drop();  // half an image nobody continues
+      s_busy = true;
+    }
+  }
+  if (phone) {
+    err = "a phone is bringing an update";
+    notify(at, "refused", "\"err\":\"a phone is bringing an update\"");
+    return false;
+  }
   s_pct = 0;
   led::forceOta();
   LOGI(TAG, "start %s (%s)", req.url, req.hasSig ? "signed" : "unsigned, console");
@@ -237,6 +268,94 @@ bool run(AtChannel& at, const Request& req, String& err) {
   delay(1500);
   sup::reboot("ota installed");
   return true;
+}
+
+// ------------------------------------------------------------------ brought by a phone (§14.9)
+static InstallGate s_gate;
+static ServerContact s_server;
+static volatile bool s_phoneBusy = false;
+
+static void phoneEvent(const char* state, const char* version, const char* err) {
+  char d[120];
+  snprintf(d, sizeof d, "{\"state\":\"%s\",\"version\":\"%s\",\"via\":\"phone\"%s%s%s}", state, version,
+           err ? ",\"err\":\"" : "", err ? err : "", err ? "\"" : "");
+  bus::event("ota", d);
+}
+
+const char* phoneBegin(const fwsig::Signed& sig, uint32_t& at) {
+  const size_t nKeys = sizeof(FW_SIGNING_KEYS) / sizeof(FW_SIGNING_KEYS[0]);
+  if (!fwsig::verifySignature(FW_NAME, HW_REVISION, sig, FW_SIGNING_KEYS, nKeys)) return "sig";
+  bool ok = false;
+  const int c = fwsig::compareVersion(sig.version, FW_VERSION, &ok);
+  if (!ok) return "bad";
+  if (c <= 0) return "old";
+  Guard g;
+  if (s_busy) return "busy";
+  const char* err = s_phone.begin(sig, millis(), at);
+  if (!err && !at) {
+    s_gate.reset();
+    phoneEvent("start", sig.version, nullptr);
+  }
+  LOGI(TAG, "firmware %s from a phone: %s, at %lu of %lu", sig.version, err ? err : "ok", (unsigned long)at,
+       (unsigned long)sig.size);
+  return err;
+}
+
+const char* phonePiece(uint32_t offset, const uint8_t* p, size_t n, uint32_t& at) {
+  Guard g;
+  if (s_busy) return "busy";
+  const char* err = s_phone.piece(offset, p, n, millis(), at);
+  if (err && strcmp(err, "bad")) {
+    CNT_INC(ota_fail);
+    LOGE(TAG, "firmware from a phone: %s", err);
+    phoneEvent("failed", s_phone.version(), err);
+  }
+  if (!err && s_phone.ready()) LOGI(TAG, "firmware %s complete and checked, waits until parked", s_phone.version());
+  return err;
+}
+
+bool phoneReady() {
+  Guard g;
+  return s_phone.ready();
+}
+
+bool phoneBusy() { return s_phoneBusy; }
+
+bool phoneDue() {
+  const uint32_t now = millis();
+  s_server.step(now, mqtt::connected());
+  bool ready;
+  {
+    Guard g;
+    ready = s_phone.ready();
+    s_phoneBusy = ready || s_phone.receiving(now);
+  }
+  if (!ready) return false;
+  const obd::State st = obd::state();
+  const bool parked = s_gate.step(now, vehicleMoving(), st == obd::State::Running || st == obd::State::IgnOff,
+                                  obd::ignitionOn());
+  return parked && s_server.known(now);
+}
+
+void phoneInstall() {
+  {
+    Guard g;
+    if (!s_phone.ready()) return;
+    if (!Update.end(true)) {
+      LOGE(TAG, "firmware from a phone refused: %s", Update.errorString());
+      s_phone.drop();
+      CNT_INC(ota_fail);
+      phoneEvent("failed", s_phone.version(), "image");
+      return;
+    }
+    s_phone.taken();
+  }
+  if (s_server.gone(millis())) sup::noteOfflineInstall();
+  CNT_INC(local_fw);
+  LOGI(TAG, "firmware %s from a phone installed, restarting", s_phone.version());
+  phoneEvent("installed", s_phone.version(), nullptr);
+  delay(1500);  // the app's last message and the event (queue -> flash) get out
+  sup::reboot("ota installed");
 }
 
 }  // namespace ota

@@ -6,6 +6,7 @@
 #include "core/config.h"
 #include "core/counters.h"
 #include "services/gnss_aid.h"
+#include "services/gnss_filter.h"
 #include "services/gnss_fresh.h"
 #include "core/deadline.h"
 #include "core/log.h"
@@ -32,6 +33,9 @@ static uint8_t s_errStreak = 0;
 static uint32_t s_nextPollMs = 0;
 static uint32_t s_lastLbsMs = 0;
 static Aid s_aid;                     // when to download assistance data / cold start (gnss_aid.h)
+static FixFilter s_filter;            // jumps and weak fixes wait (gnss_filter.h)
+static AntennaWatch s_antenna;        // a long drive without one satellite
+static volatile bool s_antFault = false;
 static bool s_lbsUnsupported = false;
 static bool s_lastFromNet = false;    // src Last holds a dropped network position, not a GNSS point
 static double s_prevLat = 0, s_prevLon = 0;
@@ -141,8 +145,10 @@ static bool parseInfo(const char* v, LocInfo& f) {
   return f.lat != 0 || f.lon != 0;
 }
 
-// Active antennas need DC on the RF line (modem VAUX through a bias-T on the board).
-// Passive antennas must NOT get DC -> default off.
+// Active antennas need DC on the RF line. Boards of 2026-12 feed RF2 through a bias-T from their
+// own 3.3 V regulator, switched by GNSS_PWRCTL: on with the engine, VAUX is not connected there.
+// The commands stay for a board that uses VAUX; "ant" says what is configured, not that the
+// antenna works - see AntennaWatch.
 static bool s_antBias = false;
 static void applyAntenna(AtChannel& at) {
   const Config& c = cfg();
@@ -436,11 +442,29 @@ void step(AtChannel& at, bool netOnline) {
   // sky view: why there is no fix (no satellites / weak signal / good signal, wait). Not
   // in live mode - the 2 s window would delay the 1 s positions someone is watching.
   if (!power::live() && (!s_skyMs || now - s_skyMs >= (fix ? SKY_FIX_MS : driving() ? SKY_DRIVE_MS : SKY_NOFIX_MS))) {
-    if (sampleSky(at) && !fix) s_aid.sky(millis(), s_sky);  // s_sky: written by this task only
+    const bool sampled = sampleSky(at);
+    if (sampled && !fix) s_aid.sky(millis(), s_sky);  // s_sky: written by this task only
+    if (sampled) s_antenna.sample(millis(), true, s_sky.withSignal, driving());
+    if (s_antenna.fault() && !s_antFault) LOGW(TAG, "driving for minutes and no satellite received: check the antenna");
+    s_antFault = s_antenna.fault();
     now = millis();
   }
 
   if (fix) {
+    bool obdOk;
+    const float kmh = obd::speedKmh(&obdOk);
+    s_antenna.received();
+    s_antFault = false;
+    const bool weak = FixFilter::weak(f.fixMode, f.hdop);
+    const bool wasJumping = s_filter.jumping();
+    if (!s_filter.feed(now, f.lat, f.lon, obdOk ? kmh : f.speedKmh, weak)) {
+      // the position before stays for a few seconds; look again soon, nothing else reacts
+      if (s_filter.jumping() && !wasJumping) CNT_INC(gnss_jumps);
+      clockx::set(f.fixEpoch, clockx::GNSS);
+      s_hold.live();
+      s_nextPollMs = after(power::live() ? 1000 : FixHold::RECHECK_MS);
+      return;
+    }
     clockx::set(f.fixEpoch, clockx::GNSS);  // live record (time advancing): a good time source
     Lock l;
     s_hold.live();
@@ -469,7 +493,7 @@ void step(AtChannel& at, bool netOnline) {
     s_loc.speedKmh = f.speedKmh;
     s_loc.course = f.course;
     s_loc.hdop = f.hdop;
-    s_loc.accuracyM = f.hdop * 5.0f;  // rough CEP estimate
+    s_loc.accuracyM = f.hdop * (f.fixMode < 3 ? 10.0f : 5.0f);  // rough CEP estimate, 2D is worse
     s_loc.sats = f.sats;
     s_loc.fixMode = f.fixMode;
     s_loc.fixEpoch = f.fixEpoch ? f.fixEpoch : clockx::now();
@@ -552,6 +576,7 @@ void toJson(JsonObject o) {
   wifiloc::toJson(o);  // AP count and scan age only - BSSIDs go into the sealed loc
   netloc::toJson(o);   // enabled, last outcome / HTTP status / age - never the position
   o["ant"] = s_antBias ? "active" : "passive";
+  if (s_antFault) o["ant_fault"] = true;  // since 1.8.2
   // sky view (counts and signal levels only - no satellite ids or directions)
   sky::Summary sk;
   uint32_t skyMs;
@@ -593,7 +618,8 @@ void print(Print& out) {
   out.printf("  no-fix %lu s  TTFF %lu s  odometer %.2f km  AGNSS %s  LBS %s\n", (unsigned long)l.noFixSec,
              (unsigned long)(l.ttffMs / 1000), red ? 0.0 : l.odometerKm, l.assisted ? "used" : "no",
              s_lbsUnsupported ? "unsupported" : "available");
-  out.printf("  antenna %s (VAUX bias %s)\n", cfg().gnss_ant_active ? "active" : "passive", s_antBias ? "ON" : "off");
+  out.printf("  antenna %s (VAUX %s)%s\n", cfg().gnss_ant_active ? "active" : "passive", s_antBias ? "on" : "off",
+             s_antFault ? "  PROBLEM: no satellite received while driving" : "");
   {
     sky::Summary sk;
     uint32_t skyMs;

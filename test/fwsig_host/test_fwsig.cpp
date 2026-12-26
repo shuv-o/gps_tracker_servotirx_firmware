@@ -10,6 +10,7 @@
 #include <vector>
 #include "services/e2ee/e2ee_crypto.h"
 #include "services/fw_sig.h"
+#include "services/ota_phone.h"
 
 static int fails = 0, checks = 0;
 #define CHECK(c, what)                                   \
@@ -24,7 +25,88 @@ static std::vector<uint8_t> unhex(const std::string& h) {
   return o;
 }
 
+struct FakeFlash : ota::PhoneImage::Flash {
+  std::vector<uint8_t> data;
+  uint32_t size = 0;
+  int begun = 0, aborted = 0;
+  bool room = true, writes = true;
+  bool begin(uint32_t n) override { size = n; data.clear(); begun++; return room; }
+  bool write(const uint8_t* p, size_t n) override { if (writes) data.insert(data.end(), p, p + n); return writes; }
+  void abort() override { aborted++; data.clear(); }
+};
+
+static fwsig::Signed signedFor(const std::vector<uint8_t>& img, const char* version) {
+  fwsig::Signed s{};
+  strncpy(s.version, version, sizeof s.version - 1);
+  s.size = (uint32_t)img.size();
+  fwsig::Sha256Stream h;
+  h.update(img.data(), img.size());
+  h.finish(s.sha256);
+  return s;
+}
+
+static bool is(const char* got, const char* want) { return got && !strcmp(got, want); }
+
+static void testPhoneImage() {
+  std::vector<uint8_t> img(10000);
+  for (size_t i = 0; i < img.size(); i++) img[i] = (uint8_t)(i * 7);
+  const auto sig = signedFor(img, "1.8.2");
+  FakeFlash fl;
+  ota::PhoneImage p(fl);
+  uint32_t at = 99;
+  CHECK(is(p.piece(0, img.data(), 10, 0, at), "bad"), "piece before begin");
+  CHECK(!p.begin(sig, 0, at) && at == 0 && fl.size == 10000, "begin");
+  CHECK(p.receiving(1000) && !p.ready(), "receiving");
+  CHECK(!p.piece(0, img.data(), 4096, 1000, at) && at == 4096, "first piece");
+  CHECK(is(p.piece(0, img.data(), 4096, 1000, at), "bad"), "same piece twice");
+  CHECK(is(p.piece(4096, img.data(), 0, 1000, at), "bad"), "empty piece");
+  CHECK(is(p.piece(4096, img.data(), 4097, 1000, at), "bad"), "piece too long");
+  CHECK(!p.receiving(1000 + ota::PhoneImage::STALE_MS), "nobody goes on: another way may take over");
+  CHECK(!p.begin(sig, 200000, at) && at == 4096 && fl.begun == 1, "the same image goes on");
+  CHECK(!p.piece(4096, img.data() + 4096, 4096, 200000, at), "second piece");
+  CHECK(is(p.piece(8192, img.data() + 4096, 1809, 200000, at), "bad"), "beyond the signed size");
+  CHECK(!p.piece(8192, img.data() + 8192, 1808, 200000, at) && at == 10000 && p.ready(), "complete and checked");
+  CHECK(fl.data == img, "flash holds the image");
+  CHECK(!p.begin(sig, 300000, at) && at == 10000 && p.ready(), "begin again: still there");
+  CHECK(is(p.piece(10000, img.data(), 1, 300000, at), "bad"), "nothing more is taken");
+
+  auto other = img;
+  other[5] ^= 1;
+  CHECK(!p.begin(signedFor(other, "1.8.3"), 300000, at) && at == 0 && fl.aborted == 1 && !p.ready(), "another image");
+  for (uint32_t o = 0; o < 8192; o += 4096) p.piece(o, img.data() + o, 4096, 300000, at);
+  CHECK(is(p.piece(8192, img.data() + 8192, 1808, 300000, at), "hash") && !p.ready() && fl.data.empty(), "wrong bytes");
+  CHECK(is(p.piece(0, img.data(), 10, 300000, at), "bad"), "and it starts over");
+
+  CHECK(!p.begin(sig, 0, at), "again");
+  fl.writes = false;
+  CHECK(is(p.piece(0, img.data(), 100, 0, at), "flash") && !p.receiving(0), "write error");
+  fl.room = false;
+  CHECK(is(p.begin(sig, 0, at), "flash") && !p.receiving(0), "no room");
+}
+
+static void testInstallRules() {
+  using G = ota::InstallGate;
+  G g;
+  CHECK(!g.step(0, true, true, true), "driving");
+  CHECK(!g.step(1000, false, true, true), "engine on at a red light");
+  CHECK(!g.step(2000, false, true, false), "just parked");
+  CHECK(!g.step(5000, true, true, false) && !g.step(6000, false, true, false), "being towed starts it again");
+  CHECK(!g.step(15000, false, true, false) && g.step(16000, false, true, false), "parked for 10 s");
+  G u;
+  CHECK(!u.step(0, false, false, false) && !u.step(30000, false, false, false) && u.step(60000, false, false, false),
+        "without vehicle data 60 s");
+  ota::ServerContact c;
+  c.step(1000, false);
+  CHECK(!c.known(1000) && !c.gone(1000), "right after the start nobody knows");
+  CHECK(c.known(600000) && c.gone(600000), "10 min without a server");
+  c.step(700000, true);
+  CHECK(c.known(700001) && !c.gone(700001), "connected");
+  CHECK(!c.gone(1299999) && c.gone(1300000), "gone again after 10 min");
+}
+
 int main(int argc, char** argv) {
+  testPhoneImage();
+  testInstallRules();
   std::ifstream f(argv[1]);
   std::stringstream ss;
   ss << f.rdbuf();

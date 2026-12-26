@@ -56,7 +56,7 @@ void tick() {
     if (!b) LOGI(TAG, "%s", p ? "parked: slow polling, modem may sleep" : "active");
   }
   if (s_liveOn && !live()) s_liveOn = false;
-  bool want = parked() && cfg().pwr_eco && !ota::inProgress();
+  bool want = parked() && cfg().pwr_eco && !ota::inProgress() && !ota::phoneBusy();
   if (want == s_eco) return;
   if (setCpuFrequencyMhz(want ? ECO_MHZ : FULL_MHZ)) {
     s_eco = want;

@@ -165,15 +165,22 @@ bool Session::feed(const uint8_t* p, size_t n, const OnMessage& onMsg) {
 
 bool Session::onBody(const Bytes& body, const OnMessage& onMsg) {
   if (_st == St::Ready) {
-    if (body[0] != 0x01 || body.size() < 1 + c::TAG_LEN) return fail(nullptr, "proto");
+    const bool piece = body[0] == 0x02 && _onPiece;
+    if ((body[0] != 0x01 && !piece) || body.size() < 1 + c::TAG_LEN) return fail(nullptr, "proto");
     uint8_t n[12];
     nonceFor(_ctrRecv, n);
     c::Tlv aad(L_FRAME);
-    aad.str("a2t");
+    aad.str(piece ? "a2t-fw" : "a2t");
     Bytes pt;
     if (!c::aeadDecrypt(_kRecv, n, body.data() + 1, body.size() - 1, aad.data(), aad.size(), pt))
       return fail(nullptr, "aead");
     _ctrRecv++;
+    if (piece) {
+      if (pt.size() < 5) return fail(nullptr, "proto");
+      const uint32_t at = (uint32_t)pt[0] << 24 | (uint32_t)pt[1] << 16 | (uint32_t)pt[2] << 8 | pt[3];
+      _onPiece(at, pt.data() + 4, pt.size() - 4);
+      return _st != St::Closed;
+    }
     std::string s((const char*)pt.data(), pt.size());
     c::wipe(pt);
     onMsg(s);

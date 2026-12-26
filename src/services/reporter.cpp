@@ -447,7 +447,7 @@ static void updateLed() {
   LocInfo l;
   gnss::snapshot(l);
   ledlogic::Inputs in;
-  in.ota = ota::inProgress();
+  in.ota = ota::inProgress() || ota::phoneBusy();
   in.safeMode = sup::safeMode();
   in.immob = immob::level();
   in.net = ledNet(n.phase);
