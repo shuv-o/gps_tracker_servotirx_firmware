@@ -39,4 +39,5 @@ sdkconfig.fleet_tracker_idf.old
 soak-logs/
 test/car_host/build/
 test/obd_host/build/
+test/start_host/build/
 test/at_host/build/
