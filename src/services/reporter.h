@@ -4,6 +4,7 @@
 //   loc    : every rpt_move_s while moving / rpt_park_s parked, plus after
 //            rpt_dist_m metres or a heading change of rpt_head_deg (corners);
 //            every rpt_live_s in live mode (live map open, command "live <s>")
+//            and for rpt_start_s from the first movement of a drive (start_logic.h)
 //   obd    : every rpt_obd_s while the ignition is on
 //   dtc    : whenever the code list changes
 //   health : every rpt_health_s (device telemetry for improvement work)

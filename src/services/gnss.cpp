@@ -391,7 +391,7 @@ void step(AtChannel& at, bool netOnline) {
     // parked: each poll wakes the modem from sleep - poll slowly (towing still seen)
     int32_t every = cfg().gnss_poll_s;
     if (power::parked() && cfg().gnss_park_s > every) every = cfg().gnss_park_s;
-    if (power::live()) every = 1;  // live map watched: fresh fix every report (report::live)
+    if (power::fastGnss()) every = 1;  // live map watched or a drive begins
     s_nextPollMs = after(every * 1000UL);
   }
   if (!ensureEngine(at)) { s_nextPollMs = after(30000); return; }
@@ -435,13 +435,13 @@ void step(AtChannel& at, bool netOnline) {
     // One bad record: look again soon. Nothing else reacts yet - no sky sample, no AGPS /
     // Wi-Fi / cell fallback, the position stays.
     if (cfg().gnss_poll_s * 1000UL > FixHold::RECHECK_MS || power::parked()) s_nextPollMs = after(FixHold::RECHECK_MS);
-    if (power::live()) s_nextPollMs = after(1000);
+    if (power::fastGnss()) s_nextPollMs = after(1000);
     return;
   }
 
   // sky view: why there is no fix (no satellites / weak signal / good signal, wait). Not
   // in live mode - the 2 s window would delay the 1 s positions someone is watching.
-  if (!power::live() && (!s_skyMs || now - s_skyMs >= (fix ? SKY_FIX_MS : driving() ? SKY_DRIVE_MS : SKY_NOFIX_MS))) {
+  if (!power::fastGnss() && (!s_skyMs || now - s_skyMs >= (fix ? SKY_FIX_MS : driving() ? SKY_DRIVE_MS : SKY_NOFIX_MS))) {
     const bool sampled = sampleSky(at);
     if (sampled && !fix) s_aid.sky(millis(), s_sky);  // s_sky: written by this task only
     if (sampled) s_antenna.sample(millis(), true, s_sky.withSignal, driving());
@@ -462,7 +462,7 @@ void step(AtChannel& at, bool netOnline) {
       if (s_filter.jumping() && !wasJumping) CNT_INC(gnss_jumps);
       clockx::set(f.fixEpoch, clockx::GNSS);
       s_hold.live();
-      s_nextPollMs = after(power::live() ? 1000 : FixHold::RECHECK_MS);
+      s_nextPollMs = after(power::fastGnss() ? 1000 : FixHold::RECHECK_MS);
       return;
     }
     clockx::set(f.fixEpoch, clockx::GNSS);  // live record (time advancing): a good time source

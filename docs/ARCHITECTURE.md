@@ -82,6 +82,7 @@ src/
 test/e2ee_host/         host tests: vectors (test_e2ee) + engine handlers (test_engine), run.sh
 test/alerts_host/       host test of the alert engine (test_alerts), run.sh
 test/diag_host/         host test of the diagnosis (simulated 2-ECU vehicle, truncation, gate), run.sh
+test/start_host/        host test of the start of a drive (positions every second), run.sh
 test/immob_host/        host test of the immobilizer state machine, run.sh
 test/fwsig_host/        host test of signed OTA (shared vector "firmware") + tools/fw_sign.py cross-check
 test/local_host/        host test of the local link (shared vector "local", handshake, roles, tamper)
@@ -371,8 +372,8 @@ bus::publish / publishPrivate ── tap ──> {"t":"data"} to ready sessions 
 | MQTT | at once on a new data session, then 3 s → 1 min with jitter (3 min after 10 failures) → fallback broker after 3 failures. TLS time 45 s first, then 75 s (2G: 150 / 300 s). From the 2nd failure the network is checked: DNS or the HTTP check without answer → escalation; both fine = broker side, no modem reset, but on LTE 2G is tried once an hour after 6 failures (3 on a weak signal: small packets pass where a TLS handshake does not) |
 | Server link (1.7.0) | mobile data → after 60 s without server a saved Wi-Fi → mobile data again when it answers (asked after 10-60 min) or the Wi-Fi is gone. The AT wait hook (`onAtWait`) keeps the Wi-Fi and outgoing messages going while the modem blocks the cell task |
 | Data | RAM queue → flash queue (main + priority for alerts/driving events/DTCs, each drops its own oldest; sized from the partition) → replay on reconnect, priority first, `dly` marker on late records |
-| GNSS aid (1.8.1, `services/gnss_aid.h`) | AGPS data after `agnss_after_s` without fix, every 2 h, at once after a cold start and when the ignition goes on without a fix (data > 30 min old); failures 5 → 120 min. Cold start only for a stuck engine: ≥ 5 satellites ≥ 30 dB-Hz for 10 min and no fix, at most every 6 h - never for a missing sky (until 1.8.0: after any 30 min without fix, which erased the data of cars parked indoors) |
-| Start of a drive (1.8.1) | Leaving the parked state polls GNSS at once; `loc` is sent at once on ignition on and on the first fix. Driving without a fix: tower / network estimate every 60 s (standing: 300 s), which replaces the last fix as soon as that lies outside its circle |
+| GNSS aid (1.8.1, `services/gnss_aid.h`) | AGPS data after `agnss_after_s` without fix, every 2 h (since 1.8.5 every hour with the ignition off, so that a drive does not begin with a download), at once after a cold start and when the ignition goes on without a fix (data > 75 min old); failures 5 → 120 min. Cold start only for a stuck engine: ≥ 5 satellites ≥ 30 dB-Hz for 10 min and no fix, at most every 6 h - never for a missing sky (until 1.8.0: after any 30 min without fix, which erased the data of cars parked indoors) |
+| Start of a drive (1.8.1) | Leaving the parked state polls GNSS at once; `loc` is sent at once on ignition on and on the first fix. Driving without a fix: tower / network estimate every 60 s (standing: 300 s), which replaces the last fix as soon as that lies outside its circle. Since 1.8.5: a parked car whose bus talks again after 60 s of silence is asked every 5 s for 2 min (20 s before) and counts as not parked meanwhile, so GNSS and modem are ready (`WakePace`, listening only wakes nobody); the ignition is reported before the car's details are read (VIN etc., seconds); GNSS every second for the first minute; positions every second for `rpt_start_s` from the first movement (`services/start_logic.h`) |
 | Location | GNSS → AGNSS assist → cell-tower LBS → last known (flash) + cell IDs in every message |
 | Time | GNSS → network NITZ/CCLK → uptime (`up`) |
 | CAN/OBD | passive listen → probe 500/250 k × 11/29-bit → bus-off recovery → re-detect → chip re-init |
@@ -384,7 +385,7 @@ The tracker sits on the permanent 12 V supply, so a parked car must not be drain
 parked control units must not be woken:
 - **CAN**: ignition off = listen-only (no transmit). Probes wake ECUs, so they back off:
   `obd_off_probe_s` (60 s) doubling to `obd_off_max_s` (15 min); bus traffic (doors, key)
-  or GNSS movement probes at once (≥ 20 s apart).
+  or GNSS movement probes at once (≥ 20 s apart; ≥ 5 s for 2 min after a silent car woke up).
 - **CPU**: `pwr_eco` = 1 → 80 MHz after 2 min ignition off without movement (APB stays
   80 MHz, so UART / SPI / Wi-Fi are unaffected); 240 MHz again as soon as OBD sees the
   ignition, GNSS sees movement or an OTA starts (`services/power.*`, `status` shows it).

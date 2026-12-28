@@ -10,6 +10,9 @@
 //    no fix. No sky (garage, indoors) is never a reason;
 //  - assistance again at once after a cold start, and when the ignition goes on without a fix
 //    and the data is older than DRIVE_MS (ephemeris ages; the drive is when a fix matters);
+//  - since 1.8.5 the data is renewed every hour while parked without a fix (garage), so that it is
+//    ready when the car sets off: the download holds up the search for up to 30 s, at the worst
+//    moment;
 //  - a failed download is tried again after 5, 10, 20 ... 120 min instead of 2 h.
 #include <stdint.h>
 
@@ -20,7 +23,8 @@ namespace gnss {
 class Aid {
  public:
   static constexpr uint32_t EVERY_MS = 2 * 3600000UL;    // no fix for long: refreshed
-  static constexpr uint32_t DRIVE_MS = 30 * 60000UL;     // setting off without a fix
+  static constexpr uint32_t PARKED_MS = 60 * 60000UL;    // the same with the ignition off (1.8.5)
+  static constexpr uint32_t DRIVE_MS = 75 * 60000UL;     // setting off without a fix (only if parked did not work)
   static constexpr uint32_t RETRY_MS = 5 * 60000UL;      // after a failure, doubled up to EVERY_MS
   static constexpr uint32_t STUCK_MS = 10 * 60000UL;     // good signals and no fix
   static constexpr uint32_t COLD_EVERY_MS = 6 * 3600000UL;
@@ -35,7 +39,7 @@ class Aid {
     if (fix || !afterS || !online) return false;
     if (fails_) return now - at_ >= retryMs();
     if (!have_) return noFixS >= afterS;
-    return (drive_ && now - at_ >= DRIVE_MS) || (noFixS >= afterS && now - at_ >= EVERY_MS);
+    return (drive_ && now - at_ >= DRIVE_MS) || (noFixS >= afterS && now - at_ >= (ignition ? EVERY_MS : PARKED_MS));
   }
   void downloaded(uint32_t now, bool ok) {
     at_ = now;

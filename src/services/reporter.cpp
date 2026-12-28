@@ -23,6 +23,7 @@
 #include "services/offline_store.h"
 #include "services/ota.h"
 #include "services/power.h"
+#include "services/start_logic.h"
 #include "services/uplink/uplink.h"
 #include "services/wifiloc.h"
 
@@ -327,6 +328,14 @@ static double s_lastLat = 0, s_lastLon = 0;
 static float s_lastCourse = -1;
 static uint32_t s_lastLocMs = 0, s_lastObdMs = 0, s_lastHealthMs = 0;
 static uint32_t s_moveChangeMs = 0;
+static uint32_t s_lastKeptMs = 0;  // last loc that is stored when offline (s_lastLocMs: any loc)
+static StartWatch s_start;
+
+// A normal position report: kept in the queue without a connection.
+static void keepLoc(uint32_t now) {
+  sendLoc();
+  s_lastLocMs = s_lastKeptMs = now;
+}
 static bool s_prevIgn = false, s_prevFix = false;
 
 static double distM(double a1, double o1, double a2, double o2) {
@@ -351,8 +360,7 @@ static void schedule() {
       s_moving = rawMoving;
       s_moveChangeMs = 0;
       bus::event(s_moving ? "moving" : "stopped", nullptr);
-      sendLoc();
-      s_lastLocMs = now;
+      keepLoc(now);
     }
   } else {
     s_moveChangeMs = 0;
@@ -366,17 +374,22 @@ static void schedule() {
     bus::event(fix ? "gnss_fix" : "gnss_lost", d);
     // the first position after a garage goes out at once, not at the end of an interval of up
     // to rpt_park_s (a GNSS that comes and goes while parked: at most one a minute)
-    if (fix && now - s_lastLocMs >= (obd::ignitionOn() ? 2000UL : 60000UL)) {
-      sendLoc();
-      s_lastLocMs = now;
-    }
+    if (fix && now - s_lastLocMs >= (obd::ignitionOn() ? 2000UL : 60000UL)) keepLoc(now);
   }
+
+  // the start of a drive: GNSS every second from the ignition on, positions every second from
+  // the first movement
+  const uint32_t startMs = (uint32_t)c.rpt_start_s * 1000UL;
+  const bool ign = obd::ignitionOn();
+  const bool starting = s_start.feed(now, obd::ignitionReadable(), ign, rawMoving, startMs);
+  if (startMs && ign && !s_prevIgn) power::setFastGnssUntil(now + 60000UL);
+  if (starting) power::setFastGnssUntil(now + 5000UL);
 
   // location - live mode first: someone watches the live map (not stored when offline)
   if (liveActive() && mqtt::connected()) {
     if (now - s_lastLocMs + 150 >= liveIntervalMs()) {  // schedule() runs ~1 Hz: allow jitter
       sendLoc(false);
-      s_lastLocMs = now;
+      s_lastLocMs = s_lastKeptMs = now;
       s_lastLat = l.lat;
       s_lastLon = l.lon;
       s_lastCourse = fix ? l.course : -1;
@@ -385,7 +398,7 @@ static void schedule() {
     // on the backup battery: one interval whatever the vehicle does (docs/ALERTS.md §3.2)
     const bool batt = power::onBattery();
     uint32_t interval = (batt ? c.rpt_batt_s : s_moving ? c.rpt_move_s : c.rpt_park_s) * 1000UL;
-    bool due = now - s_lastLocMs >= interval || !s_lastLocMs;
+    bool due = now - s_lastKeptMs >= interval || !s_lastKeptMs;
     if (!due && s_moving && fix && !batt) {
       if (c.rpt_dist_m && distM(s_lastLat, s_lastLon, l.lat, l.lon) >= c.rpt_dist_m) due = true;
       if (c.rpt_head_deg && s_lastCourse >= 0 && l.speedKmh > 15) {
@@ -394,24 +407,23 @@ static void schedule() {
         if (dh >= c.rpt_head_deg) due = true;
       }
     }
-    if (due && now - s_lastLocMs >= 1000) {
-      sendLoc();
-      s_lastLocMs = now;
+    if (due && now - s_lastKeptMs >= 1000) {
+      keepLoc(now);
       s_lastLat = l.lat;
       s_lastLon = l.lon;
       s_lastCourse = fix ? l.course : -1;
+    } else if (starting && fix && rawMoving && !batt && mqtt::connected() &&
+               now - s_lastLocMs + 150 >= liveIntervalMs()) {
+      sendLoc(false);  // between the normal ones; a late one is useless, so never stored
+      s_lastLocMs = now;
     }
   }  // not live
 
   // vehicle data
-  bool ign = obd::ignitionOn();
   if (ign != s_prevIgn) {
     s_prevIgn = ign;
     s_lastObdMs = now - c.rpt_obd_s * 1000UL + 5000;  // first report 5 s after ignition on
-    if (ign) {  // "engine on" shows at once, not up to rpt_park_s later
-      sendLoc();
-      s_lastLocMs = now;
-    }
+    if (ign) keepLoc(now);  // "engine on" shows at once, not up to rpt_park_s later
   }
   if (ign && now - s_lastObdMs >= (uint32_t)c.rpt_obd_s * 1000UL) {
     sendObd();

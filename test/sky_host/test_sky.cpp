@@ -32,7 +32,7 @@ static void aid() {
       asked += a.wantAgps(t0 + m * MIN, false, m * 60, 15, true, false);
       colds += a.wantCold(t0 + m * MIN);
     }
-    check(colds == 0 && asked == 0, "no sky: never a cold start, data kept");
+    check(colds == 0 && asked == 41, "no sky: never a cold start; data renewed after an hour (wanted until downloaded)");
     check(a.wantAgps(t0 + 101 * MIN, false, 6000, 15, true, true), "setting off without a fix: fresh data");
     a.downloaded(t0 + 101 * MIN, true);
     check(!a.wantAgps(t0 + 102 * MIN, false, 6000, 15, true, true), "once");
@@ -43,10 +43,14 @@ static void aid() {
   }
   {  // set off within half an hour of the last download: that is still good
     Aid a; a.downloaded(0, true);
-    check(!a.wantAgps(10 * MIN, false, 600, 15, true, true), "recent data is enough");
+    check(!a.wantAgps(59 * MIN, false, 600, 15, true, true), "renewed while parked: no download at the start");
+    Aid p; int got = 0;
+    for (uint32_t t = 0; t < 24 * 60 * MIN; t += MIN)
+      if (p.wantAgps(t, false, 60 + t / 1000, 15, true, false)) { got++; p.downloaded(t, true); }
+    check(got == 24, "a day in a garage: once an hour");
     // set off offline: as soon as there is a connection
     Aid b; b.downloaded(0, true);
-    check(!b.wantAgps(40 * MIN, false, 600, 15, false, true) && b.wantAgps(41 * MIN, false, 600, 15, true, true), "later online");
+    check(!b.wantAgps(80 * MIN, false, 600, 15, false, true) && b.wantAgps(81 * MIN, false, 600, 15, true, true), "later online");
   }
   {  // stuck engine: good signals, no fix
     Aid a; a.downloaded(0, true);

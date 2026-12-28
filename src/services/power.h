@@ -36,5 +36,8 @@ const char* modeName();
 // vehicle never counts as parked - GNSS polls fast, the modem stays awake.
 void setLiveUntil(uint32_t untilMs);
 bool live();
+// GNSS polls every second without a map open: the first minutes of a drive (reporter.cpp).
+void setFastGnssUntil(uint32_t untilMs);
+bool fastGnss();  // that, or live()
 void print(Print& out);
 }  // namespace power

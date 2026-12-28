@@ -10,6 +10,8 @@
 // BusMemory, ProbeWait (1.8.4): what a restart must not forget, so that a parked car is not asked
 // at other bitrates and again every minute after each restart (offline restarts: 48 a day).
 //
+// WakePace (1.8.5): how soon a waking car is asked whether its ignition is on.
+//
 // fuelLph: fuel flow from the air flow, for cars without PID 5E.
 #include <stdint.h>
 
@@ -128,6 +130,35 @@ class ProbeWait {
  private:
   static int32_t clamp(int32_t v, int32_t min, int32_t max) { return v > max ? (max > min ? max : min) : v < min ? min : v; }
   int32_t s_ = 0;
+};
+
+// When a parked car wakes up (door, key), its bus starts to talk after a silence. The driver
+// starts the engine some time after that, so for FAST_FOR_MS the car is asked every FAST_MS
+// instead of every 20 s. A sleeping car is never woken by this: it is asked only while it
+// talks. Traffic after the ignition went off is the car going to sleep, not waking up.
+class WakePace {
+ public:
+  static constexpr uint32_t QUIET_MS = 60000, FAST_FOR_MS = 120000, FAST_MS = 5000;
+
+  void heard(uint32_t now) {  // a burst of frames while the ignition is off
+    if (!any_ || now - last_ >= QUIET_MS) { awake_ = true; wokeAt_ = now; }
+    any_ = true;
+    last_ = now;
+  }
+  void ignitionOff(uint32_t now) { any_ = true; last_ = now; awake_ = false; }
+  bool waking(uint32_t now) {
+    if (awake_ && now - wokeAt_ >= FAST_FOR_MS) awake_ = false;
+    return awake_;
+  }
+  // normalMs = ReplyWatch::retryMs(); a car that never answers keeps its long pause, and one
+  // whose bus is not known yet is not searched more often.
+  uint32_t retryMs(uint32_t now, uint32_t normalMs, bool settled, bool busKnown) {
+    return waking(now) && !settled && busKnown && FAST_MS < normalMs ? FAST_MS : normalMs;
+  }
+
+ private:
+  uint32_t last_ = 0, wokeAt_ = 0;
+  bool any_ = false, awake_ = false;
 };
 
 // Litres per hour from the air flow (g/s); < 0 = this fuel can not be estimated so. A petrol

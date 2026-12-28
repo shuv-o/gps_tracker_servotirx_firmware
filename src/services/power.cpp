@@ -22,6 +22,7 @@ static bool computeParked() {
   if (obd::state() != obd::State::IgnOff) { s_off = false; return false; }
   if (!s_off) { s_off = true; s_offSince = millis(); }
   if (millis() - s_offSince < PARKED_FOR_MS) return false;
+  if (obd::wakingUp()) return false;  // someone is about to drive: GNSS and modem get ready
   LocInfo l;
   gnss::snapshot(l);
   return !(l.valid && l.src == LocSrc::Gnss && l.ageMs < 60000 && l.speedKmh > 5.0f);
@@ -35,6 +36,15 @@ void setLiveUntil(uint32_t untilMs) {
   s_liveOn = untilMs != 0;
 }
 bool live() { return s_liveOn && (int32_t)(s_liveUntil - millis()) > 0; }
+
+static volatile uint32_t s_fastUntil = 0;
+static volatile bool s_fastOn = false;
+
+void setFastGnssUntil(uint32_t untilMs) {
+  s_fastUntil = untilMs;
+  s_fastOn = true;
+}
+bool fastGnss() { return live() || (s_fastOn && (int32_t)(s_fastUntil - millis()) > 0); }
 
 bool parked() { return (s_parked || s_battery) && !live(); }
 bool onBattery() { return s_battery; }
@@ -56,6 +66,7 @@ void tick() {
     if (!b) LOGI(TAG, "%s", p ? "parked: slow polling, modem may sleep" : "active");
   }
   if (s_liveOn && !live()) s_liveOn = false;
+  if (s_fastOn && (int32_t)(s_fastUntil - millis()) <= 0) s_fastOn = false;
   bool want = parked() && cfg().pwr_eco && !ota::inProgress() && !ota::phoneBusy();
   if (want == s_eco) return;
   if (setCpuFrequencyMhz(want ? ECO_MHZ : FULL_MHZ)) {

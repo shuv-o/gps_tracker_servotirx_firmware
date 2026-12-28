@@ -33,6 +33,14 @@ Privacy: the command carries no data; the content stays E2EE. The server learns 
 someone watches the map, which it knows anyway from the HTTP requests.
 Cost: about 0.4-1 KB per second per watched tracker (≈ 1.5-3.5 MB per hour of watching).
 
+### Start of a drive (since 1.8.5)
+From the first movement after the ignition went on, the tracker sends `loc` every `rpt_live_s`
+(2G: at least 3 s) for `rpt_start_s` (default **180 s**, 0 = off), whether or not the map is open
+(`services/start_logic.h`). Same message as always. On cars whose ignition can not be read a start
+is movement for 2 s after standing for 5 min. Only with a satellite fix, while moving and
+connected; the extra positions are not stored offline, the normal ones (`rpt_move_s`) are.
+Cost: about 0.1-0.2 MB per start. Portal and app need nothing for it.
+
 ### Remote password change (`mqtt newpass`)
 
 The device password can be changed without physical access. The design rule: **no step

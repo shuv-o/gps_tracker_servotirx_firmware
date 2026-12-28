@@ -1,6 +1,7 @@
 // Host test of services/obd/obd_logic.h (does the car answer, fuel from the air flow).
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 #include <cstring>
 #include "services/obd/obd_logic.h"
 using namespace obd;
@@ -91,7 +92,27 @@ static void probeWait() {
   check(a.reset(60) == 60, "the car answered: from the start");
 }
 
+static void testWake() {
+  const uint32_t S = 1000;
+  for (uint32_t t0 : {0u, 0xFFFFFFFFu - 30 * S}) {
+    WakePace w;
+    check(w.retryMs(t0, 20000, false, true) == 20000, "silent car: as before");
+    w.ignitionOff(t0);
+    for (uint32_t s = 1; s < 50; s += 5) w.heard(t0 + s * S);
+    check(!w.waking(t0 + 50 * S), "traffic after the ignition went off: going to sleep");
+    w.heard(t0 + 600 * S);
+    check(w.waking(t0 + 600 * S) && w.retryMs(t0 + 600 * S, 20000, false, true) == 5000, "door after a silence");
+    check(w.retryMs(t0 + 601 * S, 300000, true, true) == 300000, "a car that never answers keeps its pause");
+    check(w.retryMs(t0 + 601 * S, 20000, false, false) == 20000, "bus not known: not searched more often");
+    for (uint32_t s = 601; s < 900; s += 2) w.heard(t0 + s * S);
+    check(!w.waking(t0 + 900 * S) && w.retryMs(t0 + 900 * S, 20000, false, true) == 20000, "2 minutes at most");
+    w.heard(t0 + 1000 * S);
+    check(w.waking(t0 + 1000 * S), "the next silence and door");
+  }
+}
+
 int main() {
+  testWake();
   busMemory();
   probeWait();
   reply();

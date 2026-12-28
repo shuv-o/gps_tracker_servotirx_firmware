@@ -153,6 +153,8 @@ static const char* nameOf(State st) {
 const char* stateName() { return nameOf(s_state); }
 State state() { return s_state; }
 bool ignitionOn() { return s_state == State::Running; }
+static volatile bool s_waking = false;  // WakePace, for other tasks
+bool wakingUp() { return s_waking && s_state == State::IgnOff; }
 bool ignitionReadable() { return ignitionOn() || !replyNever(s_replyNow); }
 
 static bool fresh(uint8_t pid, uint32_t maxAgeMs) {
@@ -725,7 +727,14 @@ static bool detect(bool quick) {
   return false;
 }
 
+static WakePace s_wake;
+
 static void onIgnitionOn() {
+  // "Running" first: what follows takes seconds (some cars answer the VIN slowly or not at all)
+  // and the first position of the drive waits for the ignition (1.8.5). Values stay unknown
+  // until they are read, as before.
+  tripStart();
+  setState(State::Running);
   s_unitsBusOff = false;
   s_timeoutStreak = 0;
   s_lastOkMs = millis();
@@ -742,11 +751,9 @@ static void onIgnitionOn() {
   // connect predates the drive (car off -> no VIN, no PIDs).
   report::sendVehicleInfo();
   s_nextDtcMs = after(3000);
-  tripStart();
   char d[96];
   snprintf(d, sizeof d, "{\"proto\":\"CAN%s/%u\",\"ecus\":%u,\"vin\":\"%s\"}", s_ext ? "29" : "11", s_kbps, s_nEcus, s_vin);
   bus::event("ignition_on", d);
-  setState(State::Running);
 }
 
 static void onIgnitionOff() {
@@ -756,6 +763,7 @@ static void onIgnitionOff() {
     Lock l;
     for (int i = 0; i < 256; i++) s_vals[i].ms = 0;  // stale
   }
+  s_wake.ignitionOff(millis());
   setState(State::IgnOff);
   s_can.configure(s_bus.kbps() ? s_bus.kbps() : 500, true, true, false);  // listen only
 }
@@ -1237,9 +1245,12 @@ static void task(void*) {
         // Probing transmits on the bus and can wake parked control units (and drain the
         // 12 V battery), so the interval doubles after every unanswered probe, from
         // obd_off_probe_s up to obd_off_max_s. Listening is passive: bus traffic (doors,
-        // key, ignition) or GNSS movement triggers a probe at once (rate limited).
+        // key, ignition) or GNSS movement triggers a probe at once (rate limited, WakePace).
         static uint32_t lastWakeProbe = 0;
-        bool wakeOk = millis() - lastWakeProbe > s_reply.retryMs();
+        if (seen > 3) s_wake.heard(millis());
+        s_waking = s_wake.waking(millis());
+        bool wakeOk = millis() - lastWakeProbe >
+                      s_wake.retryMs(millis(), s_reply.retryMs(), s_reply.settled(), s_bus.certain());
         bool activity = seen > 3 && wakeOk;
         bool moving = wakeOk && !activity && driving();
         if (r_rescan || activity || moving || due(nextProbe)) {
