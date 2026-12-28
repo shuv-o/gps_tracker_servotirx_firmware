@@ -113,7 +113,7 @@ after reconnect, so `ts` can be in the past. Order by `ts`, not by arrival time.
 | `event` | 1 | no | ops events (see below) |
 | `cmd/resp` | 1 | no | reply to a plaintext command |
 | `keyx` | 1 | yes | E2EE key announcement (signed DEK, see *End-to-end encryption*) |
-| `e2e/<type>` | 1 | no | E2EE envelope; `type` ∈ `loc obd dtc event info cmdresp log alert diag sms call ussd` |
+| `e2e/<type>` | 1 | no | E2EE envelope; `type` ∈ `loc obd dtc event info cmdresp log alert diag units sms call ussd` |
 | `pair/resp` | 1 | no | E2EE PairResponse |
 
 **E2EE-class data is never published in plaintext.** `loc`, `obd`, `dtc`, the vehicle
@@ -899,7 +899,7 @@ Images must be **signed** with the offline firmware signing key (web portal
    hash after download. The command answer (`cmd/resp`) says `OTA refused: <reason>` at
    once; otherwise it reports `event` `ota` (`state` refused/start/progress/installed/failed,
    `pct`, `version`, `signed`, `err`), reboots into the new image and confirms it (`ota_confirmed`)
-   once MQTT works. If the new image cannot reach MQTT within `ota_confirm_s` (or crashes
+   once MQTT works. If the new image cannot reach MQTT within `ota_confirm_s` (default 20 min since 1.8.4, 5 min before; or crashes
    / resets before that), the bootloader **rolls back automatically** to the previous firmware.
 5. **Through a phone** (since 1.8.2, web portal `docs/E2EE_PROTOCOL.md` §14.9): a member's app next
    to the tracker hands the same signed image over by Bluetooth. Same checks; it may be received

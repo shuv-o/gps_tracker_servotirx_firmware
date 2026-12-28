@@ -15,6 +15,7 @@
 #include "core/clock.h"
 #include "core/counters.h"
 #include "core/log.h"
+#include "core/supervisor.h"
 #include "services/offline_logic.h"
 
 namespace offline {
@@ -91,7 +92,12 @@ static void openQueue(Queue& q) {
     t.close();
   }
   q.count = 0;
-  for (uint32_t n = q.tail; n <= q.head; n++) q.count += countLines(segPath(q, n), n == q.tail ? q.tailOfs : 0);
+  // Reads the whole queue: after days without internet that is up to 7 MB. Start-up is watched
+  // (30 s), so every segment counts as progress - else a full queue could be a boot loop.
+  for (uint32_t n = q.tail; n <= q.head; n++) {
+    q.count += countLines(segPath(q, n), n == q.tail ? q.tailOfs : 0);
+    sup::feed();
+  }
 }
 
 bool begin() {

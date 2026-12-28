@@ -43,8 +43,9 @@ constexpr size_t MAX_ID_LEN = 64;     // org / grp / imei / command id strings
 constexpr uint64_t CMD_SKEW_S = 60;   // ts <= now + 60
 constexpr uint64_t CMD_MAX_TTL_S = 600;
 // Wrapped CmdPlain ciphertext limit: an "alerts set" carries up to 4096 B of config
-// (web portal docs/ALERTS.md §2.1) plus id/cmd/ts/exp and the 16-byte tag. The whole
-// CmdEnvelope then stays below the 8 KB MQTT RX buffer (drivers/at_channel.cpp).
+// (web portal docs/ALERTS.md §2.1) plus id/cmd/ts/exp and the 16-byte tag. The CmdEnvelope
+// of the largest "alerts set" is about 6 KB. A ciphertext at this limit would not fit the 8 KB
+// MQTT RX buffer (drivers/at_channel.cpp) any more, so the portal limits the whole message.
 constexpr size_t MAX_CMD_CIPHERTEXT = 6144;
 
 // Error strings returned by the parse/check functions (nullptr = ok). Short ASCII,

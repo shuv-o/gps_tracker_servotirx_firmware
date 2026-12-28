@@ -11,6 +11,7 @@
 #include "core/log.h"
 #include "core/msgbus.h"
 #include "core/privacy.h"
+#include "core/supervisor.h"
 #include "services/alerts/alerts.h"
 #include "services/obd/car.h"
 #include "services/cellular.h"
@@ -78,6 +79,7 @@ class DevicePlatform : public Platform {
 static DevicePlatform s_plat;
 static Engine s_eng(s_plat);
 static bool s_ok = false;
+static bool s_rng = false;
 
 static bool sink(const char* type, const char* payload, size_t len, uint8_t qos, bool retain, bool persist) {
   return s_eng.seal(type, payload, len, qos, retain, persist);
@@ -89,6 +91,7 @@ bool begin() {
   // seeded and a first-boot identity (DK, DS, pairing code) is generated.
   bootloader_random_enable();
   bool rng = crypto::rngInit();
+  s_rng = rng;
   s_ok = rng && s_plat.open && s_eng.begin();
   bootloader_random_disable();
   if (!s_ok) LOGE(TAG, "E2EE unavailable (rng %d, nvs %d) - car data stays withheld", rng, s_plat.open);
@@ -284,7 +287,9 @@ bool release(const char* id, String& out, bool byGroup) {
 
 void console(int argc, char** argv, Print& out) {
   const char* sub = argc > 1 ? argv[1] : "info";
-  if (!s_ok) { out.println("E2EE unavailable (see log)"); return; }
+  // The reset must also work when the identity is unreadable: it is the only way out then.
+  const bool reset = !strcasecmp(sub, "factory-reset") && argc > 2 && !strcasecmp(argv[2], "confirm");
+  if (!s_ok && !(reset && s_rng && s_plat.open)) { out.println("E2EE unavailable (see log)"); return; }
   if (!strcasecmp(sub, "info")) {
     out.print(s_eng.describe().c_str());
   } else if (!strcasecmp(sub, "pairing-code")) {
@@ -292,7 +297,7 @@ void console(int argc, char** argv, Print& out) {
     if (s_eng.pairingCode(code)) out.println(code.c_str());
     else out.println("IMEI not known yet - wait for the modem, then retry");
     crypto::wipe(code);
-  } else if (!strcasecmp(sub, "factory-reset") && argc > 2 && !strcasecmp(argv[2], "confirm")) {
+  } else if (reset) {
     immob::factoryReset();  // DIAGNOSTICS.md §2 rule 4: relay released, state erased
     bool ok = s_eng.factoryReset();
     alerts::eraseAll();  // fences / rules / rev belong to the previous owner
@@ -302,6 +307,7 @@ void console(int argc, char** argv, Print& out) {
     out.println(ok ? "E2EE keys, pins and DEKs erased; new identity generated - print a new label "
                      "('e2ee pairing-code')"
                    : "factory reset FAILED (see log)");
+    if (ok && !s_ok) sup::reboot("new e2ee identity");  // the engine starts with it
   } else if (!strcasecmp(sub, "bench")) {
     bench(out);
   } else {

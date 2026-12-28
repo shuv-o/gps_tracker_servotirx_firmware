@@ -316,7 +316,10 @@ void tick() {
     reboot("leave safe mode");
   }
 
-  // Unconfirmed OTA image past its deadline -> roll back
+  // Unconfirmed OTA image past its deadline -> roll back. The deadline (default 20 min since
+  // 1.8.4, 5 min before) leaves room for a weak cell: LTE attempts, 2G registration and up to
+  // 300 s of TLS there. With 5 min such a tracker downloaded, installed and rolled back a good
+  // image again and again.
   const uint32_t confirmS = s_otaOffline ? OFFLINE_CONFIRM_S : (uint32_t)cfg().ota_confirm_s;
   if (s_otaPending && now > confirmS * 1000UL) {
     LOGE(TAG, "new firmware not confirmed within %lu s -> ROLLBACK", (unsigned long)confirmS);

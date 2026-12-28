@@ -994,6 +994,53 @@ static void testSanitizer() {
   privacy::setPaired(false);
 }
 
+// The identity has two copies; one damaged copy never costs the pairing or the printed label.
+static void testIdentityCopies() {
+  Fake f;
+  Engine e(f);
+  e.begin();
+  JsonDocument a;
+  e.infoJson(a.to<JsonObject>());
+  CHECK(f.store["id"] == f.store["id2"], "two copies from the start");
+  auto same = [&](const char* what) {
+    Engine x(f);
+    JsonDocument b;
+    const bool ok = x.begin();
+    x.infoJson(b.to<JsonObject>());
+    CHECK(ok && a["dk"] == b["dk"] && a["ds"] == b["ds"], what);
+  };
+  const Bytes good = f.store["id"];
+  f.store.erase("id2");
+  same("a tracker from before 1.8.4");
+  CHECK(f.store["id2"] == good, "gets its second copy");
+  f.store.erase("id");
+  same("first copy lost");
+  CHECK(f.store["id"] == good, "first copy repaired");
+  f.store["id"][0] = 0xFF;
+  same("first copy damaged");
+  f.store["id2"].resize(3);
+  same("second copy damaged");
+  CHECK(f.store["id2"] == good, "second copy repaired");
+
+  // both gone on a paired tracker: no new identity, nothing overwritten
+  rec::Pin pin{};
+  pin.ver = 1;
+  f.save("pin", &pin, sizeof pin);
+  f.store.erase("id");
+  f.store.erase("id2");
+  Engine p(f);
+  CHECK(!p.begin() && !p.paired() && !f.store.count("id") && f.store.count("pin"), "paired: fails closed");
+  f.store["id2"] = good;
+  same("readable again at a later start");
+  f.store.erase("id");
+  f.store.erase("id2");
+  Engine q(f);
+  q.begin();
+  CHECK(q.factoryReset() && f.store["id"] == f.store["id2"] && !f.store.count("pin"), "the reset is the way out");
+  Engine r(f);
+  CHECK(r.begin() && !r.paired(), "and works after the restart");
+}
+
 int main(int argc, char** argv) {
   const char* path = argc > 1 ? argv[1] : "../servotrix_gps_tracker_webportal/docs/e2ee-test-vectors.json";
   std::ifstream f(path);
@@ -1006,6 +1053,7 @@ int main(int argc, char** argv) {
   GRP = V["ids"]["grp"].as<std::string>();
   rngInit();
   testIdentity();
+  testIdentityCopies();
   testLabel();
   testPairing();
   testSealing();

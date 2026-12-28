@@ -332,8 +332,9 @@ bool phoneDue() {
   }
   if (!ready) return false;
   const obd::State st = obd::state();
-  const bool parked = s_gate.step(now, vehicleMoving(), st == obd::State::Running || st == obd::State::IgnOff,
-                                  obd::ignitionOn());
+  // A car that never answers is "ignition off" also at a red light: not known, the longer wait
+  const bool ignKnown = (st == obd::State::Running || st == obd::State::IgnOff) && obd::ignitionReadable();
+  const bool parked = s_gate.step(now, vehicleMoving(), ignKnown, obd::ignitionOn());
   return parked && s_server.known(now);
 }
 

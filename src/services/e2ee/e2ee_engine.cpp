@@ -65,7 +65,7 @@ bool Engine::createIdentity() {
     memcpy(id.dk, dk.d, 32);
     memcpy(id.ds, ds.d, 32);
     randomBytes(id.pc, sizeof id.pc);
-    ok = _p.save("id", &id, sizeof id);
+    ok = _p.save("id", &id, sizeof id) && _p.save("id2", &id, sizeof id);
     memcpy(_dkPub, dk.pub, 65);
     memcpy(_dsPub, ds.pub, 65);
   }
@@ -80,7 +80,8 @@ bool Engine::createIdentity() {
 // Private material is only read for the operation that needs it; callers wipe.
 bool Engine::loadIdentity(KeyPair* dk, KeyPair* ds, uint8_t* pc) {
   rec::Identity id;
-  bool ok = _p.load("id", &id, sizeof id) && id.ver == ID_VER;
+  bool ok = (_p.load("id", &id, sizeof id) && id.ver == ID_VER) ||
+            (_p.load("id2", &id, sizeof id) && id.ver == ID_VER);
   KeyPair a, b;
   ok = ok && keyPairFromScalar(id.dk, a) && keyPairFromScalar(id.ds, b);
   if (ok) {
@@ -94,16 +95,42 @@ bool Engine::loadIdentity(KeyPair* dk, KeyPair* ds, uint8_t* pc) {
   return ok;
 }
 
+// Two copies since 1.8.4 (flash can be damaged by a supply collapse while writing): the one
+// that still reads repairs the other. Trackers from before get their second copy here.
+void Engine::repairIdentity() {
+  rec::Identity a, b;
+  const bool okA = _p.load("id", &a, sizeof a) && a.ver == ID_VER;
+  const bool okB = _p.load("id2", &b, sizeof b) && b.ver == ID_VER;
+  if (okA && (!okB || memcmp(&a, &b, sizeof a))) {
+    if (!_p.save("id2", &a, sizeof a)) logf(1, "device identity: second copy not stored");
+  } else if (!okA && okB) {
+    logf(1, "device identity damaged - restored from its second copy");
+    _p.save("id", &b, sizeof b);
+  }
+  wipe(&a, sizeof a);
+  wipe(&b, sizeof b);
+}
+
 bool Engine::begin() {
   Guard g(_mtx);
   KeyPair dk, ds;
+  repairIdentity();
   if (loadIdentity(&dk, &ds, nullptr)) {
     memcpy(_dkPub, dk.pub, 65);
     memcpy(_dsPub, ds.pub, 65);
     dk.wipe();
     ds.wipe();
-  } else if (!createIdentity()) {
-    return false;
+  } else {
+    // Never replace the identity of a paired tracker: the owner's keys and the printed label
+    // belong to the old one. Unreadable now may be readable at the next start; car data is
+    // withheld meanwhile. Only `e2ee factory-reset confirm` (USB) gives it a new one.
+    if (_p.load("pin", &_pin, sizeof _pin) && _pin.ver == PIN_VER) {
+      memset(&_pin, 0, sizeof _pin);
+      logf(1, "device identity unreadable on a paired tracker - keys kept as they are, no new identity");
+      return false;
+    }
+    memset(&_pin, 0, sizeof _pin);
+    if (!createIdentity()) return false;
   }
   char imei[20] = "";
   if (_p.load("imei", imei, sizeof imei)) {

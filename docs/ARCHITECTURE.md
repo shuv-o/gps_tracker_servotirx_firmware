@@ -260,6 +260,9 @@ MQTT in (cell task): cmd ─→ commands (keyupdate/osrotate → e2ee; class gat
 - `e2ee::begin()` runs in `setup()` before GNSS/OBD (so their first log lines are already
   sanitized) with the SAR-ADC entropy source enabled (`bootloader_random_enable`) while the
   DRBG is seeded and a first-boot identity is generated.
+  Since 1.8.4 the identity is stored twice (`id`, `id2`) and the damaged copy is repaired from the
+  other. A **paired** tracker whose identity cannot be read at all does not make a new one (its owner's
+  certificate would no longer match): E2EE stays off until `e2ee factory-reset confirm` over USB.
 - DEK rotation (wrap + ECDSA, tens of ms) normally runs on the cell task (`e2ee::tick`);
   the first envelope after boot / the 2^20 limit may trigger it on the sealing task.
 
@@ -374,7 +377,7 @@ bus::publish / publishPrivate ── tap ──> {"t":"data"} to ready sessions 
 | Time | GNSS → network NITZ/CCLK → uptime (`up`) |
 | CAN/OBD | passive listen → probe 500/250 k × 11/29-bit → bus-off recovery → re-detect → chip re-init |
 | Firmware | task heartbeat → panic + core dump (every task's stack; boot event `stall` = task @ breadcrumb); 30 s HW watchdog on every working task, start-up and the supervisor loop → panic + core dump; internal heap < 20 KB or no 4 KB block for 30 s → reboot; no server connection for `offline_rb_min` (30 min since 1.5.3; 6 h before; while driving it waits for the stop, 6 h at most, so the trip is not cut) → modem off + tracker reboot; every recovery action → event `watchdog` (portal: "Watchdog & recovery", acknowledged by staff); crash loop → safe mode (auto-exits after 1 h stable; brownouts from engine cranking do not count); bad OTA → bootloader rollback; last moments before any reset (modem VBAT, 12 V supply, parked/active, CPU clock, modem phase/sleep, Wi-Fi use, heap) written to RTC RAM every second in two CRC-checked slots (`core/last_moments.h`) → next boot event `pre`, and `rtc_kept` when a power-on reset did not lose RTC RAM (supply dip / EN-pin pulse, not a real power loss; 1.1.24) |
-| OTA | signature + newer version + standstill checked before download → 32 KB Range chunks, 3 tries each → size + SHA-256 checked before the slot becomes bootable → reboot in PENDING_VERIFY → confirmed on first MQTT success, else rollback after `ota_confirm_s` (also on crash loops). By phone without a server connection: 24 h, an authenticated app session counts too, and the `offline_rb_min` restart waits meanwhile |
+| OTA | signature + newer version + standstill checked before download → 32 KB Range chunks, 3 tries each → size + SHA-256 checked before the slot becomes bootable → reboot in PENDING_VERIFY → confirmed on first MQTT success, else rollback after `ota_confirm_s` (1200 s; 300 s before 1.8.4, too short for a weak cell; also on crash loops). By phone without a server connection: 24 h, an authenticated app session counts too, and the `offline_rb_min` restart waits meanwhile |
 
 ## Power (parked)
 The tracker sits on the permanent 12 V supply, so a parked car must not be drained and
@@ -448,6 +451,10 @@ What the tracker sends on a car's CAN bus, in every mode:
 - car profile (since 1.5.0): only `01`, `21` and `22` reads to diagnostic addresses, only while
   the car is on; the parser cannot express anything else, also in a signed profile
 - no termination resistor (the car's bus is already terminated at both ends)
+- since 1.8.4 the bus that worked is remembered (NVS `obd`/`bus`) and tried first; it is doubted
+  after a replug, a rescan or bus errors. The pause between searches survives a deliberate restart
+  (RTC memory), so a car that does not answer is not asked again at every start (`BusMemory`,
+  `ProbeWait` in `services/obd/obd_logic.h`);
 - self-learning, no per-car setting: bitrate + 11/29-bit at detection, the ECU list from
   the `01 00` answers, supported PIDs from the ECU's bitmaps, VIN from whichever ECU
   answers `09 02` - all re-learned every drive (the tracker may move to another car)

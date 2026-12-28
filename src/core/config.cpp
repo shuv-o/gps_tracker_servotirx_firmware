@@ -74,7 +74,7 @@ static const CfgItem ITEMS[] = {
   // ---- System ----
   S (dev_name,       "",            "friendly device name"),
   I (log_level,      3, 0, 5,       "0 off 1 err 2 warn 3 info 4 debug 5 verbose"),
-  I (ota_confirm_s,  300, 60, 3600, "OTA health-confirm window"),
+  I (ota_confirm_s,  1200, 60, 3600, "OTA health-confirm window"),
   I (pwr_eco,        1, 0, 1,       "parked (ignition off 2 min): CPU 80 MHz to save the car battery"),
   I (rpt_live_s,     1, 1, 30,      "location interval in live mode (portal live map open; 2G: at least 3 s)"),
   I (led_bright,     40, 0, 255,    "status LED brightness (0 = off, hidden install; docs/STATUS_LED.md)"),
@@ -165,15 +165,12 @@ void save() {
 void factoryReset() {
   const int32_t gpio = s_cfg.immob_gpio;
   const int32_t activeHigh = s_cfg.immob_active_high;
-  Preferences nv;
-  nv.begin("cfg", false);
-  nv.clear();
-  if (gpio != -1) nv.putInt("immob_gpio", gpio);
-  if (activeHigh != 1) nv.putInt(nvKey("immob_active_high"), activeHigh);
-  nv.end();
+  // Key by key (save() removes every default), never clear(): a power loss in between must not
+  // leave a fitted immobilizer without its wiring.
   applyDefaults();
   s_cfg.immob_gpio = gpio;
   s_cfg.immob_active_high = activeHigh;
+  save();
 }
 
 bool set(const char* key, const char* value, String& err) {

@@ -1,11 +1,14 @@
 #pragma once
-// Two decisions of the OBD service without hardware (pure, host-tested in test/obd_host).
+// Decisions of the OBD service without hardware (pure, host-tested in test/obd_host).
 // Since 1.8.3.
 //
 // ReplyWatch: does this car answer at all? Some cars do not (diagnosis over K-line only, or only
 // in the maker's own language), and their owner looked at empty gauges without a reason. "No
 // answer" is normal while the ignition is off, so an attempt counts only while GNSS shows the
 // vehicle driving. The result goes into `info` as obd.reply (docs/MQTT_PROTOCOL.md).
+//
+// BusMemory, ProbeWait (1.8.4): what a restart must not forget, so that a parked car is not asked
+// at other bitrates and again every minute after each restart (offline restarts: 48 a day).
 //
 // fuelLph: fuel flow from the air flow, for cars without PID 5E.
 #include <stdint.h>
@@ -82,6 +85,49 @@ class ReplyWatch {
   Reply r_ = Reply::Unknown;
   uint8_t failed_ = 0, refused_ = 0;
   bool heard_ = false;
+};
+
+// Bitrate and id length the car answered with, kept over restarts. "In doubt" = search everything
+// again: plugged in again, a manual rescan, or bus errors at the remembered bitrate.
+class BusMemory {
+ public:
+  uint32_t pack() const { return kbps_ | (ext_ ? 0x10000u : 0); }
+  void load(uint32_t v) {
+    const uint16_t k = v & 0xFFFF;
+    kbps_ = k == 500 || k == 250 ? k : 0;
+    ext_ = kbps_ && (v & 0x10000u);
+    doubt_ = false;
+  }
+  // true = changed: store it
+  bool found(uint16_t kbps, bool ext) {
+    const uint32_t before = pack();
+    kbps_ = kbps;
+    ext_ = ext;
+    doubt_ = false;
+    return pack() != before;
+  }
+  void doubt() { doubt_ = true; }
+  bool certain() const { return kbps_ && !doubt_; }
+  uint16_t kbps() const { return kbps_; }
+  bool ext() const { return ext_; }
+
+ private:
+  uint16_t kbps_ = 0;
+  bool ext_ = false, doubt_ = false;
+};
+
+// Seconds until the next question to a silent car: doubles from min to max, and goes on where it
+// was after a deliberate restart (kept = value from RTC memory, 0 = none).
+class ProbeWait {
+ public:
+  int32_t start(int32_t kept, int32_t min, int32_t max) { return s_ = clamp(kept, min, max); }
+  int32_t unanswered(int32_t min, int32_t max) { return s_ = clamp(s_ > max / 2 ? max : s_ * 2, min, max); }
+  int32_t reset(int32_t min) { return s_ = min; }
+  int32_t get() const { return s_; }
+
+ private:
+  static int32_t clamp(int32_t v, int32_t min, int32_t max) { return v > max ? (max > min ? max : min) : v < min ? min : v; }
+  int32_t s_ = 0;
 };
 
 // Litres per hour from the air flow (g/s); < 0 = this fuel can not be estimated so. A petrol

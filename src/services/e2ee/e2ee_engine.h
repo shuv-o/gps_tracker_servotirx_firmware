@@ -184,6 +184,7 @@ class Engine {
 
  private:
   bool createIdentity();
+  void repairIdentity();
   bool loadIdentity(crypto::KeyPair* dk, crypto::KeyPair* ds, uint8_t* pc);
   bool rotate();
   bool announce(const rec::Dek& d);

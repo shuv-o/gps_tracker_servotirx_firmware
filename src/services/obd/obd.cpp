@@ -58,6 +58,11 @@ static uint8_t s_nEcus = 0;
 static uint32_t s_primaryRx = 0;   // usually 0x7E8 (engine)
 static bool s_direct = false;      // answers only when the engine unit is asked by its own address
 static ReplyWatch s_reply;         // OBD task; others read s_replyNow
+static BusMemory s_bus;            // OBD task; NVS "obd"/"bus"
+static ProbeWait s_probeWait;      // OBD task
+struct KeptWait { uint32_t magic; int32_t s; };
+RTC_NOINIT_ATTR static KeptWait s_keptWait;  // survives a deliberate restart
+static const uint32_t WAIT_MAGIC = 0x0BD0A17E;
 static volatile Reply s_replyNow = Reply::Unknown;
 
 // data
@@ -636,6 +641,13 @@ static bool probe(uint16_t kbps, bool ext, bool direct, int tries, bool* refused
   s_ext = ext;
   s_kbps = kbps;
   s_direct = direct;
+  if (s_bus.found(kbps, ext)) {
+    Preferences nv;
+    if (nv.begin("obd", false)) {
+      nv.putUInt("bus", s_bus.pack());
+      nv.end();
+    }
+  }
   return true;
 }
 
@@ -673,12 +685,16 @@ static bool detect(bool quick) {
   uint16_t rates[2] = {500, 250};
   int nRates = 2;
   if (c.obd_bitrate) { rates[0] = c.obd_bitrate; nRates = 1; }
-  else if (quick && s_kbps) { rates[0] = s_kbps; nRates = 1; }  // known vehicle: try its bitrate only
+  else if (s_bus.kbps()) {
+    rates[0] = s_bus.kbps();  // known vehicle: its bitrate first, or only
+    rates[1] = rates[0] == 500 ? 250 : 500;
+    if (quick) nRates = 1;
+  }
   bool modes[2] = {false, true};
   int nModes = 2;
   if (c.obd_idmode == 1) { nModes = 1; }
   else if (c.obd_idmode == 2) { modes[0] = true; nModes = 1; }
-  else if (quick && s_kbps) { modes[0] = s_ext; nModes = 1; }
+  else if (quick && s_bus.kbps()) { modes[0] = s_bus.ext(); nModes = 1; }
 
   bool heard = false, refused = false;
   const bool moving = driving();
@@ -687,6 +703,7 @@ static bool detect(bool quick) {
     int frames = passiveListen(rates[i], 250, &errors);
     if (!frames && errors) {
       LOGD(TAG, "%u kbit/s: bus errors while listening -> wrong bitrate, not transmitting", rates[i]);
+      if (quick) s_bus.doubt();  // maybe another car: the next attempt searches everything
       continue;
     }
     heard |= frames > 0;
@@ -740,7 +757,7 @@ static void onIgnitionOff() {
     for (int i = 0; i < 256; i++) s_vals[i].ms = 0;  // stale
   }
   setState(State::IgnOff);
-  s_can.configure(s_kbps ? s_kbps : 500, true, true, false);  // listen only
+  s_can.configure(s_bus.kbps() ? s_bus.kbps() : 500, true, true, false);  // listen only
 }
 
 // ------------------------------------------------------------------ full diagnosis
@@ -1007,7 +1024,10 @@ static void setVehiclePower(bool present) {
   s_silentReported = false;
   if (present) LOGI(TAG, "vehicle supply present (CAN chip answers)");
   else LOGW(TAG, "no vehicle supply - CAN chip silent (tracker unplugged?)");
-  if (present && !startInCar && s_reply.replugged()) replyChanged();  // maybe another car now
+  if (present && !startInCar) {  // maybe another car now
+    s_bus.doubt();
+    if (s_reply.replugged()) replyChanged();
+  }
   if (!startInCar) bus::event("vehicle_power", present ? "{\"state\":\"present\"}" : "{\"state\":\"absent\"}");
 }
 
@@ -1073,13 +1093,20 @@ static void task(void*) {
     if (nv.begin("obd", true)) {  // absent before 1.8.3: not known yet
       s_reply.load(nv.getUChar("reply", 0));
       s_replyNow = s_reply.get();
+      s_bus.load(nv.getUInt("bus", 0));  // absent before 1.8.4
       nv.end();
     }
   }
+  const bool kept = esp_reset_reason() == ESP_RST_SW && s_keptWait.magic == WAIT_MAGIC;
+  s_probeWait.start(kept ? s_keptWait.s : 0, cfg().obd_off_probe_s, cfg().obd_off_max_s);
   s_task = xTaskGetCurrentTaskHandle();
   isotp::setHook(sniffHook);
   uint32_t nextProbe = 0, nextChipTry = 0, nextChipFull = 0;
-  int32_t probeEveryS = cfg().obd_off_probe_s;  // ignition-off probe interval, grows while silent
+  // Seconds until the next question while the ignition is off; kept for the next start.
+  auto keepWait = [](int32_t s) {
+    s_keptWait = {WAIT_MAGIC, s};
+    return s * 1000UL;
+  };
   for (;;) {
     sup::beat(s_hb);
     if (!cfg().obd_enable) {
@@ -1192,13 +1219,12 @@ static void task(void*) {
 
       case State::Detect:
         sup::setNote(s_hb, "detect");
-        if (detect(false)) onIgnitionOn();
+        if (detect(s_bus.certain())) onIgnitionOn();
         else {
           LOGI(TAG, "no ECU answered (ignition off or non-CAN vehicle)");
           setState(State::IgnOff);
-          s_can.configure(s_kbps ? s_kbps : 500, true, true, false);
-          probeEveryS = cfg().obd_off_probe_s;
-          nextProbe = after(probeEveryS * 1000UL);
+          s_can.configure(s_bus.kbps() ? s_bus.kbps() : 500, true, true, false);
+          nextProbe = after(keepWait(s_probeWait.get()));
         }
         break;
 
@@ -1219,16 +1245,15 @@ static void task(void*) {
         if (r_rescan || activity || moving || due(nextProbe)) {
           bool timed = !(r_rescan || activity || moving);
           if (!timed) lastWakeProbe = millis();
+          if (r_rescan) s_bus.doubt();
           r_rescan = false;
-          // known car: only its own bitrate and id mode. Driving without an answer there: search
-          // everything (the tracker may sit in another car since the last stop).
-          const bool known = s_kbps != 0;
-          if (detect(known) || (known && driving() && detect(false))) onIgnitionOn();
+          // known car: only its own bitrate and id mode. While driving everything, its own first
+          // (the tracker may sit in another car since the last stop).
+          if (detect(s_bus.certain() && !driving())) onIgnitionOn();
           else {
-            s_can.configure(s_kbps ? s_kbps : 500, true, true, false);
-            if (timed) probeEveryS = probeEveryS * 2 > cfg().obd_off_max_s ? cfg().obd_off_max_s : probeEveryS * 2;
-            if (probeEveryS < cfg().obd_off_probe_s) probeEveryS = cfg().obd_off_probe_s;
-            nextProbe = after(probeEveryS * 1000UL);
+            s_can.configure(s_bus.kbps() ? s_bus.kbps() : 500, true, true, false);
+            if (timed) s_probeWait.unanswered(cfg().obd_off_probe_s, cfg().obd_off_max_s);
+            nextProbe = after(keepWait(s_probeWait.get()));
             sup::setNote(s_hb, "ign off");
           }
         }
@@ -1273,12 +1298,12 @@ static void task(void*) {
         runCar();
         if (r_diag) s_diagUnits ? runUnits() : runDiag();  // on demand: one sealed e2e/diag or e2e/units
         checkBus();
-        if (r_rescan) { r_rescan = false; setState(State::Detect); }
+        if (r_rescan) { r_rescan = false; s_bus.doubt(); setState(State::Detect); }
         if (s_timeoutStreak >= 6 || millis() - s_lastOkMs > 15000) {
           LOGI(TAG, "ECU silent -> ignition off");
           onIgnitionOff();
           nextProbe = after(10000);  // quick re-check in case it was a glitch
-          probeEveryS = cfg().obd_off_probe_s;
+          keepWait(s_probeWait.reset(cfg().obd_off_probe_s));
         }
         if (s_sniff) { CanFrame f; while (s_can.receive(f)) sniffHook(f); }
         vTaskDelay(pdMS_TO_TICKS(20));

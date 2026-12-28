@@ -59,7 +59,41 @@ static void fuel() {
   check(!std::strcmp(t.source(), "est"), "one estimated part: an estimate");
 }
 
+static void busMemory() {
+  BusMemory b;
+  check(!b.certain() && b.pack() == 0, "nothing known at first");
+  check(b.found(500, true) && b.certain(), "first car: store");
+  check(!b.found(500, true), "same again: no flash write");
+  BusMemory r;
+  r.load(b.pack());
+  check(r.certain() && r.kbps() == 500 && r.ext(), "known after a restart");
+  r.doubt();
+  check(!r.certain() && r.kbps() == 500, "in doubt: search everything, the old one first");
+  check(r.found(250, false) && r.certain() && r.kbps() == 250 && !r.ext(), "another car");
+  const uint32_t bads[] = {0u, 0x10000u, 0xFFFFFFFFu, 125u, 0x101F5u};
+  for (uint32_t bad : bads) {
+    r.load(bad);
+    check(!r.certain() && r.kbps() == 0 && !r.ext(), "bad stored value: not known");
+  }
+}
+
+static void probeWait() {
+  ProbeWait w;
+  check(w.start(0, 60, 900) == 60, "power-on: from the start");
+  int32_t s = 0;
+  for (int i = 0; i < 10; i++) s = w.unanswered(60, 900);
+  check(s == 900, "grows to the longest");
+  ProbeWait a;
+  check(a.start(s, 60, 900) == 900, "goes on after a deliberate restart");
+  check(a.start(-5, 60, 900) == 60 && a.start(INT32_MAX, 60, 900) == 900, "garbage is limited");
+  check(a.unanswered(60, INT32_MAX) == 1800, "no overflow");
+  check(a.start(0, 600, 300) == 300 || a.get() >= 60, "odd settings stay sane");
+  check(a.reset(60) == 60, "the car answered: from the start");
+}
+
 int main() {
+  busMemory();
+  probeWait();
   reply();
   fuel();
   std::printf("obd_logic: %d checks, %d failed\n", n, fails);
