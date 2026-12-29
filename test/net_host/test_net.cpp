@@ -1,5 +1,6 @@
 // Host test of services/net_logic.h (4G/2G choice, reconnect timing).
 #include <cstdio>
+#include <cstring>
 #include "services/net_logic.h"
 using namespace netlogic;
 static int fails = 0, n = 0;
@@ -25,7 +26,46 @@ static void testServerCheck() {
   check(!w.want(0x100u), "millis() wrap");
 }
 
+static void testServerAway() {
+  RatPolicy p;
+  p.fallback(0, 900, true);
+  check(p.serverTrial(), "2G only to try the server another way");
+  p.startProbe(1);
+  p.probeFailed(2, 900);
+  check(p.serverTrial(), "a failed probe keeps the reason");
+  p.giveUp2G();
+  check(!p.serverTrial() && p.want(0) == Mode::Auto, "ended");
+  p.fallback(0, 900, true);
+  p.probeWon();
+  check(!p.serverTrial(), "4G connected: ended");
+  p.fallback(0, 900, true);
+  p.fallback(5, 900);
+  check(p.forced2G() && !p.serverTrial(), "a real data problem is not a server trial");
+
+  FailLog f;
+  const uint32_t a = failKey("err 32", "ok", "LTE"), b = failKey("err 32", "ok", "GSM");
+  check(a != b && failKey("a", "b", "") != failKey("ab", "", ""), "keys differ");
+  check(f.due(a, 0) && !f.due(a, 61000) && f.due(b, 61000), "each reason once");
+  check(!f.due(failKey("x", "", ""), 90000), "one a minute");
+  check(!f.due(a, 1799999) && f.due(a, 1800000), "again after half an hour");
+  FailLog g;
+  int told = 0;
+  for (uint32_t t = 0; t < 7200000; t += 60000)
+    for (uint32_t k = 1; k <= 3; k++) told += g.due(k, t);
+  check(told == 12, "three reasons in 2 h: 12 reports");
+  FailLog h;
+  for (uint32_t k = 1; k <= 50; k++) h.due(k, k * 60000);
+  check(!h.due(50, 51 * 60000) && !h.due(47, 51 * 60000) && h.due(46, 51 * 60000), "the last four are remembered");
+  FailLog w;
+  check(w.due(1, 0xFFFFFF00u) && !w.due(1, 0x100u) && w.due(1, 1800000u), "millis() wrap");
+
+  char t[] = "a\"b\\c\nd\x80" "e";
+  plainText(t);
+  check(!std::strcmp(t, "a'b'c'd'e"), "modem text cannot break the JSON");
+}
+
 int main() {
+  testServerAway();
   testServerCheck();
   {  // forced 2G, 4G comes back
     RatPolicy p;

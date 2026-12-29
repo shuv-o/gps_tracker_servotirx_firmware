@@ -28,7 +28,8 @@ void onRx(const char* topic, const char* payload, size_t len);
 void step(AtChannel& at, bool mayConnect);          // mobile data: call when the network is online
 void networkReady();                                // new data session: connect now
 void networkLost();                                 // mobile network went down
-bool connected();                                   // over either link
+bool connected();
+const char* lastError();   // of the last failed connect or publish, "" if none (cell task only)                                   // over either link
 bool viaModem();                                    // connected over mobile data
 bool viaWifi();                                     // connected over the Wi-Fi
 void poll(AtChannel& at);                           // every loop, also without mobile network

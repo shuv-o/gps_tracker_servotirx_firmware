@@ -28,9 +28,10 @@ struct RtcInfo {
   char     stalledTask[16];
   char     stalledNote[32];      // the task's breadcrumb (setNote) when it stalled
   char     rebootWhy[32];        // reboot(why): reported once in the next boot event
+  uint32_t offlineReboots;       // see supervisor.h
 };
 RTC_NOINIT_ATTR static RtcInfo s_rtc;
-static const uint32_t RTC_MAGIC = 0x5AFE0001;
+static const uint32_t RTC_MAGIC = 0x5AFE0002;
 
 // "Last moments" record (core/last_moments.h): kept apart from s_rtc, which is wiped on a
 // power-on reset - this one must be read first to tell a real power loss from a glitch.
@@ -230,6 +231,10 @@ void feed() {
 void setNote(int id, const char* note) {
   if (id >= 0 && id < s_nTasks) s_tasks[id].note = note;
 }
+
+uint32_t offlineReboots() { return s_rtc.offlineReboots; }
+void noteOfflineReboot() { if (s_rtc.offlineReboots < 1000) s_rtc.offlineReboots++; }
+void noteServerReached() { s_rtc.offlineReboots = 0; }
 
 void reboot(const char* why, bool abnormal) {
   LOGW(TAG, "reboot: %s", why);

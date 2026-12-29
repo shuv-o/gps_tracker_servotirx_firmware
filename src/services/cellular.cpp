@@ -46,6 +46,9 @@ static uint32_t s_nextRefresh = 0, s_nextSlow = 0, s_nextClock = 0;
 static uint32_t s_regLostSince = 0;
 static uint8_t s_atFailStreak = 0;
 static netlogic::RatPolicy s_rat;         // 4G / 2G choice, only used with rat_mode 0
+static netlogic::FailLog s_failLog;
+static uint32_t s_inetOkMs = 0;           // the internet answered (HTTP 204) at this time
+static bool s_inetOk = false;
 static uint32_t s_brokerTryAt = 0;        // next time 2G may be tried although the internet works
 static uint32_t s_nextRegPoll = 0;
 static uint8_t s_attachBounces = 0;       // registration lost while attaching, in a row
@@ -249,8 +252,8 @@ static void refreshSignal(bool slow) {
 }
 
 // ------------------------------------------------------------------ recovery
-static void use2G(const char* why) {
-  s_rat.fallback(millis(), cfg().lte_retry_s);
+static void use2G(const char* why, bool serverTrial = false) {
+  s_rat.fallback(millis(), cfg().lte_retry_s, serverTrial);
   CNT_INC(rat_fallbacks);
   char d[96];
   snprintf(d, sizeof d, "{\"from\":\"LTE\",\"to\":\"GSM\",\"why\":\"%s\"}", why);
@@ -263,6 +266,14 @@ static void recover(const char* why) {
   mqtt::networkLost();
   bool forced = s_forceLevel != 0;
   if (forced) { s_level = s_forceLevel - 1; s_forceLevel = 0; }
+
+  // 2G was only another way to a server that does not answer on a working 4G: no step
+  if (!forced && s_rat.serverTrial()) {
+    LOGW(TAG, "server not reached over 2G either (%s): all networks again, no modem reset", why);
+    s_rat.giveUp2G();
+    setPhase(NetPhase::Register);
+    return;
+  }
 
   // 4G -> 2G failover: LTE registers but data keeps failing
   if (!forced && cfg().rat_mode == 0 && !s_rat.forced2G() && !s_rat.probing() && s_level >= 1 &&
@@ -613,6 +624,38 @@ static bool internetReachable() {
   return false;
 }
 
+// Does the internet answer? Remembered for the "restart or wait" decision in task().
+static int checkInternet() {
+  const int http = internetReachable() ? connectivityCheck() : -1;
+  s_inetOk = http == 204;
+  if (s_inetOk) s_inetOkMs = millis();
+  return http;
+}
+static bool internetWorks() { return s_inetOk && millis() - s_inetOkMs < 30u * 60000u; }
+
+// Tell staff why the server is not reached (event `mqtt_fail`, MQTT_PROTOCOL.md). It waits in
+// flash, so it also arrives after a restart. Ops data only.
+static void reportFail(int http) {
+  char err[48];
+  strlcpy(err, mqtt::lastError(), sizeof err);
+  netlogic::plainText(err);
+  const char* net = http == 204 ? "ok" : http > 0 ? "blocked" : http == 0 ? "unknown" : "none";
+  const char* rat = onGsm() ? "GSM" : "LTE";
+  if (!s_failLog.due(netlogic::failKey(err, net, rat), millis())) return;
+  // a name that no longer resolves looks like a dead server otherwise
+  bool named = true;
+  const char* host = cfg().mqtt_host;
+  if (http > 0 && strpbrk(host, "ghijklmnopqrstuvwxyzGHIJKLMNOPQRSTUVWXYZ")) {
+    char urc[96] = "";
+    named = s_at.cmdUrc(20000, "+CDNSGIP:", urc, sizeof urc, nullptr, "AT+CDNSGIP=\"%s\"", host) == At::OK &&
+            strncmp(urc, "+CDNSGIP: 0", 11) != 0;
+  }
+  char d[176];
+  snprintf(d, sizeof d, "{\"err\":\"%s\",\"net\":\"%s\",\"dns\":%s,\"rat\":\"%s\",\"n\":%lu}", err, net,
+           named ? "true" : "false", rat, (unsigned long)mqtt::netFails());
+  bus::eventDurable("mqtt_fail", d);
+}
+
 static void phaseOnline() {
   uint32_t now = millis();
   if (f_modemRebooted) { f_modemRebooted = false; LOGW(TAG, "modem rebooted by itself"); sup::report("modem", "self_reboot"); mqtt::networkLost(); gnss::modemReset(); setPhase(NetPhase::Sync); return; }
@@ -622,10 +665,19 @@ static void phaseOnline() {
 
   if (f_dataFailure) {
     f_dataFailure = false;
-    if (s_rat.probing()) { endProbe(s_dataFailWhy); return; }
-    const bool dns = internetReachable();
-    const int http = dns ? connectivityCheck() : -1;
-    netlogic::Act act = netlogic::decide({dns, http, cfg().rat_mode == 0 && !onGsm(),
+    if (s_rat.probing()) {
+      if (s_rat.serverTrial() && checkInternet() == 204) {
+        // 4G is fine and the server still away: stay here instead of going back and forth
+        reportFail(204);
+        s_rat.giveUp2G();
+        return;
+      }
+      endProbe(s_dataFailWhy);
+      return;
+    }
+    const int http = checkInternet();
+    reportFail(http);
+    netlogic::Act act = netlogic::decide({http >= 0, http, cfg().rat_mode == 0 && !onGsm(),
                                           netlogic::weakLte(s_info.csq, s_info.rsrp), mqtt::netFails(),
                                           due(s_brokerTryAt)});
     s_info.blockedHttp = act == netlogic::Act::Blocked ? http : 0;
@@ -633,7 +685,7 @@ static void phaseOnline() {
     if (act == netlogic::Act::Try2G) {
       s_brokerTryAt = after(netlogic::BROKER_TRY_MS);
       mqtt::networkLost();
-      use2G("mqtt connect, internet works");
+      use2G("mqtt connect, internet works", http == 204);
       return;
     }
     {
@@ -870,13 +922,17 @@ static void task(void*) {
     // During a drive it waits for the stop (watch_logic.h).
     // Not while an image a phone brought is being received, waits for parking or is on trial: the
     // restart would throw it away (E2EE_PROTOCOL §14.9; each of these has its own end).
+    // The internet works and only the server is away: one restart, then rarely (watch_logic.h).
+    if (mqtt::connected()) sup::noteServerReached();
     if (mqtt::connected() || ota::phoneBusy() || sup::otaPendingOffline()) lastOnlineMs = millis();
-    else if (watch::offlineTooLong(millis(), lastOnlineMs, (uint32_t)cfg().offline_rb_min,
+    else if (watch::offlineTooLong(millis(), lastOnlineMs,
+                                   watch::offlineLimitMin((uint32_t)cfg().offline_rb_min, sup::offlineReboots(), internetWorks()),
                                    obd::ignitionOn() || ota::vehicleMoving())) {
       LOGE(TAG, "no server connection for %ld min -> modem off, tracker reboot", (long)cfg().offline_rb_min);
       s_at.cmd(5000, nullptr, "AT+CPOF");
       modemhw::powerOffHard(12000);
       deliver();  // offline: RAM queue -> flash, e.g. the trip_end of the drive that just ended
+      sup::noteOfflineReboot();
       sup::reboot("offline too long", false);
     }
 

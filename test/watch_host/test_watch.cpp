@@ -41,6 +41,12 @@ int main() {
   check(!watch::offlineTooLong(4000000000u, 0, 0), "0 = off");
   check(watch::offlineTooLong(3600000u, 4294000000u, 30), "wrap-safe: reboot");
   check(!watch::offlineTooLong(600000u, 4294000000u, 30), "wrap-safe: wait");
+  // the server is away, the internet works: restarts cannot help
+  check(watch::offlineLimitMin(30, 0, true) == 30, "first restart after the normal time");
+  check(watch::offlineLimitMin(30, 1, true) == 120 && watch::offlineLimitMin(30, 2, true) == 360 &&
+            watch::offlineLimitMin(30, 999, true) == 360, "then 2 h, then 6 h");
+  check(watch::offlineLimitMin(30, 5, false) == 30, "no internet: normal time");
+  check(watch::offlineLimitMin(720, 2, true) == 720 && watch::offlineLimitMin(0, 2, true) == 0, "longer setting and off stay");
   // stack margin
   check(watch::stackLow(800), "800 B free: low");
   check(!watch::stackLow(4096), "4 KB free: fine");

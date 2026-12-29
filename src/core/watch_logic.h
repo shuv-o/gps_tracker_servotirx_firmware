@@ -46,6 +46,7 @@ inline bool reportDue(uint32_t now, uint32_t lastSentMs, bool first) {
 // than OFFLINE_DRIVE_MAX_MIN (or `minutes`, when that is set higher).
 // Never sooner than OFFLINE_MIN_MIN: the ladder needs ~15 min to reach its last step, and a
 // tracker that restarts faster than a slow 2G connect would never come online.
+// (offlineLimitMin: how long to wait, below)
 constexpr uint32_t OFFLINE_DRIVE_MAX_MIN = 6 * 60;
 constexpr uint32_t OFFLINE_MIN_MIN = 15;
 inline bool offlineTooLong(uint32_t now, uint32_t lastOnlineMs, uint32_t minutes, bool driving = false) {
@@ -53,6 +54,16 @@ inline bool offlineTooLong(uint32_t now, uint32_t lastOnlineMs, uint32_t minutes
   if (minutes < OFFLINE_MIN_MIN) minutes = OFFLINE_MIN_MIN;
   if (driving && minutes < OFFLINE_DRIVE_MAX_MIN) minutes = OFFLINE_DRIVE_MAX_MIN;
   return (uint32_t)(now - lastOnlineMs) >= minutes * 60000UL;
+}
+
+// The internet works and only our server does not answer (outage of 2026-12-29): a restart
+// cannot bring the server back. One is still made after the normal time, it clears a stuck modem
+// client; then 2 h, then every 6 h. `reboots` = restarts of this kind since the server was last
+// reached (RTC memory). Without internet the normal time stays.
+inline uint32_t offlineLimitMin(uint32_t minutes, uint32_t reboots, bool internetWorks) {
+  if (minutes == 0 || reboots == 0 || !internetWorks) return minutes;
+  const uint32_t wait = reboots == 1 ? 120 : 360;
+  return minutes > wait ? minutes : wait;
 }
 
 }  // namespace watch

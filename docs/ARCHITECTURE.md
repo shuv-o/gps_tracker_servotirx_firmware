@@ -488,3 +488,15 @@ it is tried again after a day or a restart; **after the first success nothing el
 `safe_resets` abnormal resets: OBD, SMS control and known Wi-Fi off; **GNSS, positions, geofences and
 the parked guard go on**. Two more crashes: GNSS and alerts off too (`sup::bareMode`), only the
 connection, commands and updates remain. Back to normal after 1 h without trouble.
+
+## When only our server is away (since 1.8.7)
+
+On 2026-12-29 all trackers lost the server for 85 min. The internet worked, yet they reset their
+modems and restarted every 30 min. Now, while the HTTP check answers 204:
+
+* the hourly 2G attempt that fails too leads back to all networks **without** a recovery step, and
+  a 4G probe that finds working internet stays on 4G (`RatPolicy::serverTrial`);
+* `offline_rb_min` counts for the first restart only (it clears a stuck modem client); the next
+  waits 2 h, later ones 6 h (`watch::offlineLimitMin`, counter in RTC memory, cleared by a
+  connection). Without internet nothing changes;
+* event `mqtt_fail` says why.

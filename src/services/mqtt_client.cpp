@@ -41,6 +41,7 @@ static bool s_healthyMarked = false;
 void init() { s_cmdQ = xQueueCreate(6, sizeof(Inbound)); }
 void setConnectedHook(ConnectedHook h) { s_hook = h; }
 bool connected() { return s_st == St::Connected && !s_lost; }
+const char* lastError() { return s_lastError; }
 bool viaModem() { return connected() && !s_wifi; }
 bool viaWifi() { return connected() && s_wifi; }
 void wifiLost() { if (s_wifi) s_lost = true; }
@@ -474,9 +475,13 @@ void poll(AtChannel& at) {
     CNT_INC(mqtt_conn_lost);
     if (s_wifi) LOGW(TAG, "connection over Wi-Fi lost");
     else LOGW(TAG, "connection lost (cause %d)", s_lastLostCause);
+    // cause (since 1.8.7): the modem's +CMQTTCONNLOST code, 0 = noticed by the tracker itself
+    char d[48];
+    snprintf(d, sizeof d, "{\"cause\":%d,\"via\":\"%s\"}", s_wifi ? 0 : s_lastLostCause, s_wifi ? "wifi" : "cell");
+    s_lastLostCause = 0;
     s_wifi = false;
     s_nextAttemptMs = s_wifiNextMs = after(1000);
-    bus::event("mqtt_lost", nullptr);
+    bus::event("mqtt_lost", d);
   }
   if (s_st == St::Connected) {
     // confirm a freshly installed OTA image once we have been connected for 30 s

@@ -41,6 +41,11 @@ void noteOfflineInstall();                        // right before the restart in
 bool otaPendingOffline();                         // running it, not confirmed yet
 
 void reboot(const char* why, bool abnormal = false);
+// Restarts because the server was not reached ("offline too long") since it last was
+// (watch_logic.h offlineLimitMin). Kept in RTC memory, 0 after a power loss.
+uint32_t offlineReboots();
+void noteOfflineReboot();                         // right before such a restart
+void noteServerReached();
 const char* resetReason();
 bool abnormalBoot();
 uint32_t bootCount();

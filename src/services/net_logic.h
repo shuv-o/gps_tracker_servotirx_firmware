@@ -6,6 +6,7 @@
 // otherwise back to 2G. Before 1.5.4 4G was only tried again while 2G was ONLINE: a tracker
 // whose 2G died too searched 2G alone until it rebooted (6 h outages on 2026-12-24).
 #include <stdint.h>
+#include <initializer_list>
 
 namespace netlogic {
 
@@ -32,15 +33,22 @@ class RatPolicy {
   }
 
   // 4G registers but data does not flow: use 2G.
-  void fallback(uint32_t now, uint32_t maxS) {
+  // `serverTrial`: 4G carries data and only our server does not answer - 2G is a mere attempt.
+  void fallback(uint32_t now, uint32_t maxS, bool serverTrial = false) {
     _forced = true;
+    _serverTrial = serverTrial;
     _probing = false;
     arm(now, maxS);
   }
 
+  // On 2G only to try our server another way. When that fails too, the modem is not to blame:
+  // back to all networks without a recovery step (before 1.8.7: L1, L2 on a working modem).
+  bool serverTrial() const { return _forced && _serverTrial; }
+
   // 2G does not work either: never stay on it, let the modem search everything again.
   void giveUp2G() {
     _forced = false;
+    _serverTrial = false;
     _probing = false;
     _armed = false;
   }
@@ -64,7 +72,7 @@ class RatPolicy {
     arm(now, maxS);
   }
   void probeWon() {
-    _probing = _forced = _armed = false;
+    _probing = _forced = _armed = _serverTrial = false;
   }
   // 4G held for minutes: the next fallback starts with short waits again.
   void lteStable() { _tries = 0; }
@@ -79,7 +87,7 @@ class RatPolicy {
     _armed = true;
     _next = now + waitS(_tries, maxS) * 1000u;
   }
-  bool _forced = false, _probing = false, _armed = false;
+  bool _forced = false, _probing = false, _armed = false, _serverTrial = false;
   uint8_t _tries = 0;
   uint32_t _next = 0, _end = 0;
 };
@@ -156,6 +164,48 @@ inline Act decide(const Check& c) {
   if (c.http != 0 && c.http != 204) return Act::Blocked;
   if (c.lteAuto && c.brokerTry && c.fails >= (c.weak ? 3u : 6u)) return Act::Try2G;
   return Act::BrokerSide;
+}
+
+// Why the server cannot be reached, for staff (event `mqtt_fail`, since 1.8.7). An outage repeats
+// the same few failures for hours: each different one is told once per half hour, and never more
+// than one a minute.
+class FailLog {
+ public:
+  static constexpr uint32_t REPEAT_MS = 30u * 60000u, GAP_MS = 60000u;
+  bool due(uint32_t key, uint32_t now) {
+    if (_n && (uint32_t)(now - _last) < GAP_MS) return false;
+    const uint8_t have = _n < SLOTS ? _n : SLOTS;
+    uint8_t at = _n % SLOTS;
+    for (uint8_t i = 0; i < have; i++) {
+      if (_key[i] != key) continue;
+      if ((uint32_t)(now - _ts[i]) < REPEAT_MS) return false;
+      at = i;
+    }
+    _key[at] = key;
+    _ts[at] = _last = now;
+    if (at == _n % SLOTS) _n = _n == 2 * SLOTS - 1 ? SLOTS : _n + 1;
+    return true;
+  }
+
+ private:
+  static constexpr uint8_t SLOTS = 4;
+  uint32_t _key[SLOTS] = {}, _ts[SLOTS] = {}, _last = 0;
+  uint8_t _n = 0;  // entries ever used, kept in SLOTS .. 2*SLOTS-1 once full
+};
+
+inline uint32_t failKey(const char* a, const char* b, const char* c) {
+  uint32_t h = 2166136261u;
+  for (const char* s : {a, b, c}) {
+    for (; *s; s++) h = (h ^ (uint8_t)*s) * 16777619u;
+    h = (h ^ 0xFF) * 16777619u;
+  }
+  return h;
+}
+
+// Modem text inside a JSON string: quotes, backslashes and control characters become '.
+inline void plainText(char* s) {
+  for (; *s; s++)
+    if (*s == '"' || *s == '\\' || (uint8_t)*s < 0x20 || (uint8_t)*s >= 0x7F) *s = '\'';
 }
 
 inline bool weakLte(int csq, int rsrp) { return (rsrp != 0 && rsrp < -112) || csq < 8; }
