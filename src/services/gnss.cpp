@@ -271,7 +271,7 @@ bool restart(AtChannel& at, const char* how) {
 // A76XX) are mapped to AT+CAGPS.
 bool requestAgnss(AtChannel& at) {
   const char* cmd = cfg().agnss_cmd;
-  if (!strcmp(cmd, "AT+CAGNSS")) cmd = "AT+CAGPS";
+  if (strcmp(cmd, "AT+CAGPS")) cmd = "AT+CAGPS";  // nothing else: a setting must not run AT commands
   char urc[64] = "";
   At res = at.cmdUrc(30000, "+AGPS:", urc, sizeof urc, nullptr, "%s", cmd);
   bool ok = res == At::OK && strstr(urc, "success");

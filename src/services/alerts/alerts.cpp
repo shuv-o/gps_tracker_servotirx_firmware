@@ -5,6 +5,7 @@
 #include <new>
 
 #include <Preferences.h>
+#include <esp_timer.h>
 
 #include "core/clock.h"
 #include "core/counters.h"
@@ -64,7 +65,7 @@ void begin() {
 }
 
 static void build(Sample& s) {
-  s.mono = millis() / 1000;
+  s.mono = (uint32_t)(esp_timer_get_time() / 1000000);  // millis() starts again after 49.7 days
   s.utc = clockx::now();
   s.paired = e2ee::paired();
   LocInfo l;

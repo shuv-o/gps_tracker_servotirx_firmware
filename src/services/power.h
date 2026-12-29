@@ -38,6 +38,7 @@ void setLiveUntil(uint32_t untilMs);
 bool live();
 // GNSS polls every second without a map open: the first minutes of a drive (reporter.cpp).
 void setFastGnssUntil(uint32_t untilMs);
+void holdFastGnss(uint32_t ms);  // at least so long from now, never shortens
 bool fastGnss();  // that, or live()
 void print(Print& out);
 }  // namespace power

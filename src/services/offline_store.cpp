@@ -34,6 +34,7 @@ struct Queue {
   uint32_t head = 0, tail = 0;  // segment numbers: write head, read tail
   uint32_t tailOfs = 0;         // read offset in the tail segment
   uint32_t peekNext = 0;        // offset after the peeked record
+  uint32_t peekSeg = 0;         // segment it is in: a full queue may drop it before ack()
   uint32_t count = 0;
 };
 
@@ -180,9 +181,11 @@ static OutMsg* peekIn(Queue& q) {
     f.seek(q.tailOfs);
     String line = f.readStringUntil('\n');
     q.peekNext = f.position();
+    q.peekSeg = q.tail;
     f.close();
     int t1 = line.indexOf('\t'), t2 = line.indexOf('\t', t1 + 1), t3 = line.indexOf('\t', t2 + 1);
-    if (t1 < 1 || t2 < 0 || t3 < 0) {  // corrupt record: skip
+    // corrupt (or grown together by a failed write, so nobody could ever send it): skip
+    if (t1 < 1 || t1 >= (int)sizeof(OutMsg::suffix) || t2 < 0 || t3 < 0 || line.length() > bus::MAX_PAYLOAD + 64) {
       q.tailOfs = q.peekNext;
       if (q.count) q.count--;
       continue;
@@ -226,6 +229,8 @@ void ack() {
   if (!s_ok || !s_peeked) return;
   Lock l;
   Queue& q = *s_peeked;
+  s_peeked = nullptr;
+  if (q.tail != q.peekSeg) return;  // dropped (and counted) while it was being sent
   q.tailOfs = q.peekNext;
   if (q.count) q.count--;
   CNT_INC(q_replayed);

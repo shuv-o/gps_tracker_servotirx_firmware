@@ -91,6 +91,10 @@ struct Pin {        // "pin"
   uint8_t os[65], gke[65], gks[65], prevGks[65];
   uint64_t epoch, prevEpoch, osv;
 };
+struct Epochs {     // "eps" (since 1.8.6): newest epoch ever accepted, per group
+  uint8_t ver;
+  struct { uint8_t grp[8]; uint64_t epoch; } g[6];  // hash of the group id; [0] = latest used
+};
 struct Dek {
   uint8_t used;
   uint8_t kid[8], dek[32];
@@ -208,6 +212,10 @@ class Engine {
   uint32_t _dekBornS = 0;
   uint8_t _seen[SEEN_IDS][8] = {{0}};
   uint32_t _seenN = 0;
+  uint64_t _cmdTs = 0;  // newest ts of an accepted command ("cmd_ts"): the clock when there is none
+  void forgetEpochs();
+  bool epochOld(const std::string& grp, uint64_t epoch);
+  void noteEpoch(const std::string& grp, uint64_t epoch);
   uint32_t _pairCount = 0, _pairWinStart = 0;
 };
 

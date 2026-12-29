@@ -10,6 +10,7 @@
 #include "services/gnss.h"
 #include "services/immob/immob_engine.h"
 #include "services/obd/obd.h"
+#include "services/power.h"
 #include "services/reporter.h"
 
 namespace immob {
@@ -78,11 +79,14 @@ void begin() {
 
 void tick() {
   if (!s_eng || !s_eng->fitted()) return;
+  // A pending request needs 10 s of live speed. Parked, GNSS is asked every 30 s only, so the
+  // window never completed and the relay cut at the first stop of the next drive (before 1.8.6).
+  if (s_eng->state() == State::Pending) power::holdFastGnss(15000);
   Sample s;
   s.ms = millis();
   LocInfo l;
   gnss::snapshot(l);
-  s.gnssValid = l.valid && l.src == LocSrc::Gnss && l.ageMs <= 5000;  // live fix only
+  s.gnssValid = l.valid && l.src == LocSrc::Gnss && l.ageMs <= 2500;  // live fix only (asked every second)
   s.gnssKmh = l.speedKmh;
   s.obdKmh = obd::speedKmh(&s.obdKmhValid);
   s.rpm = obd::rpm(&s.rpmValid);

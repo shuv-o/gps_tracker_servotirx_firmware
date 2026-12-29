@@ -392,7 +392,7 @@ static void cOta(int argc, char** argv, Print& out) {
   auto req = std::make_shared<ota::Request>();
   memset(req.get(), 0, sizeof(ota::Request));
   req->remote = &out != &s_con;  // the USB console is the only local Print
-  if (strlen(argv[1]) >= sizeof req->url || strncmp(argv[1], "http", 4)) { out.println("OTA refused: bad url"); return; }
+  if (strlen(argv[1]) >= sizeof req->url || strncmp(argv[1], "http", 4) || strchr(argv[1], '"')) { out.println("OTA refused: bad url"); return; }
   strlcpy(req->url, argv[1], sizeof req->url);
   bool haveSize = false, haveHash = false, haveSig = false, bad = false;
   for (int i = 2; i < argc; i++) {

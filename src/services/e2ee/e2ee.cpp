@@ -49,7 +49,7 @@ class DevicePlatform : public Platform {
     return bus::publish(suffix, payload.c_str(), qos, retain, persist);
   }
   uint64_t now() override { return clockx::now(); }
-  uint32_t uptimeS() override { return millis() / 1000; }
+  uint32_t uptimeS() override { return (uint32_t)(esp_timer_get_time() / 1000000); }  // no wrap
   bool bufferEmpty() override { return offline::count() == 0 && bus::pending() == 0; }
   void count(Ctr c) override {
     switch (c) {
@@ -79,6 +79,9 @@ class DevicePlatform : public Platform {
 static DevicePlatform s_plat;
 static Engine s_eng(s_plat);
 static bool s_ok = false;
+// Keys unreadable although an owner is stored: nothing works, but nobody may use the commands
+// that are open on a tracker without an owner either (1.8.6).
+static bool s_locked = false;
 static bool s_rng = false;
 
 static bool sink(const char* type, const char* payload, size_t len, uint8_t qos, bool retain, bool persist) {
@@ -95,7 +98,8 @@ bool begin() {
   s_ok = rng && s_plat.open && s_eng.begin();
   bootloader_random_disable();
   if (!s_ok) LOGE(TAG, "E2EE unavailable (rng %d, nvs %d) - car data stays withheld", rng, s_plat.open);
-  privacy::setPaired(s_ok && s_eng.paired());
+  s_locked = !s_ok && (!s_plat.open || s_plat.nv.isKey("pin"));
+  privacy::setPaired(paired());
   bus::setPrivateSink(sink);  // withholds while unpaired / unavailable
   return s_ok;
 }
@@ -109,7 +113,7 @@ void tick() {
   s_eng.tick();
 }
 
-bool paired() { return s_ok && s_eng.paired(); }
+bool paired() { return s_locked || (s_ok && s_eng.paired()); }
 
 std::string pinnedOrg() { return s_ok ? s_eng.pinnedOrg() : std::string(); }
 

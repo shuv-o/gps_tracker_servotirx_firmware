@@ -652,13 +652,17 @@ std::string Engine::summary() {
 }
 
 // Rate limit (§3): one per (kind, gf) per 5 min, 30 per rolling hour. Only allowed alerts
-// are recorded, so a drop never extends a limit.
+// are recorded, so a drop never extends a limit. Guard triggers are free of both (once per armed
+// period by themselves) and the power alerts of the hourly one: a flood of other alerts, which a
+// thief may even cause, must not swallow the ones about the theft.
 bool Engine::allow(Kind k, int gf, uint32_t mono) {
+  if (k == Kind::GuardMove || k == Kind::GuardIgnition) return true;
+  const bool power = k == Kind::PowerCut || k == Kind::PowerRestored;
   int slot = -1;
   for (int i = 0; i < _nSlots; i++)
     if (_slots[i].kind == (uint8_t)k && _slots[i].gf == gf) slot = i;
   if (slot >= 0 && mono - _slots[slot].at < KEY_GAP_S) return false;
-  if (_hourN == HOUR_MAX && mono - _hour[_hourHead] < HOUR_S) return false;
+  if (!power && _hourN == HOUR_MAX && mono - _hour[_hourHead] < HOUR_S) return false;
   if (slot < 0) {
     if (_nSlots < SLOTS) slot = _nSlots++;
     else {  // cannot happen with <= 41 keys; reuse the oldest slot
@@ -670,6 +674,7 @@ bool Engine::allow(Kind k, int gf, uint32_t mono) {
     _slots[slot].gf = (int8_t)gf;
   }
   _slots[slot].at = mono;
+  if (power) return true;
   if (_hourN < HOUR_MAX) _hour[(_hourHead + _hourN++) % HOUR_MAX] = mono;
   else {
     _hour[_hourHead] = mono;

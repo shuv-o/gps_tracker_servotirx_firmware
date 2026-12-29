@@ -163,14 +163,25 @@ void save() {
 // Resetting them remotely (the command is allowed over plaintext MQTT, ops-admin) would
 // turn a fitted immobilizer into "not fitted" after the next reboot and release an
 // immobilized - e.g. stolen - vehicle (docs: web portal DIAGNOSTICS.md §2).
+// The way to the server is kept as well (since 1.8.6): without its login the tracker would never
+// be heard of again.
+static bool keptOnReset(const char* key) {
+  static const char* const KEEP[] = {"immob_gpio", "immob_active_high", "apn",     "apn_user", "apn_pass",
+                                     "sim_pin",    "modem_baud",        "geo_url", "topic_root"};
+  for (const char* k : KEEP)
+    if (!strcmp(k, key)) return true;
+  return !strncmp(key, "mqtt_", 5);
+}
+
 void factoryReset() {
-  const int32_t gpio = s_cfg.immob_gpio;
-  const int32_t activeHigh = s_cfg.immob_active_high;
   // Key by key (save() removes every default), never clear(): a power loss in between must not
   // leave a fitted immobilizer without its wiring.
-  applyDefaults();
-  s_cfg.immob_gpio = gpio;
-  s_cfg.immob_active_high = activeHigh;
+  for (auto& it : ITEMS) {
+    if (keptOnReset(it.key)) continue;
+    uint8_t* p = (uint8_t*)&s_cfg + it.offset;
+    if (it.type == CfgType::Str) strlcpy((char*)p, it.defStr, it.size);
+    else *(int32_t*)p = it.defInt;
+  }
   save();
 }
 
@@ -179,6 +190,8 @@ bool set(const char* key, const char* value, String& err) {
   if (!it) { err = String("unknown key '") + key + "'"; return false; }
   uint8_t* p = (uint8_t*)&s_cfg + it->offset;
   if (it->type == CfgType::Str) {
+    // these go into AT commands between quotes: a quote would end the string and start a command
+    if (strpbrk(value, "\"\r\n")) { err = "quotes are not allowed"; return false; }
     if (strlen(value) >= it->size) { err = "too long (max " + String(it->size - 1) + ")"; return false; }
     strlcpy((char*)p, value, it->size);
   } else {

@@ -323,7 +323,7 @@ obd task: detect ─→ configurePolling (profile's answer ids into the CAN filt
 ```
 setup(): config::begin ─→ immob::begin: GPIO = released level ─→ NVS "immob" (on → engage, pending → wait)
 e2e/cmd "immobilize on|off" (signer org) / "immobilize status" ─→ immob::command ─→ Engine (mutex)
-app task 1 Hz (also safe mode): gnss speed (live fix ≤ 5 s) + obd speed / rpm ─→ immob::tick ─→ Engine::step
+app task 1 Hz (also safe mode): gnss speed (live fix ≤ 2.5 s; asked every second while a request is pending) + obd speed / rpm ─→ immob::tick ─→ Engine::step
    pending + stationary 10 s ─→ relay engaged ─→ changed(): bus::event("immobilizer") = sealed e2e/event
                                                            + report::sendVehicleInfo() (sealed info.immob)
 ```
@@ -469,3 +469,22 @@ extra transceiver hardware this board does not have. `info.obd.reply` tells the 
 Standard OBD-II gives powertrain/emissions data (speed, RPM, temperatures, fuel level on
 most cars, faults, VIN, odometer on newer cars). Doors, locks, tyre pressure, exact fuel
 level on some makes are **manufacturer-specific** – they need a car profile for the model.
+
+## Is it our server? (since 1.8.6)
+
+Over Wi-Fi the ESP32 checks the server's certificate and name. Over mobile data TLS runs in the
+modem. `mqtt_client.cpp` stores the root certificate (ISRG Root X1) in the modem (`AT+CCERTDOWN`)
+and connects in SSL context 1 with `authmode 1`. The rule is `netlogic::ServerCheck`: tried first;
+while it has never worked, a failure leads back to context 0 without a check (as before 1.8.6) and
+it is tried again after a day or a restart; **after the first success nothing else is accepted**
+(NVS `srvcheck`, per server name). Health `mqtt.srv` = `checked` / `unchecked`.
+
+* Not known until tried on hardware: whether this modem firmware accepts the certificate, and
+  whether it compares the server's **name** (else any Let's Encrypt certificate passes).
+* The broker's chain must lead to ISRG Root X1. Another issuer = firmware with its root first.
+
+## Safe mode in two stages (since 1.8.6)
+
+`safe_resets` abnormal resets: OBD, SMS control and known Wi-Fi off; **GNSS, positions, geofences and
+the parked guard go on**. Two more crashes: GNSS and alerts off too (`sup::bareMode`), only the
+connection, commands and updates remain. Back to normal after 1 h without trouble.

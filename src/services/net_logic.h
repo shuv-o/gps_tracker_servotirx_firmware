@@ -106,6 +106,32 @@ inline uint32_t retryS(uint32_t fails) {
 // short first, long from the second attempt. 300 = maximum of the modem.
 inline uint32_t tlsS(bool gsm, uint32_t fails) { return gsm ? (fails ? 300 : 150) : (fails ? 75 : 45); }
 
+// Checking the server's certificate over mobile data (since 1.8.6). Whether this modem can do it
+// is only known once it has worked, and a tracker must not lock itself out: it is tried first,
+// and while it has never worked a failure leads back to the old, unchecked way. From the first
+// success on (kept in NVS) nothing else is accepted any more, so nobody can talk it down later.
+class ServerCheck {
+ public:
+  static constexpr uint32_t RETRY_MS = 24u * 3600u * 1000u;
+  void load(bool proven) { _proven = proven; }
+  bool proven() const { return _proven; }
+  // Check the certificate at this connect?
+  bool want(uint32_t now) const { return _proven || !_failed || (uint32_t)(now - _failedAt) >= RETRY_MS; }
+  // Result of a connect; true = proven just now, store it. `online` = the login worked.
+  bool result(bool checked, bool online, uint32_t now) {
+    if (!checked || _proven) return false;
+    if (online) return _proven = true;
+    _failed = true;
+    _failedAt = now;
+    return false;
+  }
+  void forget() { *this = ServerCheck(); }  // another server was set
+
+ private:
+  bool _proven = false, _failed = false;
+  uint32_t _failedAt = 0;
+};
+
 // Look at the network after this connect failure? At once when recovery has already begun.
 inline bool checkNet(uint32_t fails, bool recovering) {
   if (recovering) return fails <= 3 || fails % 3 == 0;

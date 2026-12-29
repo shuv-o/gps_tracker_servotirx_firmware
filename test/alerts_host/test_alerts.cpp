@@ -508,6 +508,7 @@ static void testRules() {
   CHECK(o.empty(), "absent rules: no alerts");
 }
 
+static std::string cmd(Engine& e, const char* sub, bool* okp = nullptr);
 static void testRateAndPairing() {
   Fake f;
   Engine e(f);
@@ -549,6 +550,33 @@ static void testRateAndPairing() {
     raised += (int)x.size();
   }
   CHECK(raised == 30 && g.drops == 10, "at most 30 alerts per hour, the rest counted as alert_drop");
+  {  // the flood must not swallow the alerts about the theft (1.8.6)
+    set(h, "{\"v\":1,\"rev\":2,\"harsh\":true,\"power\":true,\"guard\":{\"move_m\":100,\"live_min\":5,\"auto_min\":0}}");
+    for (int round = 0; round < 2; round++) {  // armed again at once: told again
+      Sample q = base(t + 1 + round * 20);
+      q.ignKnown = true;
+      q.ign = false;
+      Out y;
+      h.step(q, y);
+      bool ok = false;
+      cmd(h, "guard on", &ok);
+      q.mono++;
+      h.step(q, y);
+      q.ign = true;
+      q.mono++;
+      h.step(q, y);
+      CHECK(ok && y.size() == 1 && y[0].find("guard_ignition") != std::string::npos, "guard alert during a flood");
+      cmd(h, "guard off", &ok);
+    }
+    Out y;
+    for (int i = 0; i < 12; i++) {
+      Sample q = base(t + 50 + i);
+      q.vpowKnown = true;
+      q.vpow = false;
+      h.step(q, y);
+    }
+    CHECK(y.size() == 1 && y[0].find("power_cut") != std::string::npos, "power cut during a flood");
+  }
   Out x;
   t += 3600;
   h.onHarsh(true, 13, 40, base(t), x);
@@ -595,7 +623,7 @@ static std::string guardCfg(int rev, int autoMin = 0, int moveM = 150, int liveM
            autoMin, moveM, liveMin);
   return b;
 }
-static std::string cmd(Engine& e, const char* sub, bool* okp = nullptr) {
+static std::string cmd(Engine& e, const char* sub, bool* okp) {
   std::string out;
   bool ok = e.command(sub, "", out);
   if (okp) *okp = ok;

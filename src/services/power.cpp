@@ -21,11 +21,13 @@ static volatile bool s_battery = false;
 static bool computeParked() {
   if (obd::state() != obd::State::IgnOff) { s_off = false; return false; }
   if (!s_off) { s_off = true; s_offSince = millis(); }
-  if (millis() - s_offSince < PARKED_FOR_MS) return false;
-  if (obd::wakingUp()) return false;  // someone is about to drive: GNSS and modem get ready
+  // Movement starts the 2 min again: a car that never answers OBD (always "ignition off") or is
+  // towed must not count as parked at every red light (1.8.6).
   LocInfo l;
   gnss::snapshot(l);
-  return !(l.valid && l.src == LocSrc::Gnss && l.ageMs < 60000 && l.speedKmh > 5.0f);
+  if (l.valid && l.src == LocSrc::Gnss && l.ageMs < 60000 && l.speedKmh > 5.0f) s_offSince = millis();
+  if (millis() - s_offSince < PARKED_FOR_MS) return false;
+  return !obd::wakingUp();  // someone is about to drive: GNSS and modem get ready
 }
 
 static volatile uint32_t s_liveUntil = 0;
@@ -43,6 +45,10 @@ static volatile bool s_fastOn = false;
 void setFastGnssUntil(uint32_t untilMs) {
   s_fastUntil = untilMs;
   s_fastOn = true;
+}
+void holdFastGnss(uint32_t ms) {
+  const uint32_t until = millis() + ms;
+  if (!s_fastOn || (int32_t)(until - s_fastUntil) > 0) setFastGnssUntil(until);
 }
 bool fastGnss() { return live() || (s_fastOn && (int32_t)(s_fastUntil - millis()) > 0); }
 

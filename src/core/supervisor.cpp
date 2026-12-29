@@ -63,6 +63,9 @@ static bool s_stableMarked = false;
 static bool s_otaOffline = false;  // the pending image came while there was no server connection
 static const uint32_t OFFLINE_CONFIRM_S = 24 * 3600;
 static bool s_forcedSafe = false;
+static bool s_bare = false;
+static const uint32_t BARE_MORE = 2;  // abnormal resets beyond safe_resets
+static const uint32_t FORCED_SAFE_MS = 24 * 3600 * 1000UL;
 
 static const char* reasonStr(esp_reset_reason_t r) {
   switch (r) {
@@ -160,6 +163,8 @@ void begin() {
 
   s_forcedSafe = forcedSafe;
   s_safe = forcedSafe || s_rtc.abnormalResets >= (uint32_t)cfg().safe_resets;
+
+  s_bare = s_rtc.abnormalResets >= (uint32_t)cfg().safe_resets + BARE_MORE;
 
   readCoreDump();
 
@@ -309,10 +314,11 @@ void tick() {
     s_rtc.abnormalResets = 0;
     if (s_safe) LOGW(TAG, "stable for 10 min in safe mode");
   }
-  // automatic safe mode ends after 1 h without trouble (manual 'safemode on' stays)
-  if (s_safe && !s_forcedSafe && now > 3600000UL) {
-    LOGW(TAG, "safe mode: 1 h stable -> rebooting into normal mode");
-    s_rtc.abnormalResets = 0;
+  // safe mode ends after 1 h without trouble; ordered by 'safemode on' after a day (1.8.6: for
+  // ever before, so one forgotten or forged command switched the tracker's features off)
+  if (s_safe && now > (s_forcedSafe ? FORCED_SAFE_MS : 3600000UL)) {
+    LOGW(TAG, "safe mode: stable -> rebooting into normal mode");
+    clearSafeMode();
     reboot("leave safe mode");
   }
 
@@ -329,6 +335,7 @@ void tick() {
 }
 
 bool safeMode() { return s_safe; }
+bool bareMode() { return s_bare; }
 
 void clearSafeMode() {
   Preferences nv;

@@ -487,12 +487,12 @@ static void task(void*) {
     if (++tick % 10 == 0) {
       updateLed();
       reportLeds();
-      if (!sup::safeMode()) {
+      if (!sup::bareMode()) {
         schedule();
         alerts::tick();  // on-device alert rules (sealed e2e/alert, only while paired)
       }
       immob::tick();     // also in safe mode: a pending request stays pending (no GNSS / OBD)
-      if (sup::safeMode() && (!s_lastHealthMs || millis() - s_lastHealthMs > 300000UL)) {
+      if (sup::bareMode() && (!s_lastHealthMs || millis() - s_lastHealthMs > 300000UL)) {
         sendHealth();
         s_lastHealthMs = millis();
       }

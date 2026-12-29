@@ -1,4 +1,5 @@
 #include "services/mqtt_client.h"
+#include <Preferences.h>
 #include <freertos/queue.h>
 #include "core/clock.h"
 #include "core/config.h"
@@ -9,6 +10,7 @@
 #include "core/supervisor.h"
 #include "services/cellular.h"
 #include "services/net_logic.h"
+#include "services/uplink/server_ca.h"
 #include "services/uplink/uplink.h"
 #include "services/uplink/wifi_net.h"
 
@@ -225,6 +227,63 @@ static void nowConnected(AtChannel& at, bool wifi) {
   if (s_hook) s_hook(at);
 }
 
+// ---- is it our server? (net_logic.h ServerCheck)
+// The modem gets the root certificate once (its own file system) and checks the server's chain
+// against it, in TLS context 1. Context 0 = the way without a check, as in every release before;
+// HTTP (updates are signed, position requests) uses it too.
+static netlogic::ServerCheck s_check;
+static bool s_checked = false;  // the present connection
+static const char* const CA_FILE = "svx-isrg-x1.pem";
+
+static uint32_t serverHash() {  // the proof belongs to one server
+  uint32_t h = 2166136261u;
+  for (const char* p : {cfg().mqtt_host, cfg().mqtt_host2})
+    for (; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+  return h ? h : 1;
+}
+static void loadCheck() {
+  static uint32_t loadedFor = 0;
+  const uint32_t h = serverHash();
+  if (loadedFor == h) return;
+  loadedFor = h;
+  s_check.forget();
+  Preferences nv;
+  if (nv.begin("srvcheck", true)) {
+    s_check.load(nv.getUInt("proven", 0) == h);
+    nv.end();
+  }
+}
+static void saveCheck() {
+  Preferences nv;
+  if (nv.begin("srvcheck", false)) {
+    nv.putUInt("proven", serverHash());
+    nv.end();
+  }
+  LOGI(TAG, "server certificate checked - from now on required");
+}
+
+static bool installCa(AtChannel& at) {
+  AtResp r;
+  if (at.cmd(5000, &r, "AT+CCERTLIST") == At::OK && r.has(CA_FILE)) return true;
+  static const char END[] = "-----END CERTIFICATE-----\n";
+  const char* end = strstr(uplink::SERVER_CA, END);  // first of the bundle: ISRG Root X1
+  if (!end) return false;
+  const size_t n = (size_t)(end - uplink::SERVER_CA) + sizeof END - 1;
+  const bool ok = at.cmdData(10000, uplink::SERVER_CA, n, nullptr, "AT+CCERTDOWN=\"%s\",%u", CA_FILE, (unsigned)n) == At::OK;
+  LOGI(TAG, "root certificate %s", ok ? "stored in the modem" : "not accepted by the modem");
+  return ok;
+}
+
+static bool setTls(AtChannel& at, int ctx, bool check, int negotiate) {
+  if (at.cmd(3000, nullptr, "AT+CSSLCFG=\"sslversion\",%d,4", ctx) != At::OK ||
+      at.cmd(3000, nullptr, "AT+CSSLCFG=\"authmode\",%d,%d", ctx, check ? 1 : 0) != At::OK ||
+      at.cmd(3000, nullptr, "AT+CSSLCFG=\"ignorelocaltime\",%d,1", ctx) != At::OK ||
+      at.cmd(3000, nullptr, "AT+CSSLCFG=\"negotiatetime\",%d,%d", ctx, negotiate) != At::OK ||
+      at.cmd(3000, nullptr, "AT+CSSLCFG=\"enableSNI\",%d,1", ctx) != At::OK)
+    return false;
+  return !check || at.cmd(3000, nullptr, "AT+CSSLCFG=\"cacert\",%d,\"%s\"", ctx, CA_FILE) == At::OK;
+}
+
 static bool connectNow(AtChannel& at) {
   const Config& c = cfg();
   const char* host = s_broker ? c.mqtt_host2 : c.mqtt_host;
@@ -239,22 +298,25 @@ static bool connectNow(AtChannel& at) {
   if (!c.mqtt_tls) LOGW(TAG, "MQTT without TLS: credentials and data are sent unencrypted");
 
   if (s_started) hardStop(at);
-  // TLS context 0 is configured BEFORE AT+CMQTTSTART, in the order of SIMCom's
+  // The TLS context is configured BEFORE AT+CMQTTSTART, in the order of SIMCom's
   // "SIM7672X Series MQTT(S) Application Note" §3.2/3.3, and every result is checked
   // (a silently rejected setting used to surface only later as "handshake fail").
   //   sslversion 4      = all versions, the documented default (server picks TLS 1.2)
-  //   authmode 0        = do not verify the server (no CA in the modem yet)
+  //   authmode 1 / 0    = check the server against our root certificate / do not (setTls)
   //   ignorelocaltime 1 = no certificate time check (clock may be unset at boot)
   //   negotiatetime     = TLS handshake timeout: 2G (GPRS/EDGE) needs far longer than
   //                       LTE for a multi-KB certificate chain; 300 s is the maximum
   //   enableSNI 1       = required: the broker sits behind Traefik, which routes by SNI
+  loadCheck();
+  bool check = c.mqtt_tls && s_check.want(millis());
   if (c.mqtt_tls) {
     const int negotiate = netlogic::tlsS(cell::onGsm(), s_netFails);
-    if (at.cmd(3000, nullptr, "AT+CSSLCFG=\"sslversion\",0,4") != At::OK ||
-        at.cmd(3000, nullptr, "AT+CSSLCFG=\"authmode\",0,0") != At::OK ||
-        at.cmd(3000, nullptr, "AT+CSSLCFG=\"ignorelocaltime\",0,1") != At::OK ||
-        at.cmd(3000, nullptr, "AT+CSSLCFG=\"negotiatetime\",0,%d", negotiate) != At::OK ||
-        at.cmd(3000, nullptr, "AT+CSSLCFG=\"enableSNI\",0,1") != At::OK) {
+    if (check && (!installCa(at) || !setTls(at, 1, true, negotiate))) {
+      if (s_check.proven()) { onConnectFail("server check not possible"); return false; }
+      s_check.result(true, false, millis());
+      check = false;
+    }
+    if (!check && !setTls(at, 0, false, negotiate)) {
       onConnectFail("TLS context config rejected");
       return false;
     }
@@ -290,8 +352,8 @@ static bool connectNow(AtChannel& at) {
     onConnectFail("CMQTTCFG version");
     return false;
   }
-  // bind client 0 to SSL context 0 (after ACCQ, as documented)
-  if (c.mqtt_tls && at.cmd(3000, nullptr, "AT+CMQTTSSLCFG=0,0") != At::OK) {
+  // bind client 0 to the SSL context (after ACCQ, as documented)
+  if (c.mqtt_tls && at.cmd(3000, nullptr, "AT+CMQTTSSLCFG=0,%d", check ? 1 : 0) != At::OK) {
     onConnectFail("CMQTTSSLCFG");
     return false;
   }
@@ -327,7 +389,8 @@ static bool connectNow(AtChannel& at) {
   sscanf(urc, "+CMQTTCONNECT: %d,%d", &cid, &err);
   if (r != At::OK || err != 0) {
     char why[96];
-    snprintf(why, sizeof why, "CONNECT err %d (%s)", err, at.lastError());
+    snprintf(why, sizeof why, "CONNECT err %d (%s)%s", err, at.lastError(), check ? " checked" : "");
+    s_check.result(check, false, millis());
     credentialFailed();
     onConnectFail(why);
     return false;
@@ -350,6 +413,8 @@ static bool connectNow(AtChannel& at) {
     return false;
   }
 
+  if (s_check.result(check, true, millis())) saveCheck();
+  s_checked = check;
   nowConnected(at, false);
   return true;
 }
@@ -491,6 +556,8 @@ bool publish(AtChannel& at, const char* suffix, const char* payload, size_t len,
 void toJson(JsonObject o) {
   o["conn"] = connected();
   if (connected()) o["via"] = s_wifi ? "wifi" : "cell";
+  // was the server's certificate checked? over Wi-Fi always (since 1.8.6)
+  if (connected()) o["srv"] = s_wifi || s_checked ? "checked" : "unchecked";
   o["broker"] = s_broker;
   o["host"] = s_broker ? cfg().mqtt_host2 : cfg().mqtt_host;
   o["up_s"] = connected() ? (millis() - s_connectedSince) / 1000 : 0;

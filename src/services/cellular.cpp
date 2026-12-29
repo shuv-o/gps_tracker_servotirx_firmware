@@ -910,7 +910,7 @@ static void task(void*) {
     }
     e2ee::tick();  // DEK lifetime (boot / 24 h), IMEI, kept-DEK cleanup
     deliver();
-    if (s_phase >= NetPhase::Sim && !sup::safeMode()) gnss::step(s_at, on && mqtt::viaModem());
+    if (s_phase >= NetPhase::Sim && !sup::bareMode()) gnss::step(s_at, on && mqtt::viaModem());
     // SIM inbox: reject calls, deliver SMS (sealed) - from registration on, data not needed
     if (s_phase >= NetPhase::Register && s_phase != NetPhase::Recover && !sup::safeMode()) phone::step(s_at);
     sleepTick();
@@ -942,7 +942,16 @@ bool exec(Job job, uint32_t timeoutMs) {
   std::shared_ptr<JobBox> mine = *sp;  // keep alive even if we time out
   if (xQueueSend(s_jobQ, &sp, pdMS_TO_TICKS(1000)) != pdTRUE) { delete sp; return false; }
   xTaskNotifyGive(s_task);  // wake the idle cell task now instead of at its next step
-  return xSemaphoreTake(mine->done, pdMS_TO_TICKS(timeoutMs)) == pdTRUE;
+  // In slices: the caller waits on purpose (minutes for `gps net`, an update), its watchdog must
+  // not take that for a hang. The cell task that does the work is watched by itself.
+  const uint32_t t0 = millis();
+  for (;;) {
+    sup::feed();
+    const uint32_t el = millis() - t0;
+    if (el >= timeoutMs) return false;
+    const uint32_t left = timeoutMs - el;
+    if (xSemaphoreTake(mine->done, pdMS_TO_TICKS(left > 1000 ? 1000 : left)) == pdTRUE) return true;
+  }
 }
 
 void dataFailure(const char* why, uint32_t fails) {

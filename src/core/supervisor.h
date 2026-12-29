@@ -31,6 +31,9 @@ void setNote(int id, const char* note);           // breadcrumb, e.g. "mqtt conn
 void tick();                                      // run every ~1 s from the supervisor loop (feeds it)
 
 bool safeMode();
+// Safe mode that crashed again: GNSS and alerts are off as well. The first stage (OBD, SMS control
+// and known Wi-Fi off) keeps the anti-theft part of the tracker alive. Fixed for the whole run.
+bool bareMode();
 void clearSafeMode();
 void markHealthy();                               // confirms a pending OTA image
 bool otaPendingVerify();

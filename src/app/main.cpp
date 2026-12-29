@@ -130,8 +130,8 @@ void setup() {
   if (!sup::safeMode()) car::begin();  // after offline::begin (flash file system)
   // Safe mode (repeated crashes) starts only what connectivity, commands and OTA need, so a
   // crash in an optional feature during start-up cannot keep the tracker in a boot loop.
-  if (!sup::safeMode()) alerts::begin();  // after e2ee + obd: NVS "alerts" (docs/ALERTS.md)
-  else LOGW("MAIN", "SAFE MODE: on-device alerts not loaded");
+  if (!sup::bareMode()) alerts::begin();  // after e2ee + obd: NVS "alerts" (docs/ALERTS.md)
+  else LOGW("MAIN", "SAFE MODE (again): on-device alerts and GNSS off");
   phone::begin();  // SMS control / SMS alert settings (NVS "phone") - also in safe mode: SMS works without internet
   local::begin();   // after e2ee: app local link over BLE / Wi-Fi (E2EE_PROTOCOL §14)
 
@@ -139,7 +139,7 @@ void setup() {
 
   cell::start();
   if (!sup::safeMode()) obd::start();
-  else LOGW("MAIN", "SAFE MODE: OBD and GNSS disabled; connectivity, commands and OTA only");
+  else LOGW("MAIN", "SAFE MODE: OBD, SMS control and known Wi-Fi off");
   report::start();
   cmd::startConsole();
 

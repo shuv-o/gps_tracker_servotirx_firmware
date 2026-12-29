@@ -51,7 +51,8 @@ inline bool sensitiveAtLine(const char* line) {
 // URCs and the PDU line itself (a long run of hex digits).
 inline bool personalAtLine(const char* line) {
   // AT+CUSD / +CUSD: USSD codes, menus and replies (a reply can be a mobile-money PIN)
-  static const char* const P[] = {"+CMGR", "+CMGL", "+CMT:", "+CLIP", "+CLCC", "+CCWA", "+CDS:", "+CUSD", "AT+CUSD"};
+  static const char* const P[] = {"+CMGR", "+CMGL", "+CMT:", "+CLIP", "+CLCC", "+CCWA", "+CDS:", "+CUSD", "AT+CUSD",
+                                  "AT+CMQTTCONNECT", "AT+CGAUTH", "AT+CPIN="};  // passwords, SIM PIN
   if (!line) return false;
   while (*line == '<' || *line == '>' || *line == ' ') line++;
   for (const char* p : P)

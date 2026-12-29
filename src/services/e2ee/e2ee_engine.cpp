@@ -150,6 +150,7 @@ bool Engine::begin() {
       _p.load(key, _seen[k * SEEN_CHUNK], SEEN_CHUNK * 8);
     }
   }
+  if (!_p.load("cmd_ts", &_cmdTs, sizeof _cmdTs)) _cmdTs = 0;
   // pairing attempts: the count survives reboots, the window restarts at boot
   if (!_p.load("patt", &_pairCount, sizeof _pairCount)) _pairCount = 0;
   _pairWinStart = _p.uptimeS();
@@ -346,6 +347,7 @@ const char* Engine::onPair(const char* json, size_t len, std::string* respOut) {
     wipe(pk, sizeof pk);
     ds.wipe();
     if (!ok) { _p.count(Ctr::PairFail); return "storage"; }
+    forgetEpochs();  // a new start proven by the label code; its groups may count from 1 again
     _pin = pin;
     _pinImei = _imei;
     _paired = true;
@@ -365,6 +367,43 @@ const char* Engine::onPair(const char* json, size_t len, std::string* respOut) {
 }
 
 // ------------------------------------------------------------------ keyupdate (§6.2)
+// Signed bundles stay valid for ever, so the server could bring back the keys of a member who
+// was removed by moving the tracker to another group and back with an old bundle.
+static bool loadEpochs(Platform& p, rec::Epochs& e) {
+  if (p.load("eps", &e, sizeof e) && e.ver == 1) return true;
+  memset(&e, 0, sizeof e);
+  e.ver = 1;
+  return false;
+}
+void Engine::forgetEpochs() {
+  if (_p.remove("eps")) return;
+  rec::Epochs none{};
+  _p.save("eps", &none, sizeof none);
+}
+bool Engine::epochOld(const std::string& grp, uint64_t epoch) {
+  rec::Epochs e;
+  loadEpochs(_p, e);
+  uint8_t h[8];
+  idHash(grp, h);
+  for (auto& x : e.g)
+    if (x.epoch && !memcmp(x.grp, h, 8)) return epoch < x.epoch;
+  return false;
+}
+void Engine::noteEpoch(const std::string& grp, uint64_t epoch) {
+  rec::Epochs e;
+  loadEpochs(_p, e);
+  uint8_t h[8];
+  idHash(grp, h);
+  constexpr int N = sizeof e.g / sizeof e.g[0];
+  int at = 0;
+  while (at < N - 1 && (!e.g[at].epoch || memcmp(e.g[at].grp, h, 8))) at++;  // its place, else the oldest
+  if (e.g[at].epoch && !memcmp(e.g[at].grp, h, 8) && e.g[at].epoch > epoch) epoch = e.g[at].epoch;
+  for (; at > 0; at--) e.g[at] = e.g[at - 1];
+  memcpy(e.g[0].grp, h, 8);
+  e.g[0].epoch = epoch;
+  if (!_p.save("eps", &e, sizeof e)) logf(1, "group epochs not saved");
+}
+
 const char* Engine::onKeyUpdate(const char* bundleJson, std::string& out) {
   {
     Guard g(_mtx);
@@ -378,6 +417,7 @@ const char* Engine::onKeyUpdate(const char* bundleJson, std::string& out) {
     if (!err && !verifyBundle(b, _pin.os)) err = "bundle signature";
     bool sameGroup = !err && b.grp == _pin.grp;
     if (!err && sameGroup && b.epoch <= _pin.epoch) err = "epoch not newer (rollback refused)";
+    if (!err && !sameGroup && epochOld(b.grp, b.epoch)) err = "older epoch of a known group (rollback refused)";
     if (err) {
       _p.count(Ctr::BundleRej);
       out = err;
@@ -398,6 +438,8 @@ const char* Engine::onKeyUpdate(const char* bundleJson, std::string& out) {
     memcpy(pin.gke, b.gke, 65);
     memcpy(pin.gks, b.gks, 65);
     pin.epoch = b.epoch;
+    noteEpoch(_pin.grp, _pin.epoch);  // the one it leaves too: older firmware kept no record
+    noteEpoch(b.grp, b.epoch);
     if (!_p.save("pin", &pin, sizeof pin)) { out = "storage"; return "storage"; }
     _pin = pin;
     _needRotate = true;
@@ -486,6 +528,7 @@ const char* Engine::onCmdEnvelope(const char* json, size_t len, const CmdExec& e
       uint64_t now = _p.now();
       if (now) err = checkCmdWindow(p, now);
       else if (p.exp < p.ts || p.exp - p.ts > CMD_MAX_TTL_S) err = "validity too long";  // clock unknown
+      else if (p.exp < _cmdTs) err = "expired";  // older than a command that was already carried out
     }
     uint8_t h[8] = {0};
     if (!err) {
@@ -498,6 +541,10 @@ const char* Engine::onCmdEnvelope(const char* json, size_t len, const CmdExec& e
       return err;
     }
     remember(h);  // before execution: a crash while executing must not allow a replay
+    if (_p.now() && p.ts > _cmdTs) {  // checked against a real clock
+      _cmdTs = p.ts;
+      _p.save("cmd_ts", &_cmdTs, sizeof _cmdTs);
+    }
   }
   // class check + execution outside the lock (commands may block, e.g. OTA)
   cmdclass::Cls cls = cmdclass::classify(p.cmd.c_str());
@@ -591,6 +638,7 @@ void Engine::wipeState() {
   wipe(&_pin, sizeof _pin);
   memset(_seen, 0, sizeof _seen);
   _seenN = 0;
+  _cmdTs = 0;
   _pairCount = 0;
   _cur = -1;
   _paired = false;
@@ -629,6 +677,7 @@ bool Engine::release(const char* id, std::string& err, bool byGroup) {
     // constant-time compare is not needed (both ids are public); exact match is
     if (strcmp(byGroup ? _pin.grp : _pin.org, id) != 0) { err = byGroup ? "grp" : "org"; return false; }
     // only the owner's records; "id" (DK, DS, PC) and "imei" stay - the label stays valid
+    forgetEpochs();
     for (const char* key : {"pin", "deks", "patt"}) {
       if (!_p.remove(key)) {
         // platform without remove(): an all-zero record fails its version check at boot

@@ -182,17 +182,28 @@ static void sniffHook(const CanFrame& f) {
        f.data[0], f.data[1], f.data[2], f.data[3], f.data[4], f.data[5], f.data[6], f.data[7]);
 }
 
+static void tripEnd();
+
+// Every way out of a drive (ignition off, unplugged, chip reset, repeated bus-off, rescan)
+// closes it here: before 1.8.6 only "ignition off" did, the other trips were lost.
 static void setState(State s) {
   if (s != s_state) LOGI(TAG, "%s -> %s", nameOf(s_state), nameOf(s));
+  if (s_state == State::Running && s != State::Running) {
+    tripEnd();
+    bus::event("ignition_off", nullptr);
+    Lock l;
+    for (int i = 0; i < 256; i++) s_vals[i].ms = 0;  // stale
+  }
   s_state = s;
 }
 
 // ------------------------------------------------------------------ requests
 static int req(uint32_t txId, const uint8_t* r, uint8_t n, uint8_t* resp, size_t cap, uint32_t rxFilter,
-               uint32_t timeoutMs = 150, uint32_t* from = nullptr) {
+               uint32_t timeoutMs = 150, uint8_t* nrcOut = nullptr) {
   CNT_INC(obd_requests);
   uint8_t nrc = 0;
-  int k = isotp::request(s_can, s_ext, txId, r, n, resp, cap, rxFilter, timeoutMs, from, &nrc);
+  int k = isotp::request(s_can, s_ext, txId, r, n, resp, cap, rxFilter, timeoutMs, nullptr, &nrc);
+  if (nrcOut) *nrcOut = nrc;
   if (k == isotp::TIMEOUT) CNT_INC(obd_timeouts);
   else if (k == isotp::NEGATIVE) CNT_INC(obd_neg_resp);
   return k;
@@ -202,8 +213,12 @@ static uint32_t primaryTx() { return isotp::requestIdFor(s_ext, s_primaryRx); }
 
 static bool readMode01(uint8_t pid, uint8_t* d, uint8_t need) {
   uint8_t r[2] = {0x01, pid}, resp[16];
-  int k = req(primaryTx(), r, 2, resp, sizeof resp, s_primaryRx);
-  if (k == isotp::NEGATIVE) { setSupported(pid, false); return false; }
+  uint8_t nrc = 0;
+  int k = req(primaryTx(), r, 2, resp, sizeof resp, s_primaryRx, 150, &nrc);
+  if (k == isotp::NEGATIVE) {
+    if (finalRefusal(nrc) || nrc == 0x31) setSupported(pid, false);  // "busy" / "not now" is no reason to stop asking
+    return false;
+  }
   if (k < 2 + need) {
     if (k == isotp::TIMEOUT) s_timeoutStreak++;
     return false;
@@ -335,13 +350,33 @@ static void dtcStr(uint8_t a, uint8_t b, char* out) {
 
 static void readDtcs() {
   static const uint8_t MODES[3] = {0x03, 0x07, 0x0A};
-  char found[3][MAX_DTC][6];
+  char found[3][MAX_DTC][6] = {};
   uint8_t cnt[3] = {0, 0, 0};
+  // A unit that answered this question before and is silent now (busy, key just turned off) must
+  // not read as "no fault codes": the list of that mode stays as it was and is asked again soon.
+  static uint8_t answers[3];  // bit per unit in s_ecus
+  static uint32_t units[8];
+  if (memcmp(units, s_ecus, sizeof units)) {
+    memcpy(units, s_ecus, sizeof units);
+    memset(answers, 0, sizeof answers);
+  }
+  bool ok[3] = {true, true, true};
   for (int m = 0; m < 3; m++) {
     for (uint8_t e = 0; e < s_nEcus; e++) {          // every ECU (engine, transmission, ...)
       uint8_t r[1] = {MODES[m]}, resp[64];
-      int k = req(isotp::requestIdFor(s_ext, s_ecus[e]), r, 1, resp, sizeof resp, s_ecus[e], 1000);
-      if (k < 2) continue;
+      const uint8_t bit = 1u << e;
+      int k = 0;
+      for (int t = 0; t < 2 && k < 2; t++) {
+        uint8_t nrc = 0;
+        k = req(isotp::requestIdFor(s_ext, s_ecus[e]), r, 1, resp, sizeof resp, s_ecus[e], 1000, &nrc);
+        if (k == isotp::NEGATIVE && finalRefusal(nrc)) break;
+        if (!(answers[m] & bit) && t == 0 && m) break;  // never answered this mode: ask once
+      }
+      if (k < 2) {
+        ok[m] &= !(answers[m] & bit);
+        continue;
+      }
+      answers[m] |= bit;
       for (int i = 2; i + 1 < k && cnt[m] < MAX_DTC; i += 2) {  // 4x NN a b a b ...
         if (!resp[i] && !resp[i + 1]) continue;
         char c[6];
@@ -352,15 +387,22 @@ static void readDtcs() {
       }
     }
   }
+  ok[0] &= answers[0] != 0;  // nobody has ever told: unknown, not "none"
+  if (!ok[0] && answers[0]) s_nextDtcMs = after(30000);
   uint8_t d[4];
-  bool mil = false;
-  uint8_t milCount = 0;
+  bool mil = s_mil;
+  uint8_t milCount = s_milCount;
   if (supported(0x01) && readMode01(0x01, d, 4)) { mil = d[0] & 0x80; milCount = d[0] & 0x7F; }
   Lock l;
+  for (int m = 0; m < 3; m++) {
+    if (ok[m]) continue;
+    memcpy(found[m], s_dtc[m], sizeof found[m]);
+    cnt[m] = s_nDtc[m];
+  }
   bool changed = mil != s_mil || memcmp(cnt, s_nDtc, 3) || memcmp(found, s_dtc, sizeof found);
   memcpy(s_dtc, found, sizeof found);
   memcpy(s_nDtc, cnt, 3);
-  s_dtcSeq++;
+  if (ok[0]) s_dtcSeq++;  // a read the alert rules may compare with
   s_mil = mil;
   s_milCount = milCount;
   if (changed) {
@@ -369,7 +411,24 @@ static void readDtcs() {
   }
 }
 
+// Erasing codes is a write to the car: only standing, with the engine off (SAE J1979), and now or
+// not at all - a request must never wait for the next drive. nullptr = may go ahead.
+static const char* clearRefused() {
+  if (s_state != State::Running) return "ignition off";
+  if (!fresh(0x0D, 3000)) return "speed unknown";
+  if (s_vals[0x0D].v >= 1) return "moving";
+  if (fresh(0x0C, 3000) && s_vals[0x0C].v >= 1) return "engine running";
+  return nullptr;
+}
+
 static void clearDtcs() {
+  if (const char* why = clearRefused()) {
+    LOGW(TAG, "clear DTC refused: %s", why);
+    char ev[64];
+    snprintf(ev, sizeof ev, "{\"ok\":false,\"why\":\"%s\"}", why);
+    bus::event("dtc_clear", ev);
+    return;
+  }
   uint8_t r[1] = {0x04}, resp[8];
   // a car that ignores the general address is asked where it answers
   int k = s_direct ? req(primaryTx(), r, 1, resp, sizeof resp, s_primaryRx, 2000)
@@ -757,12 +816,6 @@ static void onIgnitionOn() {
 }
 
 static void onIgnitionOff() {
-  tripEnd();
-  bus::event("ignition_off", nullptr);
-  {
-    Lock l;
-    for (int i = 0; i < 256; i++) s_vals[i].ms = 0;  // stale
-  }
   s_wake.ignitionOff(millis());
   setState(State::IgnOff);
   s_can.configure(s_bus.kbps() ? s_bus.kbps() : 500, true, true, false);  // listen only
@@ -1118,7 +1171,7 @@ static void task(void*) {
   for (;;) {
     sup::beat(s_hb);
     if (!cfg().obd_enable) {
-      s_state = State::Disabled;
+      if (s_state != State::Disabled) setState(State::Disabled);
       abortDiagIfIdle();
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
@@ -1131,6 +1184,7 @@ static void task(void*) {
       LOGI(TAG, "raw tx %lX -> %s", (unsigned long)rt.id, s_can.send(f) ? "ok" : "fail");
     }
     abortDiagIfIdle();
+    if (r_dtcClear) { r_dtcClear = false; clearDtcs(); }
 
     // PCB v0.3 has no wired WAKE pin (RST is the substitute): keep the TCAN4550 awake and
     // notice a dead, reset or faulted chip within 30 s, in every state where it should
@@ -1290,7 +1344,6 @@ static void task(void*) {
         parseCustom();
         pollTiers();
         updateTrip();
-        if (r_dtcClear) { r_dtcClear = false; clearDtcs(); }
         if (r_dtcRead || due(s_nextDtcMs)) {
           r_dtcRead = false;
           s_nextDtcMs = after(300000UL);

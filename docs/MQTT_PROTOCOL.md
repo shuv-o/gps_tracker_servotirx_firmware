@@ -253,7 +253,7 @@ without a profile or without a fresh value.
  "pwr":"parked","eco":true,"cpu":80,"led":"parked","log_e":0,"log_w":3,
  "net":{"ph":"online","rat":"LTE","csq":31,"rsrp":-79,"rsrq":-11,"op":"Robi","mccmnc":"470-02",
         "band":"EUTRAN-BAND3","on_s":2819,"fb2g":false,"rl":0,"vbat":"4.21","mtemp":31,"fail":"..."},
- "mqtt":{"conn":true,"broker":0,"host":"mqtt.tracker.shuvoo.com","up_s":3600,"fails":0,"err":"...","via":"cell"},
+ "mqtt":{"conn":true,"broker":0,"host":"mqtt.tracker.shuvoo.com","up_s":3600,"fails":0,"err":"...","via":"cell","srv":"checked"},
  "wnet":{"st":"idle","nets":2},
  "gnss":{"on":true,"src":"gnss","sat":11,"fix":3,"fix_age_s":2,"hdop":"0.9","nofix_s":0,"ttff_s":34,
          "agnss":false,"lbs":true,"wifi_n":0,"geo":true,"ant":"active",
@@ -355,7 +355,8 @@ Pure logic: `src/drivers/led_logic.h` (`netLed`, `ReportGate`), host test `test/
 | `mqtt_cred` | state `confirmed` / `rolled_back` (remote password change, see *Provisioning*) |
 | `ota` | state start/progress/installed/failed, pct, err; since 1.8.2 `via`:"phone" when a member's phone brought the image (E2EE_PROTOCOL §14.9; no `progress`) |
 | `ota_confirmed` | new firmware passed its health check (rollback cancelled) |
-| `dtc_clear`, `reboot` | – |
+| `dtc_clear` | `ok`; since 1.8.6 `why` when it was not even asked: `ignition off`, `speed unknown`, `moving`, `engine running` (never kept for later) |
+| `reboot` | – |
 | `e2ee_released` | since 1.3.0: the tracker forgot its owner after `release <org>` (staff release); `info.e2ee.paired` is false again, the identity and pairing code are unchanged |
 
 ¹ E2EE-class: only ever sent sealed as `e2e/event` (same JSON inside).
@@ -751,14 +752,22 @@ The command set is the same as the USB console – send `help`. The most useful 
 | class | commands | plaintext `cmd` | E2EE `e2e/cmd` |
 |---|---|---|---|
 | ops | `status net obd mqtt tasks counters queue logs log config list/get modem rat report ver can help` | yes – once paired, positions / cell ids / VIN / trip in the output are replaced by `<e2ee>` | signer group or org |
-| ops-admin | `reboot ota release <org> / release grp <group> config set/reset queue clear log <n> mqtt reconnect/newpass modem recover rat <m> safemode <x> gps <restart>` | yes | signer **org** |
+| ops-admin | `reboot ota release <org> / release grp <group> config set/reset log <n> mqtt reconnect/newpass modem recover rat <m> safemode <x> gps <restart>` | yes | signer **org** |
 | member | `gnss gps pids dtc dtc read alerts diag car immobilize status phone get wifi get` | only while unpaired (`diag`, `car <sub>`: never ³) | signer group or org |
-| admin | `dtc clear at can <args> immobilize on/off geofence ussd phone set/clear wifi set/test/clear` | only while unpaired (`immobilize`, `ussd`, `phone set/clear`, `wifi <sub>`: never ³) | signer **org** |
-| local | `e2ee ...`, `config set immob_*` | never | never (USB console only) |
+| admin | `dtc clear at can sniff/rescan queue clear config set <server keys> ⁴ immobilize on/off geofence ussd phone set/clear wifi set/test/clear` | only while unpaired (`immobilize`, `ussd`, `phone set/clear`, `wifi <sub>`: never ³) | signer **org** |
+| local | `e2ee ...`, `config set immob_*`, `can send`, `can sleeptest` (since 1.8.6), any line with a control character inside | never | never (USB console only) |
 
 ³ `cmdclass::e2eOnly`: `diag` (its result is a sealed report), `car set/get/test/clear` (the
 profile tells which car this is) and `immobilize` other than
 `status` are refused on plaintext `cmd` even while unpaired.
+
+⁴ since 1.8.6: `mqtt_host mqtt_host2 mqtt_port mqtt_port2 mqtt_tls mqtt_user topic_root` - which
+server a paired tracker belongs to is its owner's decision. To move the server, change its DNS
+name's address. `queue clear` deletes the owner's unsent history. `config reset confirm` keeps
+the way to the server (`mqtt_*`, `apn*`, `sim_pin`, `topic_root`, `modem_baud`, `geo_url`) and the
+relay wiring; `safemode on` ends by itself after 24 h. String settings may not contain `"`.
+**Before 1.8.6 a line feed in front of a command hid it from these classes**; the portal never
+sends one.
 
 A refused plaintext command answers `{"ok":false,"out":"refused: member command - send it
 end-to-end encrypted (e2e/cmd)"}`. While paired, `logs` returns sanitized logs only: the

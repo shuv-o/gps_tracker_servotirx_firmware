@@ -6,7 +6,27 @@ static int fails = 0, n = 0;
 static void check(bool c, const char* what) { n++; if (!c) { fails++; std::printf("FAIL %s\n", what); } }
 constexpr uint32_t MIN = 60000, MAXS = 900;
 
+static void testServerCheck() {
+  netlogic::ServerCheck c;
+  check(c.want(0), "first connect checks the server");
+  check(!c.result(true, false, 1000) && !c.want(2000), "never worked: next one without the check");
+  check(!c.result(false, true, 3000) && !c.proven(), "an unchecked login proves nothing");
+  check(!c.want(1000 + 86399999u) && c.want(1000 + 86400000u), "tried again after a day");
+  check(c.result(true, true, 5) && c.proven(), "worked once: store it");
+  check(!c.result(true, false, 10) && c.want(11), "from then on a failure never leads to the unchecked way");
+  netlogic::ServerCheck d;
+  d.load(true);
+  d.result(true, false, 1);
+  check(d.want(2), "also after a restart");
+  d.forget();
+  check(!d.proven() && d.want(3), "another server starts anew");
+  netlogic::ServerCheck w;
+  w.result(true, false, 0xFFFFFF00u);
+  check(!w.want(0x100u), "millis() wrap");
+}
+
 int main() {
+  testServerCheck();
   {  // forced 2G, 4G comes back
     RatPolicy p;
     check(p.want(0) == Mode::Auto, "start: automatic");

@@ -574,6 +574,10 @@ static void testKeyUpdate() {
   // move to another group: any epoch once, previous key dropped
   std::string g2 = "018f5a2e-0000-7000-8000-0000000000aa";
   CHECK(!p.e.onKeyUpdate(ku(ORG, g2, 1, p.os).c_str(), out), "new group accepted at epoch 1");
+  // back to the first group with an old bundle = a removed member's keys: refused (1.8.6)
+  CHECK(p.e.onKeyUpdate(ku(ORG, GRP, 2, p.os).c_str(), out), "older epoch of a group left before refused");
+  CHECK(!p.e.onKeyUpdate(ku(ORG, GRP, 3, p.os).c_str(), out), "back at the epoch it was left with");
+  CHECK(!p.e.onKeyUpdate(ku(ORG, g2, 1, p.os).c_str(), out), "and again to the other group");
   std::string c5 = cmdEnvelope("c-g1", "group", 3, gks3, "report loc", p.f.clock, p.f.clock + 300, p.dk.pub);
   CHECK(p.e.onCmdEnvelope(c5.data(), c5.size(), ex), "old group's key no longer accepted");
   JsonDocument info2;
@@ -621,8 +625,15 @@ static void testCommands() {
   CHECK(p.e.onCmdEnvelope(lng.data(), lng.size(), ex), "validity > 600 s refused");
   // clock unknown: time check skipped, ids still unique, validity structure still checked
   p.f.clock = 0;
-  CHECK(!p.e.onCmdEnvelope(late.data(), late.size(), ex), "clock unknown: unseen old command accepted");
-  CHECK(p.e.onCmdEnvelope(late.data(), late.size(), ex), "clock unknown: seen id refused");
+  CHECK(p.e.onCmdEnvelope(late.data(), late.size(), ex), "clock unknown: older than a command already done: refused");
+  std::string held = cmdEnvelope("c-held", "group", 1, p.gks, "report loc", t - 30, t + 270, p.dk.pub);
+  {
+    Engine re(p.f);  // the newest command time survives a restart
+    re.begin();
+    CHECK(re.onCmdEnvelope(late.data(), late.size(), ex), "clock unknown after a restart: still refused");
+  }
+  CHECK(!p.e.onCmdEnvelope(held.data(), held.size(), ex), "clock unknown: unseen newer command accepted");
+  CHECK(p.e.onCmdEnvelope(held.data(), held.size(), ex), "clock unknown: seen id refused");
   CHECK(p.e.onCmdEnvelope(lng.data(), lng.size(), ex), "clock unknown: validity > 600 s still refused");
   p.f.clock = t + 100;
   size_t before = ran.size();
@@ -896,14 +907,31 @@ static void testClassifier() {
   CHECK(classify("report loc") == OPS_READ && classify("logs 2000") == OPS_READ && classify("config get x") == OPS_READ,
         "ops read 2");
   CHECK(classify("reboot") == OPS_ADMIN && classify("ota http://x") == OPS_ADMIN &&
-            classify("config set rpt_move_s 5") == OPS_ADMIN && classify("queue clear") == OPS_ADMIN,
+            classify("config set rpt_move_s 5") == OPS_ADMIN && classify("queue clear") == ADMIN,
         "ops admin");
   CHECK(classify("gnss") == MEMBER && classify("pids") == MEMBER && classify("dtc") == MEMBER &&
             classify("dtc read") == MEMBER && classify("gps") == MEMBER,
         "member");
   CHECK(classify("dtc clear confirm") == ADMIN && classify("at AT+CGNSSINFO") == ADMIN &&
-            classify("can send 7DF 0201") == ADMIN && classify("immobilize") == ADMIN,
+            classify("can rescan") == ADMIN && classify("immobilize") == ADMIN,
         "admin");
+  CHECK(classify("can send 7DF 0201") == LOCAL && classify("CAN sleeptest 5") == LOCAL && classify("can") == OPS_READ,
+        "raw frames on the car's bus: USB only");
+  // a line feed must never hide a command from its class (1.8.6)
+  for (const char* l : {"\ne2ee pairing-code", "\r\ne2ee factory-reset confirm", "\nimmobilize on", "\nat AT+CPOF",
+                        "config set\nimmob_gpio 9", "status\nreboot", "e2ee\x01info", "\x0b" "e2ee info", "status\x7f"})
+    CHECK(classify(l) == LOCAL && !allowedPlain(classify(l), false) && !allowedPlain(classify(l), true) &&
+              !allowedE2e(classify(l), false) && !allowedE2e(classify(l), true),
+          "control characters: refused on every remote way");
+  CHECK(classify("status\n") == OPS_READ && classify("reboot\r\n") == OPS_ADMIN && classify("config\tset\tx 1") == OPS_ADMIN,
+        "a line end and tabs are fine");
+  CHECK(e2eOnly("\nussd send *123#") && e2eOnly("\nimmobilize on"), "e2e-only is not fooled either");
+  for (const char* k : {"mqtt_host evil", "MQTT_HOST2 evil", "mqtt_port 1", "mqtt_tls 0", "mqtt_user x", "topic_root x"}) {
+    const std::string l = std::string("config set ") + k;
+    CHECK(classify(l.c_str()) == ADMIN && !allowedPlain(classify(l.c_str()), true) && allowedPlain(classify(l.c_str()), false),
+          "the server of a paired tracker: its owner only");
+  }
+  CHECK(classify("config set apn internet") == OPS_ADMIN, "apn stays with the service staff");
   CHECK(classify("alerts set") == MEMBER && classify("ALERTS get") == MEMBER && classify("alerts") == MEMBER,
         "alerts is a member command (never plaintext once paired)");
   CHECK(classify("release 7f0c") == OPS_ADMIN && classify("RELEASE x") == OPS_ADMIN && classify("release grp x") == OPS_ADMIN, "release: ops admin (server)");
@@ -958,6 +986,7 @@ static void testClassifier() {
   CHECK(classify("mqtt newpass abcdefgh") == OPS_ADMIN && classify("mqtt reconnect") == OPS_ADMIN && classify("mqtt") == OPS_READ,
         "mqtt newpass/reconnect are ops-admin");
   CHECK(redact("mqtt newpass Sup3r-Secret_pw", safe, sizeof safe) && !strcmp(safe, "mqtt newpass ***"), "newpass redacted");
+  CHECK(redact("\nmqtt\nnewpass Sup3r-Secret_pw", safe, sizeof safe) && !strcmp(safe, "mqtt newpass ***"), "newpass redacted 2");
   CHECK(redact("MQTT NEWPASS x", safe, sizeof safe) && !strcmp(safe, "mqtt newpass ***"), "newpass redacted, any case");
   CHECK(redact("config set mqtt_pass hunter22", safe, sizeof safe) && !strcmp(safe, "config set mqtt_pass ***"),
         "config set mqtt_pass redacted");

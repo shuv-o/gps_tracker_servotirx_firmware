@@ -18,6 +18,11 @@ static const char* const URC_PREFIXES[] = {
     "+CLIP", "+CPMUTEMP", "+NETCLOSE", "+CUSD",
     "$"};  // NMEA (AT+CGNSSTST=1 sky window, services/gnss_sky.h): never part of a response
 
+// Command as it may appear in the log (`logs` can be read from outside).
+static const char* shown(const char* cmd) {
+  return privacy::personalAtLine(cmd) || (privacy::active() && privacy::sensitiveAtLine(cmd)) ? privacy::REDACTED : cmd;
+}
+
 // ---------------------------------------------------------------- AtResp
 void AtResp::add(const char* line) {
   size_t n = strlen(line);
@@ -340,9 +345,7 @@ void AtChannel::sendCmd(const char* fmt, va_list ap) {
     _cmdPrefix[i] = 0;
   }
   _err[0] = 0;
-  // USSD codes / replies (AT+CUSD) are personal: same filter as the received lines
-  LOGV(TAG, ">> %s",
-       privacy::personalAtLine(buf) || (privacy::active() && privacy::sensitiveAtLine(buf)) ? privacy::REDACTED : buf);
+  LOGV(TAG, ">> %s", shown(buf));  // USSD codes, passwords: same filter as the received lines
   _port->print(buf);
   _port->print('\r');
   _lastTx = millis();
@@ -368,7 +371,7 @@ At AtChannel::collect(uint32_t timeoutMs, AtResp* resp, const char* urcPrefix, c
       strlcpy(_err, _line, sizeof _err);
       if (resp) resp->add(_line);
       CNT_INC(at_errors);
-      LOGD(TAG, "%s -> %s", _cmd, _line);
+      LOGD(TAG, "%s -> %s", shown(_cmd), _line);
       _cmdPrefix[0] = 0;
       return At::ERROR;
     } else if (resp) {
@@ -378,7 +381,7 @@ At AtChannel::collect(uint32_t timeoutMs, AtResp* resp, const char* urcPrefix, c
   }
   snprintf(_err, sizeof _err, gotOk ? "TIMEOUT waiting %s" : "TIMEOUT", urcPrefix ? urcPrefix : "");
   CNT_INC(at_timeouts);
-  LOGD(TAG, "%s -> %s", _cmd, _err);
+  LOGD(TAG, "%s -> %s", shown(_cmd), _err);
   _cmdPrefix[0] = 0;
   return At::TIMEOUT;
 }
