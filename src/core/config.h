@@ -60,6 +60,7 @@ struct Config {
   // ---- OBD-II / CAN ----
   int32_t obd_enable;
   int32_t obd_bitrate;       // 0 auto | 250 | 500 (kbit/s)
+  int32_t engine_cc;         // engine size, only for the fuel estimate of cars without air flow sensor; 0 = not known
   int32_t obd_idmode;        // 0 auto | 1 11-bit | 2 29-bit
   int32_t obd_off_probe_s;   // ignition off: first ECU probe interval (doubles while unanswered)
   int32_t obd_off_max_s;     // ignition off: longest probe interval (battery / ECU wake-ups)

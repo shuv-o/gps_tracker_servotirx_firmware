@@ -523,6 +523,25 @@ The cold start came after the drive and brought the fix in 3 min. And the engine
 - **`reboot` answers first** (`watch::Restart`, done by `sup::tick`): the restart waits until the
   answer has left the send queue, 3 s at least and 10 s at most.
 
+## Which control unit is asked (since 1.8.11)
+
+Until 1.8.10 live values came from one unit, the lowest address that answered. With 29-bit ids this
+need not be the engine: a hybrid's unit 0E comes before the engine's 10, and the engine's values (air
+flow, intake air, fuel) were never asked. Suspected on the user's Honda Insight, 2027-01-02. Now (`engineFirst`, `PidUnits` in
+`services/obd/obd_logic.h`):
+- the engine unit (0x7E8 / 0x18DAF110) comes first; if only others answered the general question, it
+  is asked once by its own address at the start of a drive;
+- every unit that answered is asked which values it has; each value comes from the first unit that has
+  it, so the others only fill gaps. The questions are the same read-only mode 01 ones;
+- only the main (first) unit decides whether the car is on. If it gives no engine speed, the unit that
+  does becomes the main one;
+- "not available now" (NRC 31) pauses a value for a minute instead of ending it for the drive; a value
+  another unit misses is paused too.
+
+Fuel without an air flow sensor: with the engine size set (`config set engine_cc 1500`) the air flow is
+worked out from the absolute load (PID 43), else from intake pressure and temperature (`airFlow`). It is
+always reported as an estimate. The setting belongs to the car: change it when the tracker moves.
+
 ## Night restart (since 1.8.10)
 
 Once every night between 3:00 and 4:00 local time (`night_rb_h`, `tz_min`) the modem (AT+CRESET, GPS

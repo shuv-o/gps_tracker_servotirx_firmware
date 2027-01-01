@@ -158,7 +158,69 @@ static void listening() {
   check(listenErrors(127, 127, 6) && listenErrors(0, 0, 3), "last error code alone is enough");
 }
 
+static void units() {
+  uint32_t hy[3] = {0x18DAF10E, 0x18DAF11D, 0x18DAF110};
+  engineFirst(hy, 3, true);
+  check(hy[0] == 0x18DAF110 && hy[1] == 0x18DAF10E && hy[2] == 0x18DAF11D, "29-bit: the engine (10) before the hybrid unit (0E)");
+  uint32_t no[2] = {0x18DAF128, 0x18DAF10E};
+  engineFirst(no, 2, true);
+  check(no[0] == 0x18DAF10E, "no engine unit: lowest address, as before");
+  uint32_t sh[3] = {0x7EA, 0x7E9, 0x7E8};
+  engineFirst(sh, 3, false);
+  check(sh[0] == 0x7E8 && sh[1] == 0x7E9 && sh[2] == 0x7EA, "11-bit: as before");
+  engineFirst(sh, 0, false);
+
+  static PidUnits p;
+  const uint8_t engine[4] = {0x08, 0x10, 0x00, 0x00}, hybrid[4] = {0x08, 0x08, 0x00, 0x01};  // 05 0C / 05 0D 20
+  p.claim(0, 0x00, engine);
+  p.claim(1, 0x00, hybrid);
+  check(p.unit(0x05) == 0 && p.unit(0x0C) == 0 && p.unit(0x0D) == 1 && p.unit(0x0F) == -1, "main unit first, gaps from the other");
+  const uint8_t last[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+  p.claim(1, 0xE0, last);
+  p.claim(8, 0, last);
+  p.claim(-1, 0, last);
+  check(p.unit(0xFF) == 1 && p.unit(0xE0) == -1 && p.unit(0x0F) == -1, "last range and bad unit: in bounds");
+
+  check(p.main() == 0, "engine speed in the first unit: it stays the main one");
+  static PidUnits q;
+  check(q.main() == 0, "nothing known: as it is");
+  const uint8_t none[4] = {0x80, 0, 0, 0}, speed[4] = {0, 0x08, 0, 0};
+  q.claim(0, 0, none);
+  q.claim(1, 0, speed);
+  check(q.main() == 1, "speed only in the second");
+  q.claim(2, 0, engine);
+  check(q.main() == 2, "engine speed counts more");
+
+  const uint32_t t = 0xFFFFF000u;  // over the wrap of millis()
+  p.refused(0x0C, false, t);
+  check(p.unit(0x0C) == 0 && !p.due(0x0C, t) && !p.due(0x0C, t + 59999) && p.due(0x0C, t + 60000), "not now: asked again after a minute");
+  check(p.due(0x0C, t + 60001) && p.due(0x05, t), "others go on");
+  p.refused(0x05, false, t);
+  check(p.unit(0x05) == 1 && p.due(0x05, t), "another unit has it: takes over at once");
+  p.refused(0x05, true, t);
+  check(p.unit(0x05) == -1, "final: not asked any more");
+  p.refused(0x05, true, t);
+  p.pause(0x0D, t);
+  p.clear();
+  check(p.unit(0x0D) == -1 && p.due(0x0D, t), "next drive starts new");
+}
+
+static void air() {
+  check(airFlow(0, 2000, 50, 50, 30) < 0 && airFlow(1500, 2000, -1, -1, 30) < 0, "size or values not known: no estimate");
+  check(airFlow(1500, NAN, 50, 50, 30) < 0 && airFlow(1500, 2000, NAN, NAN, 30) < 0, "bad values");
+  check(airFlow(1500, 0, -1, 100, 30) == 0, "hybrid with the engine stopped: no fuel");
+  check(std::fabs(airFlow(1500, 2000, 50, -1, 30) - 14.8f) < 0.01f, "from the load: 1.5 L, 2000 rpm, 50 %");
+  const float m = airFlow(1500, 2000, -1, 50, 25);
+  check(m > 11 && m < 12.5f, "from the pressure: 1.5 L, 2000 rpm, 50 kPa");
+  check(airFlow(1500, 2000, 50, 90, 25) == airFlow(1500, 2000, 50, -1, 25), "the load is preferred");
+  check(airFlow(1500, 2000, -1, 50, 60) < m, "warm air is thinner");
+  const float idle = fuelLph(airFlow(1500, 800, -1, 30, 40), 0, 17);
+  check(idle > 0.3f && idle < 1.2f, "idle of a 1.5 L engine is plausible");
+}
+
 int main() {
+  units();
+  air();
   listening();
   leaving();
   testWake();

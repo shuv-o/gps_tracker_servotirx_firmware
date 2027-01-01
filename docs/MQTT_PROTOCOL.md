@@ -228,12 +228,13 @@ no access points (it shares the LTE antenna), so the ESP32-S3 radio is used inst
  "trip":{"km":"12.40","max_kmh":78,"idle_s":95,"fuel_l":"1.10","dur_s":1260},
  "custom":{"7E0:221234":"621234015A"}}
 ```
-`v` contains only PIDs the vehicle supports and that were read recently. Keys and
+`v` contains only PIDs the vehicle supports and that were read recently, since 1.8.11 from every
+control unit that answers (the engine first; docs/ARCHITECTURE.md "Which control unit is asked"). Keys and
 units: `src/services/obd/pid_table.cpp` (rpm, speed km/h, coolant °C, load %, maf g/s,
 fuel_level %, ecu_volt V, odometer km, fuel_rate L/h, oil_temp °C, ...).
 
 `fuel_lph_est` = estimate from the air flow (petrol 14.7:1; since 1.8.3 corrected by the
-commanded lambda, ethanol 9:1, and **absent** for diesel and gas, where it was wrong). A car
+commanded lambda, and without PID 10 worked out from the engine size, `engine_cc`, since 1.8.11; ethanol 9:1, and **absent** for diesel and gas, where it was wrong). A car
 converted to CNG still reports petrol: the value is then its petrol equivalent. `trip.fuel_l`
 since 1.8.3: absent when the car gives nothing to tell it from (before: `"0.00"`), with
 `trip.fuel_src` = `rate` (the car's own fuel flow, PID 5E) or `est` (at least partly from the
@@ -742,6 +743,7 @@ The command set is the same as the USB console – send `help`. The most useful 
 | `logs 4000` | last 4 KB of the device log |
 | `log 4` | raise log level (5 = full AT trace) |
 | `at AT+CPSI?` | raw modem command |
+| `config set engine_cc 1500` | since 1.8.11: engine size in cm3 (0 = not known). Petrol cars without an air flow sensor then get a fuel estimate (`fuel_lph_est`, `fuel_src` = `est`) |
 | `config set night_rb_h 3` | since 1.8.10: planned restart of modem and tracker once a night while parked, in this local hour (-1 = off; `tz_min` = local time minus UTC in minutes, default 360). Conditions: docs/ARCHITECTURE.md "Night restart" |
 | `rat auto\|lte\|gsm` | network mode |
 | `rat test2g` | since 1.5.4: go to 2G once as if LTE data had failed; returns to LTE by itself (first look after 3 min). Needs `rat auto` |

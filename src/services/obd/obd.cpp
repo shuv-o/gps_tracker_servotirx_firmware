@@ -56,7 +56,7 @@ static bool s_ext = false;
 static uint16_t s_kbps = 0;
 static uint32_t s_ecus[8];
 static uint8_t s_nEcus = 0;
-static uint32_t s_primaryRx = 0;   // usually 0x7E8 (engine)
+static uint32_t s_primaryRx = 0;   // main unit = s_ecus[0]: the engine, if it answers (engineFirst)
 static bool s_direct = false;      // answers only when the engine unit is asked by its own address
 static ReplyWatch s_reply;         // OBD task; others read s_replyNow
 static BusMemory s_bus;            // OBD task; NVS "obd"/"bus"
@@ -70,7 +70,7 @@ static volatile Reply s_replyNow = Reply::Unknown;
 // data
 struct Val { float v; uint32_t ms; };
 static Val* const s_vals = (Val*)psram::alloc(256 * sizeof(Val));  // 2 KB, PSRAM (core/psram.h)
-static uint8_t s_supported[32];    // mode 01 bitmap
+static PidUnits s_units;           // mode 01: which unit has which value
 static uint32_t s_tierNext[4];
 static char s_vin[18] = "";
 static uint32_t s_nextVinMs = 0, s_vinBackoffMs = 60000;  // VIN retry backoff (Running)
@@ -136,11 +136,7 @@ struct Lock {
   ~Lock() { xSemaphoreGive(s_mtx); }
 };
 
-static bool supported(uint8_t pid) { return s_supported[pid >> 3] & (0x80 >> (pid & 7)); }
-static void setSupported(uint8_t pid, bool on) {
-  if (on) s_supported[pid >> 3] |= (0x80 >> (pid & 7));
-  else s_supported[pid >> 3] &= ~(0x80 >> (pid & 7));
-}
+static bool supported(uint8_t pid) { return s_units.unit(pid) >= 0; }
 
 static const char* nameOf(State st) {
   switch (st) {
@@ -213,32 +209,86 @@ static int req(uint32_t txId, const uint8_t* r, uint8_t n, uint8_t* resp, size_t
 
 static uint32_t primaryTx() { return isotp::requestIdFor(s_ext, s_primaryRx); }
 
-static bool readMode01(uint8_t pid, uint8_t* d, uint8_t need) {
+// One value from one unit. Only the main unit (0) tells whether the car is on: another unit may
+// stay awake for a while after the ignition went off, or miss a question without any meaning.
+static bool readFrom(int unit, uint8_t pid, uint8_t* d, uint8_t need) {
   uint8_t r[2] = {0x01, pid}, resp[16];
   uint8_t nrc = 0;
-  int k = req(primaryTx(), r, 2, resp, sizeof resp, s_primaryRx, 150, &nrc);
+  const uint32_t rx = s_ecus[unit];
+  int k = req(isotp::requestIdFor(s_ext, rx), r, 2, resp, sizeof resp, rx, 150, &nrc);
   if (k == isotp::NEGATIVE) {
-    if (finalRefusal(nrc) || nrc == 0x31) setSupported(pid, false);  // "busy" / "not now" is no reason to stop asking
+    // "busy" is no reason to stop asking; 31 = not available (now)
+    if ((finalRefusal(nrc) || nrc == 0x31) && s_units.unit(pid) == unit) {
+      Lock l;
+      s_units.refused(pid, finalRefusal(nrc), millis());
+    }
     return false;
   }
   if (k < 2 + need) {
-    if (k == isotp::TIMEOUT) s_timeoutStreak++;
+    if (k == isotp::TIMEOUT) {
+      if (unit == 0) s_timeoutStreak++;
+      else s_units.pause(pid, millis());  // do not spend 150 ms on it in every round
+    }
     return false;
   }
-  s_timeoutStreak = 0;
-  s_lastOkMs = millis();
+  if (unit == 0) {
+    s_timeoutStreak = 0;
+    s_lastOkMs = millis();
+  }
   memcpy(d, resp + 2, need);
   return true;
 }
 
+static bool readMode01(uint8_t pid, uint8_t* d, uint8_t need) {
+  const int unit = s_units.unit(pid);
+  return unit >= 0 && unit < s_nEcus && s_units.due(pid, millis()) && readFrom(unit, pid, d, need);
+}
+
+// The general question reaches every unit, but some cars' gateways let only one answer through.
+// The engine has most of the values, so it is then asked once by its own address.
+static void addEngineUnit() {
+  const uint32_t engine = engineId(s_ext);
+  if (!s_nEcus || s_nEcus >= 8 || s_ecus[0] == engine) return;
+  uint8_t r[2] = {0x01, 0x00}, resp[16];
+  int k = req(isotp::requestIdFor(s_ext, engine), r, 2, resp, sizeof resp, engine, 300);
+  if (k < 6 || resp[0] != 0x41 || resp[1] != 0x00) return;
+  Lock l;
+  s_ecus[s_nEcus++] = engine;
+  engineFirst(s_ecus, s_nEcus, s_ext);
+  s_primaryRx = s_ecus[0];
+  LOGI(TAG, "engine unit answers only to its own address");
+}
+
+static void readUnitMaps() {
+  {
+    Lock l;
+    s_units.clear();
+  }
+  for (int u = 0; u < s_nEcus && u < PidUnits::UNITS; u++) {
+    sup::feed();
+    for (uint8_t base = 0x00;; base += 0x20) {
+      uint8_t d[4];
+      // asked twice: one lost frame here would hide values for the whole drive
+      if (!readFrom(u, base, d, 4) && !readFrom(u, base, d, 4)) break;
+      Lock l;
+      s_units.claim(u, base, d);
+      if (!(d[3] & 0x01) || base == 0xE0) break;  // next range not supported
+    }
+  }
+}
+
 static void discoverPids() {
-  memset(s_supported, 0, sizeof s_supported);
-  for (uint8_t base = 0x00;; base += 0x20) {
-    uint8_t d[4];
-    if (!readMode01(base, d, 4)) break;
-    for (int i = 0; i < 32; i++)
-      if (d[i / 8] & (0x80 >> (i % 8))) setSupported(base + 1 + i, true);
-    if (!(d[3] & 0x01) || base == 0xE0) break;  // next range not supported
+  addEngineUnit();
+  readUnitMaps();
+  if (const int m = s_units.main()) {  // the first unit has neither engine speed nor speed
+    {
+      Lock l;
+      const uint32_t id = s_ecus[m];
+      for (int i = m; i > 0; i--) s_ecus[i] = s_ecus[i - 1];
+      s_ecus[0] = s_primaryRx = id;
+    }
+    s_timeoutStreak = 0;
+    readUnitMaps();
   }
   int n = 0;
   size_t tn;
@@ -394,7 +444,7 @@ static void readDtcs() {
   uint8_t d[4];
   bool mil = s_mil;
   uint8_t milCount = s_milCount;
-  if (supported(0x01) && readMode01(0x01, d, 4)) { mil = d[0] & 0x80; milCount = d[0] & 0x7F; }
+  if (s_nEcus && s_units.has(0, 0x01) && readFrom(0, 0x01, d, 4)) { mil = d[0] & 0x80; milCount = d[0] & 0x7F; }
   Lock l;
   for (int m = 0; m < 3; m++) {
     if (ok[m]) continue;
@@ -583,9 +633,14 @@ static void tripStart() {
 static float fuelNow(uint32_t maxAgeMs, bool* measured) {
   *measured = fresh(0x5E, maxAgeMs);
   if (*measured) return s_vals[0x5E].v;
-  if (!fresh(0x10, maxAgeMs)) return -1;
+  float maf = -1;
+  if (fresh(0x10, maxAgeMs)) maf = s_vals[0x10].v;
+  else if (!supported(0x10) && fresh(0x0C, maxAgeMs))  // no air flow sensor: from the engine size
+    maf = airFlow(cfg().engine_cc, s_vals[0x0C].v, fresh(0x43, 12000) ? s_vals[0x43].v : -1,
+                  fresh(0x0B, 12000) ? s_vals[0x0B].v : -1, fresh(0x0F, 62000) ? s_vals[0x0F].v : 30);
+  if (maf < 0) return -1;
   if (supported(0x51) && !s_vals[0x51].ms) return -1;  // a diesel must not count as petrol meanwhile
-  return fuelLph(s_vals[0x10].v, fresh(0x44, 12000) ? s_vals[0x44].v : 0, s_vals[0x51].ms ? (int)s_vals[0x51].v : -1);
+  return fuelLph(maf, fresh(0x44, 12000) ? s_vals[0x44].v : 0, s_vals[0x51].ms ? (int)s_vals[0x51].v : -1);
 }
 
 static void tripEnd() {
@@ -684,7 +739,7 @@ static int passiveListen(uint16_t kbps, uint32_t ms, bool* errors) {
 static bool probe(uint16_t kbps, bool ext, bool direct, int tries, bool* refused) {
   s_can.configure(kbps, false, false, true);  // OBD filters, single-shot transmit
   uint8_t sf[8] = {0x02, 0x01, 0x00, 0, 0, 0, 0, 0};
-  const uint32_t engine = ext ? 0x18DAF110 : 0x7E8;
+  const uint32_t engine = engineId(ext);
   CanFrame f{};
   f.id = direct ? isotp::requestIdFor(ext, engine) : isotp::functionalId(ext);
   f.ext = ext;
@@ -717,10 +772,7 @@ static bool probe(uint16_t kbps, bool ext, bool direct, int tries, bool* refused
   CanStatus st = s_can.status();
   if (st.busOff) s_can.recoverBusOff();
   if (!n) return false;
-  // sort so the engine (lowest id) is primary
-  for (int i = 0; i < n; i++)
-    for (int j = i + 1; j < n; j++)
-      if (ecus[j] < ecus[i]) { uint32_t t = ecus[i]; ecus[i] = ecus[j]; ecus[j] = t; }
+  engineFirst(ecus, n, ext);
   Lock l;
   memcpy(s_ecus, ecus, sizeof ecus);
   s_nEcus = n;
@@ -881,7 +933,7 @@ static void runDiag() {
     memcpy(ecus, s_ecus, sizeof ecus);
     nEcus = s_nEcus;
     strlcpy(vin, s_vin, sizeof vin);
-    memcpy(sup01, s_supported, sizeof sup01);
+    memcpy(sup01, s_units.of(0), sizeof sup01);  // the report asks these from the main unit
     mil = s_mil;
   }
   sup::setNote(s_hb, "diag");

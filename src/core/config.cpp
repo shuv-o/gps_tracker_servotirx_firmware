@@ -63,6 +63,7 @@ static const CfgItem ITEMS[] = {
   // ---- OBD ----
   I (obd_enable,     1, 0, 1,       "OBD-II polling"),
   I (obd_bitrate,    0, 0, 1000,    "0 auto, 250, 500 kbit/s"),
+  I (engine_cc,      0, 0, 10000,   "engine size in cm3 for the fuel estimate without air flow sensor (0 unknown)"),
   I (obd_idmode,     0, 0, 2,       "0 auto 1 11-bit 2 29-bit"),
   I (obd_off_probe_s, 60, 10, 3600, "ignition off: first probe interval (doubles each silent probe)"),
   I (obd_off_max_s,  900, 60, 86400, "ignition off: longest probe interval"),
