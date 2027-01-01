@@ -87,7 +87,7 @@ void tick() {
   LocInfo l;
   gnss::snapshot(l);
   s.gnssValid = l.valid && l.src == LocSrc::Gnss && l.ageMs <= 2500;  // live fix only (asked every second)
-  s.gnssKmh = l.speedKmh;
+  s.gnssKmh = l.rawKmh;  // never the smoothed one: a doubtful speed also blocks the cut
   s.obdKmh = obd::speedKmh(&s.obdKmhValid);
   s.rpm = obd::rpm(&s.rpmValid);
   s_eng->step(s);

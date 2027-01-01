@@ -639,6 +639,7 @@ static void updateTrip() {
 // Listen without transmitting: frames received without errors => bitrate is right.
 static int passiveListen(uint16_t kbps, uint32_t ms, bool* errors) {
   s_can.configure(kbps, true, true, false);
+  const uint8_t recBefore = s_can.status().rec;  // also clears the last error code
   uint32_t t0 = millis();
   int n = 0;
   CanFrame f;
@@ -647,7 +648,7 @@ static int passiveListen(uint16_t kbps, uint32_t ms, bool* errors) {
     s_can.waitRx(5);
   }
   CanStatus st = s_can.status();
-  *errors = st.rec > 0 || (st.lec != 0 && st.lec != 7);
+  *errors = listenErrors(recBefore, st.rec, st.lec);
   return n;
 }
 

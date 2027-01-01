@@ -33,6 +33,7 @@ static uint8_t s_errStreak = 0;
 static uint32_t s_nextPollMs = 0;
 static uint32_t s_lastLbsMs = 0;
 static Aid s_aid;                     // when to download assistance data / cold start (gnss_aid.h)
+static MoveCheck s_move;              // speed of a standing vehicle is jitter (gnss_filter.h)
 static FixFilter s_filter;            // jumps and weak fixes wait (gnss_filter.h)
 static AntennaWatch s_antenna;        // a long drive without one satellite
 static volatile bool s_antFault = false;
@@ -474,7 +475,10 @@ void step(AtChannel& at, bool netOnline) {
       CNT_INC(gnss_fixes);
       LOGI(TAG, "fix acquired, TTFF %lu s, %u sats, HDOP %.1f", (unsigned long)(s_loc.ttffMs / 1000), f.sats, f.hdop);
     }
-    bool moving = f.speedKmh >= cfg().move_kmh;
+    const float rawKmh = f.speedKmh;
+    const bool moving = s_move.feed(now, f.lat, f.lon, rawKmh, f.hdop, cfg().move_kmh, obd::ignitionOn());
+    if (!moving && rawKmh >= cfg().move_kmh) f.speedKmh = 0;  // jitter of a standing vehicle
+    if (s_move.hurry() && !power::fastGnss()) s_nextPollMs = after(2000);
     // odometer: integrate only while moving, reject jumps (> 250 km/h implied)
     if (s_havePrev && moving) {
       double d = haversineKm(s_prevLat, s_prevLon, f.lat, f.lon);
@@ -491,6 +495,7 @@ void step(AtChannel& at, bool netOnline) {
     s_loc.lon = f.lon;
     s_loc.alt = f.alt;
     s_loc.speedKmh = f.speedKmh;
+    s_loc.rawKmh = rawKmh;
     s_loc.course = f.course;
     s_loc.hdop = f.hdop;
     s_loc.accuracyM = f.hdop * (f.fixMode < 3 ? 10.0f : 5.0f);  // rough CEP estimate, 2D is worse
@@ -510,7 +515,7 @@ void step(AtChannel& at, bool netOnline) {
     if (s_loc.src == LocSrc::Gnss && now - s_lastFixMs > 30000) {
       s_loc.src = LocSrc::Last;  // keep coordinates, mark stale
       s_loc.moving = false;
-      s_loc.speedKmh = 0;
+      s_loc.speedKmh = s_loc.rawKmh = 0;
     }
   }
   persist(false);
@@ -518,6 +523,7 @@ void step(AtChannel& at, bool netOnline) {
   // ---- fallbacks while there is no fix
   const uint32_t noFix = fix ? 0 : (now - (s_lastFixMs ? s_lastFixMs : s_engineStartMs)) / 1000;
   const Config& c = cfg();
+  if (!fix) s_aid.drive(now, driving(), noFix);
   if (s_aid.wantAgps(now, fix, noFix, (uint32_t)c.agnss_after_s, netOnline, obd::ignitionOn())) requestAgnss(at);
   if (!fix) {
     // position from cell + Wi-Fi, asked by the tracker itself (needs the Wi-Fi scan: after it)
@@ -527,7 +533,7 @@ void step(AtChannel& at, bool netOnline) {
     if (netOnline && c.lbs_after_s && noFix >= (uint32_t)c.lbs_after_s &&
         (!s_lastLbsMs || now - s_lastLbsMs > Aid::estimateEveryS(driving()) * 1000UL))
       tryLbs(at);
-    if (s_aid.wantCold(millis())) restart(at, "cold");  // good signals for 10 min and no fix: engine stuck
+    if (s_aid.wantCold(millis())) restart(at, "cold");  // engine stuck (gnss_aid.h)
     // Wi-Fi access points as a location hint (basements: ~20-100 m, the browser resolves them)
     wifiloc::step(false, noFix, 0, 0, 0, obd::state() == obd::State::IgnOff);
   } else {

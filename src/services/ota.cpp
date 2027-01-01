@@ -109,7 +109,7 @@ static const float STILL_KMH = 5.0f;  // same threshold as the immobilizer
 bool vehicleMoving() {
   LocInfo l;
   gnss::snapshot(l);
-  if (l.valid && l.src == LocSrc::Gnss && l.ageMs < 10000 && l.speedKmh >= STILL_KMH) return true;
+  if (l.valid && l.src == LocSrc::Gnss && l.ageMs < 10000 && l.rawKmh >= STILL_KMH) return true;
   bool ok = false;
   float kmh = obd::speedKmh(&ok);
   return ok && kmh >= STILL_KMH;

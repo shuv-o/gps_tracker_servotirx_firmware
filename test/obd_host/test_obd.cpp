@@ -111,7 +111,17 @@ static void testWake() {
   }
 }
 
+static void listening() {
+  using obd::listenErrors;
+  check(!listenErrors(4, 4, 7), "old errors on a silent bus: the car may be asked (2027-01-01)");
+  check(!listenErrors(0, 0, 0) && !listenErrors(127, 127, 7), "nothing new");
+  check(!listenErrors(5, 3, 0), "counter goes down with good frames");
+  check(listenErrors(4, 5, 7), "new errors: wrong bitrate");
+  check(listenErrors(127, 127, 6) && listenErrors(0, 0, 3), "last error code alone is enough");
+}
+
 int main() {
+  listening();
   testWake();
   busMemory();
   probeWait();

@@ -35,6 +35,16 @@ inline const char* replyName(Reply r) {
   }
 }
 
+// Did errors happen WHILE listening (= wrong bitrate, never transmit)? Only new ones count: the
+// receive error counter survives a new configuration and, on a silent bus, nothing lowers it. A
+// few errors from the moment the car fell asleep kept the tracker from ever asking again, and the
+// engine was shown off for whole drives (seen 2027-01-01, fixed in 1.8.8).
+// recBefore / recAfter: error counter at both ends; lec: last error code since the first reading
+// (0 = none, 7 = nothing happened).
+inline bool listenErrors(uint8_t recBefore, uint8_t recAfter, uint8_t lec) {
+  return recAfter > recBefore || (lec != 0 && lec != 7);
+}
+
 inline bool replyNever(Reply r) { return r == Reply::None || r == Reply::Refused || r == Reply::NoCan; }
 
 // Refusal that will not change by waiting: service or sub-function not supported. Others (busy,

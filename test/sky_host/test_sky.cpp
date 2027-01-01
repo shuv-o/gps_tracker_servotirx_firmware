@@ -164,7 +164,82 @@ static void testAntenna() {
   check(!s.fault(), "samples far apart");
 }
 
+static void testMove() {
+  using M = gnss::MoveCheck;
+  {  // parked four hours, speeds of 5-15 km/h now and then, place wanders by 25 m
+    M m;
+    bool any = false;
+    int quick = 0;
+    m.feed(0, north(0), 90.4, 30, 1.2f, 5, true);
+    for (uint32_t t = 1; t < 4 * 3600; t += 10) {
+      const int k = t / 10;
+      any |= m.feed(t * 1000, north((k * 7 % 51) - 25), 90.4, k % 40 < 30 ? 5 + k % 11 : 0, 1.2f, 5, false);
+      quick += m.hurry();
+    }
+    check(!any, "jitter of a parked car is no movement");
+    check(quick < 4 * 360 / 3, "and does not keep the receiver busy");
+  }
+  for (uint32_t t0 : {1000u, 0xFFFFFFFFu - 60000u}) {  // also over the millis() wrap
+    M m;
+    for (int i = 0; i < 20; i++) m.feed(t0 + i * 2000, north(i % 3), 90.4, 0, 1.2f, 5, false);
+    uint32_t t = t0 + 40000, started = t;
+    double d = 0;
+    while (!m.feed(t, north(d), 90.4, 15, 1.2f, 5, false) && d < 1000) { check(m.hurry(), "looks again soon"); t += 2000; d += 8.3; }
+    check(t - started >= 8000 && t - started <= 20000, "towed at 15 km/h: noticed within 20 s");
+    for (int i = 0; i < 45; i++) { t += 2000; m.feed(t, north(d), 90.4, 0, 1.2f, 5, false); }
+    t += 2000; d += 8;
+    check(m.feed(t, north(d), 90.4, 14, 1.2f, 5, false), "90 s red light without OBD: goes on at once");
+    bool late = false;
+    for (int i = 0; i < 300; i++) { t += 2000; late = m.feed(t, north(d + i % 20), 90.4, 8, 1.2f, 5, false); if (i < 80) late = false; }
+    check(!late, "stands again after 3 min without way, whatever the speed says");
+  }
+  {
+    M m;
+    check(m.feed(0, north(0), 90.4, 6, 1, 5, true), "engine on: every speed counts");
+    check(!m.feed(2000, north(3), 90.4, 6, 1, 5, false), "switched off: stands at once");
+    check(!m.feed(4000, north(95), 90.4, 30, 1, 5, false), "one far fix is not enough");
+    check(!m.feed(6000, north(2), 90.4, 30, 1, 5, false), "it was wrong");
+    check(!m.feed(8000, north(70), 90.4, 30, 4, 5, false) && !m.feed(9000, north(80), 90.4, 30, 4, 5, false), "poor accuracy: farther");
+  }
+}
+
+static void testStuck() {
+  using gnss::Aid;
+  const uint32_t MIN = 60000;
+  sky::Summary good; good.valid = true; good.withSignal = 9; good.cn0Top4 = 31;
+  sky::Summary less = good; less.cn0Top4 = 26; less.withSignal = 4;
+  sky::Summary bad = good; bad.cn0Top4 = 20;
+  {
+    Aid a;
+    for (uint32_t i = 0; i <= 20; i++) a.sky(i * 30000, i % 5 == 4 ? bad : i % 3 ? less : good);
+    check(a.wantCold(10 * MIN), "a weaker or one bad sample does not start the 10 min again");
+    Aid b;
+    for (uint32_t i = 0; i <= 20; i++) b.sky(i * 30000, i == 10 || i == 11 ? bad : good);
+    check(!b.wantCold(10 * MIN), "two bad ones do");
+    Aid c;
+    for (uint32_t i = 0; i <= 40; i++) c.sky(i * 30000, less);
+    check(!c.wantCold(20 * MIN), "never good: not stuck");
+  }
+  {  // 2027-01-01: days in a garage, then a drive with weak signals and no position
+    Aid a;
+    uint32_t t = 0;
+    for (; t < 20 * MIN; t += 30000) { a.drive(t, false, 5000); check(!a.wantCold(t), "parked: no"); }
+    const uint32_t t0 = t;
+    while (!a.wantCold(t) && t < t0 + 60 * MIN) { t += 10000; a.drive(t, (t / 10000) % 4 != 0, 5000); }
+    check(t - t0 >= 5 * MIN && t - t0 <= 11 * MIN, "moving for 5 min without a fix: cold start");
+    a.coldStarted(t);
+    const uint32_t t1 = t;
+    while (!a.wantCold(t) && t < t1 + 200 * MIN) { t += 10000; a.drive(t, true, 5000); }
+    check(t - t1 >= 120 * MIN && t - t1 < 121 * MIN, "again after 2 h at the earliest");
+    a.gotFix();
+    for (uint32_t k = 0; k < 10 * MIN; k += 10000) a.drive(t + k, true, k / 1000);
+    check(!a.wantCold(t + 10 * MIN), "a long tunnel is no reason");
+  }
+}
+
 int main() {
+  testMove();
+  testStuck();
   testFilter();
   testAntenna();
   sky::Collector c;

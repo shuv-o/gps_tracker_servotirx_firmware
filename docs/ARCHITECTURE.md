@@ -51,7 +51,7 @@ src/
     netloc*.*           no fix: tracker asks geo_url (BeaconDB) for a position, src "net"
     ota.*               firmware download + install (signature / version / standstill checks)
     ota_phone.h         image a phone brings (§14.9): pieces, hash, when to restart (pure)
-    gnss_filter.h       wrong jumps and weak fixes wait, antenna watch (pure)
+    gnss_filter.h       wrong jumps and weak fixes wait, jitter is no movement, antenna watch (pure)
     fw_sig.*            pure C++: signed-image verification, version compare, streaming SHA-256
     power.*             parked power saving (CPU 80 MHz while the ignition is off)
     offline_store.*     flash queue while offline: main + priority queue (offline_logic.h: record format, priority, dly)
@@ -372,7 +372,7 @@ bus::publish / publishPrivate ── tap ──> {"t":"data"} to ready sessions 
 | MQTT | at once on a new data session, then 3 s → 1 min with jitter (3 min after 10 failures) → fallback broker after 3 failures. TLS time 45 s first, then 75 s (2G: 150 / 300 s). From the 2nd failure the network is checked: DNS or the HTTP check without answer → escalation; both fine = broker side, no modem reset, but on LTE 2G is tried once an hour after 6 failures (3 on a weak signal: small packets pass where a TLS handshake does not) |
 | Server link (1.7.0) | mobile data → after 60 s without server a saved Wi-Fi → mobile data again when it answers (asked after 10-60 min) or the Wi-Fi is gone. The AT wait hook (`onAtWait`) keeps the Wi-Fi and outgoing messages going while the modem blocks the cell task |
 | Data | RAM queue → flash queue (main + priority for alerts/driving events/DTCs, each drops its own oldest; sized from the partition) → replay on reconnect, priority first, `dly` marker on late records |
-| GNSS aid (1.8.1, `services/gnss_aid.h`) | AGPS data after `agnss_after_s` without fix, every 2 h (since 1.8.5 every hour with the ignition off, so that a drive does not begin with a download), at once after a cold start and when the ignition goes on without a fix (data > 75 min old); failures 5 → 120 min. Cold start only for a stuck engine: ≥ 5 satellites ≥ 30 dB-Hz for 10 min and no fix, at most every 6 h - never for a missing sky (until 1.8.0: after any 30 min without fix, which erased the data of cars parked indoors) |
+| GNSS aid (1.8.1, `services/gnss_aid.h`) | AGPS data after `agnss_after_s` without fix, every 2 h (since 1.8.5 every hour with the ignition off, so that a drive does not begin with a download), at once after a cold start and when the ignition goes on without a fix (data > 75 min old); failures 5 → 120 min. Cold start only for a stuck engine: ≥ 5 satellites ≥ 30 dB-Hz (since 1.8.8: 28, going on at 25) for 10 min and no fix, at most every 6 h; since 1.8.8 also while driving without a fix (see "Found on a real drive") - never for a missing sky (until 1.8.0: after any 30 min without fix, which erased the data of cars parked indoors) |
 | Start of a drive (1.8.1) | Leaving the parked state polls GNSS at once; `loc` is sent at once on ignition on and on the first fix. Driving without a fix: tower / network estimate every 60 s (standing: 300 s), which replaces the last fix as soon as that lies outside its circle. Since 1.8.5: a parked car whose bus talks again after 60 s of silence is asked every 5 s for 2 min (20 s before) and counts as not parked meanwhile, so GNSS and modem are ready (`WakePace`, listening only wakes nobody); the ignition is reported before the car's details are read (VIN etc., seconds); GNSS every second for the first minute; positions every second for `rpt_start_s` from the first movement (`services/start_logic.h`) |
 | Location | GNSS → AGNSS assist → cell-tower LBS → last known (flash) + cell IDs in every message |
 | Time | GNSS → network NITZ/CCLK → uptime (`up`) |
@@ -488,6 +488,22 @@ it is tried again after a day or a restart; **after the first success nothing el
 `safe_resets` abnormal resets: OBD, SMS control and known Wi-Fi off; **GNSS, positions, geofences and
 the parked guard go on**. Two more crashes: GNSS and alerts off too (`sup::bareMode`), only the
 connection, commands and updates remain. Back to normal after 1 h without trouble.
+
+## Found on a real drive (since 1.8.8)
+
+Three faults seen on 2027-01-01, each with host tests:
+- **The engine was shown off for whole drives.** `passiveListen()` took a receive error counter
+  above 0 as "wrong bitrate, do not transmit". The counter survives a new configuration, and on a
+  silent bus nothing lowers it: a few errors when the car fell asleep blocked every later
+  question. Only errors that happen while listening count now (`obd::listenErrors`).
+- **The GNSS receiver was stuck after days in a garage** (good signals, no fix). The cold start
+  now forgives one weaker sample and begins at C/N0 28 instead of 30; a vehicle that moves for
+  5 min with no fix for 15 min gets one whatever the signal, at most every 2 h (`gnss::Aid`).
+- **A parked vehicle "moved"**: a weak receiver reports 5-15 km/h. With the engine not known to run,
+  a speed counts only after two fixes at least 60 m (40 m x HDOP if worse) from its place;
+  without way for 3 min it stands again (`gnss::MoveCheck`). Until then `loc` has `spd` 0 and
+  `mv` false. The immobilizer and the restart after an update use the receiver's own speed
+  (`LocInfo::rawKmh`): when in doubt the vehicle moves.
 
 ## When only our server is away (since 1.8.7)
 

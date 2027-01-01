@@ -13,6 +13,10 @@
 //  - since 1.8.5 the data is renewed every hour while parked without a fix (garage), so that it is
 //    ready when the car sets off: the download holds up the search for up to 30 s, at the worst
 //    moment;
+//  - since 1.8.8 one weaker sample no longer starts the 10 min again, and the signal may be a little
+//    weaker (fixes are normal at C/N0 25-28): on 2027-01-01 a stuck receiver was restarted after
+//    28 min only. And a vehicle that drives for DRIVE_STUCK_MS without a fix, hours after the last
+//    one, gets a cold start whatever the signal: a whole drive passed without a position;
 //  - a failed download is tried again after 5, 10, 20 ... 120 min instead of 2 h.
 #include <stdint.h>
 
@@ -29,7 +33,11 @@ class Aid {
   static constexpr uint32_t STUCK_MS = 10 * 60000UL;     // good signals and no fix
   static constexpr uint32_t COLD_EVERY_MS = 6 * 3600000UL;
   static constexpr uint32_t SKY_GAP_MS = 120000;         // samples further apart are not "on end"
-  static constexpr uint8_t GOOD_SATS = 5, GOOD_CN0 = 30;
+  static constexpr uint8_t GOOD_SATS = 5, GOOD_CN0 = 28;
+  static constexpr uint8_t KEEP_SATS = 4, KEEP_CN0 = 25;       // enough to go on once it began
+  static constexpr uint32_t DRIVE_STUCK_MS = 5 * 60000UL;      // moving time without a fix
+  static constexpr uint32_t DRIVE_NOFIX_S = 15 * 60;           // and no fix for this long (no tunnel)
+  static constexpr uint32_t DRIVE_COLD_MS = 2 * 3600000UL;     // between two cold starts while driving
 
   // Every poll. True: download now (the caller reports back with downloaded()).
   bool wantAgps(uint32_t now, bool fix, uint32_t noFixS, uint32_t afterS, bool online, bool ignition) {
@@ -60,14 +68,28 @@ class Aid {
 
   // A sky sample while there is no fix.
   void sky(uint32_t now, const sky::Summary& s) {
-    const bool good = s.valid && s.withSignal >= GOOD_SATS && s.cn0Top4 >= GOOD_CN0;
-    if (!good) { good_ = false; return; }
+    const bool good = s.valid && s.withSignal >= (good_ ? KEEP_SATS : GOOD_SATS) &&
+                      s.cn0Top4 >= (good_ ? KEEP_CN0 : GOOD_CN0);
+    if (!good) {  // one bad sample is forgiven, two are not
+      if (good_ && ++bad_ >= 2) good_ = false;
+      return;
+    }
+    bad_ = 0;
     if (!good_ || now - goodLast_ > SKY_GAP_MS) goodSince_ = now;
     good_ = true;
     goodLast_ = now;
   }
-  void gotFix() { good_ = false; }
+  // Every poll without a fix: how long the vehicle has been moving (stops do not count).
+  void drive(uint32_t now, bool driving, uint32_t noFixS) {
+    if (driving && drove_ && now - droveAt_ <= SKY_GAP_MS) droveMs_ += now - droveAt_;
+    drove_ = driving;
+    droveAt_ = now;
+    noFixS_ = noFixS;
+  }
+  void gotFix() { good_ = drove_ = false; droveMs_ = noFixS_ = 0; }
   bool wantCold(uint32_t now) const {
+    if (droveMs_ >= DRIVE_STUCK_MS && noFixS_ >= DRIVE_NOFIX_S && (!colds_ || now - coldAt_ >= DRIVE_COLD_MS))
+      return true;
     return good_ && now - goodLast_ <= SKY_GAP_MS && goodLast_ - goodSince_ >= STUCK_MS &&
            (!colds_ || now - coldAt_ >= COLD_EVERY_MS);
   }
@@ -76,6 +98,7 @@ class Aid {
     coldAt_ = now;
     colds_ = true;
     good_ = false;
+    droveMs_ = 0;
     have_ = false;
     fails_ = 0;
   }
@@ -86,8 +109,10 @@ class Aid {
     return ms < EVERY_MS ? ms : EVERY_MS;
   }
   uint32_t at_ = 0, coldAt_ = 0, goodSince_ = 0, goodLast_ = 0;
+  uint32_t droveAt_ = 0, droveMs_ = 0, noFixS_ = 0;
+  uint8_t bad_ = 0;
   uint8_t fails_ = 0;
-  bool have_ = false, colds_ = false, good_ = false, ign_ = false, drive_ = false;
+  bool have_ = false, colds_ = false, good_ = false, ign_ = false, drive_ = false, drove_ = false;
 };
 
 }  // namespace gnss

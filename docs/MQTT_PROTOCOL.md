@@ -143,6 +143,8 @@ plaintext format documented below.
 speed ≥ `move_kmh` or OBD speed). `spd` = GNSS speed, reported as 0 while not moving and below
 `move_kmh` (a standing receiver jitters by a few km/h). Raw OBD speed is in `obd_spd`.
 Firmware ≤ 1.1.4 sent the raw per-fix flag and speed.
+Since 1.8.8, while the engine is not known to run, a GNSS speed counts only after the vehicle has
+left its place (60 m, more with poor accuracy): until then `spd` is 0 and `mv` false.
 `ign` is absent since 1.8.3 when this car never answers (`obd.reply` in `info`: `none`,
 `refused`, `no_can`): its ignition can not be read. Older firmware sends `false` there, also
 while driving, so clients find trips by movement when no position of the time range says `true`.
