@@ -55,6 +55,9 @@ int requestLbs(AtChannel& at);
 // console `gps sky` takes one now. onNmea: the cell task's URC handler feeds "$..GSV" lines.
 bool sampleSky(AtChannel& at);
 void onNmea(const char* line);
+// Satellites received in the last sample and when that was (0 = never): a parked car that leaves
+// its garage is noticed by it (obd::LeaveHint).
+uint8_t skySignal(uint32_t* atMs);
 // Network position now (console `gps net`): asks geo_url regardless of the schedule.
 // Returns 0 = position updated, 1 = not found, -1 = failed / off / no hints.
 int requestNet(AtChannel& at);

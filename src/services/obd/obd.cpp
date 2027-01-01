@@ -13,6 +13,7 @@
 #include "core/supervisor.h"
 #include "drivers/tcan4550.h"
 #include "services/e2ee/e2ee_engine.h"
+#include "services/cellular.h"
 #include "services/gnss.h"
 #include "services/obd/car.h"
 #include "services/obd/diag_engine.h"
@@ -60,6 +61,7 @@ static bool s_direct = false;      // answers only when the engine unit is asked
 static ReplyWatch s_reply;         // OBD task; others read s_replyNow
 static BusMemory s_bus;            // OBD task; NVS "obd"/"bus"
 static ProbeWait s_probeWait;      // OBD task
+static LeaveHint s_leave;          // OBD task
 struct KeptWait { uint32_t magic; int32_t s; };
 RTC_NOINIT_ATTR static KeptWait s_keptWait;  // survives a deliberate restart
 static const uint32_t WAIT_MAGIC = 0x0BD0A17E;
@@ -635,6 +637,29 @@ static void updateTrip() {
   s_prevSpeedMs = now;
 }
 
+// No position, and the surroundings changed: the car may have left its garage (LeaveHint).
+static bool seemsToLeave() {
+  static uint32_t next = 0, lastSky = 0;
+  const uint32_t now = millis();
+  if (s_reply.settled()) return false;  // never answers: trips come from the movement
+  if (due(next)) {
+    next = after(5000);
+    LocInfo li{};
+    gnss::snapshot(li);
+    const bool fix = li.valid && li.src == LocSrc::Gnss;
+    NetInfo n{};
+    cell::snapshot(n);
+    s_leave.cell(now, n.cellId, fix);
+    uint32_t at = 0;
+    const uint8_t sats = gnss::skySignal(&at);
+    if (at != lastSky) {
+      lastSky = at;
+      if (!fix) s_leave.sky(now, sats);
+    }
+  }
+  return s_leave.ask(now);
+}
+
 // ------------------------------------------------------------------ detection
 // Listen without transmitting: frames received without errors => bitrate is right.
 static int passiveListen(uint16_t kbps, uint32_t ms, bool* errors) {
@@ -818,6 +843,7 @@ static void onIgnitionOn() {
 
 static void onIgnitionOff() {
   s_wake.ignitionOff(millis());
+  s_leave.parked(millis());
   setState(State::IgnOff);
   s_can.configure(s_bus.kbps() ? s_bus.kbps() : 500, true, true, false);  // listen only
 }
@@ -1300,7 +1326,8 @@ static void task(void*) {
         // Probing transmits on the bus and can wake parked control units (and drain the
         // 12 V battery), so the interval doubles after every unanswered probe, from
         // obd_off_probe_s up to obd_off_max_s. Listening is passive: bus traffic (doors,
-        // key, ignition) or GNSS movement triggers a probe at once (rate limited, WakePace).
+        // key, ignition), GNSS movement or new surroundings (LeaveHint) trigger a probe at once
+        // (rate limited, WakePace).
         static uint32_t lastWakeProbe = 0;
         if (seen > 3) s_wake.heard(millis());
         s_waking = s_wake.waking(millis());
@@ -1308,8 +1335,9 @@ static void task(void*) {
                       s_wake.retryMs(millis(), s_reply.retryMs(), s_reply.settled(), s_bus.certain());
         bool activity = seen > 3 && wakeOk;
         bool moving = wakeOk && !activity && driving();
-        if (r_rescan || activity || moving || due(nextProbe)) {
-          bool timed = !(r_rescan || activity || moving);
+        bool leaving = wakeOk && !activity && !moving && seemsToLeave();
+        if (r_rescan || activity || moving || leaving || due(nextProbe)) {
+          bool timed = !(r_rescan || activity || moving || leaving);
           if (!timed) lastWakeProbe = millis();
           if (r_rescan) s_bus.doubt();
           r_rescan = false;

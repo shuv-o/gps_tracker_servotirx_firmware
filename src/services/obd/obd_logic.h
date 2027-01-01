@@ -12,6 +12,8 @@
 //
 // WakePace (1.8.5): how soon a waking car is asked whether its ignition is on.
 //
+// LeaveHint (1.8.9): a parked car without a position that seems to go somewhere is asked at once.
+//
 // fuelLph: fuel flow from the air flow, for cars without PID 5E.
 #include <stdint.h>
 
@@ -169,6 +171,59 @@ class WakePace {
  private:
   uint32_t last_ = 0, wokeAt_ = 0;
   bool any_ = false, awake_ = false;
+};
+
+// A silent parked car is asked only every 15 min (a question can wake its control units), unless
+// its bus talks or GNSS shows it moving. Some cars keep the diagnosis port silent, and after days
+// in a garage there is no position: on 2027-01-01 the engine was noticed 5 min late. What does
+// change when it leaves is what the tracker hears, and listening costs the car nothing: more
+// satellites than usual at this place, or a mobile cell never used here. Each such change is a
+// reason for two questions; changes that lead to nothing are believed less and less often.
+class LeaveHint {
+ public:
+  static constexpr uint32_t LEARN_MS = 300000, AGAIN_MS = 30000, MIN_GAP_MS = 60000, MAX_GAP_MS = 900000;
+  static constexpr uint8_t MORE_SATS = 3, MIN_SATS = 5;
+  static constexpr int CELLS = 8;
+
+  void parked(uint32_t now) {  // ignition off, or the tracker started
+    *this = LeaveHint{};
+    since_ = now;
+  }
+  // Satellites received, once per sample taken without a fix.
+  void sky(uint32_t now, uint8_t sats) {
+    if (now - since_ < LEARN_MS) {
+      if (sats > usual_) usual_ = sats;
+    } else if (sats >= MIN_SATS && sats >= usual_ + MORE_SATS) {
+      usual_ = sats;
+      changed(now);
+    }
+  }
+  // Serving cell (0 = not known). quiet = there is a fix, which says more: only remember it.
+  void cell(uint32_t now, uint32_t id, bool quiet) {
+    if (!id) return;
+    for (uint32_t c : cells_) if (c == id) return;
+    cells_[next_] = id;
+    next_ = (next_ + 1) % CELLS;
+    if (!quiet && now - since_ >= LEARN_MS) changed(now);
+  }
+  bool ask(uint32_t now) {
+    if (!left_ || now - askedAt_ < AGAIN_MS) return false;
+    left_--;
+    askedAt_ = now;
+    return true;
+  }
+
+ private:
+  void changed(uint32_t now) {
+    if (gap_ && now - changedAt_ < gap_) return;
+    gap_ = !gap_ ? MIN_GAP_MS : gap_ >= MAX_GAP_MS / 2 ? MAX_GAP_MS : gap_ * 2;
+    changedAt_ = now;
+    askedAt_ = now - AGAIN_MS;
+    left_ = 2;
+  }
+  uint32_t since_ = 0, changedAt_ = 0, askedAt_ = 0, gap_ = 0;
+  uint32_t cells_[CELLS] = {};
+  uint8_t next_ = 0, usual_ = 0, left_ = 0;
 };
 
 // Litres per hour from the air flow (g/s); < 0 = this fuel can not be estimated so. A petrol

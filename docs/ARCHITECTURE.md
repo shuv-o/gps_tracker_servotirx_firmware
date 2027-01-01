@@ -372,7 +372,7 @@ bus::publish / publishPrivate ── tap ──> {"t":"data"} to ready sessions 
 | MQTT | at once on a new data session, then 3 s → 1 min with jitter (3 min after 10 failures) → fallback broker after 3 failures. TLS time 45 s first, then 75 s (2G: 150 / 300 s). From the 2nd failure the network is checked: DNS or the HTTP check without answer → escalation; both fine = broker side, no modem reset, but on LTE 2G is tried once an hour after 6 failures (3 on a weak signal: small packets pass where a TLS handshake does not) |
 | Server link (1.7.0) | mobile data → after 60 s without server a saved Wi-Fi → mobile data again when it answers (asked after 10-60 min) or the Wi-Fi is gone. The AT wait hook (`onAtWait`) keeps the Wi-Fi and outgoing messages going while the modem blocks the cell task |
 | Data | RAM queue → flash queue (main + priority for alerts/driving events/DTCs, each drops its own oldest; sized from the partition) → replay on reconnect, priority first, `dly` marker on late records |
-| GNSS aid (1.8.1, `services/gnss_aid.h`) | AGPS data after `agnss_after_s` without fix, every 2 h (since 1.8.5 every hour with the ignition off, so that a drive does not begin with a download), at once after a cold start and when the ignition goes on without a fix (data > 75 min old); failures 5 → 120 min. Cold start only for a stuck engine: ≥ 5 satellites ≥ 30 dB-Hz (since 1.8.8: 28, going on at 25) for 10 min and no fix, at most every 6 h; since 1.8.8 also while driving without a fix (see "Found on a real drive") - never for a missing sky (until 1.8.0: after any 30 min without fix, which erased the data of cars parked indoors) |
+| GNSS aid (1.8.1, `services/gnss_aid.h`) | AGPS data after `agnss_after_s` without fix, every 2 h (since 1.8.5 every hour with the ignition off, so that a drive does not begin with a download), at once after a cold start and when the ignition goes on without a fix (data > 75 min old); failures 5 → 120 min. Cold start only for a stuck engine: ≥ 5 satellites ≥ 30 dB-Hz (since 1.8.8: 28, going on at 25) for 10 min (since 1.8.9: 5 min) and no fix, at most every 6 h; since 1.8.8 also while driving without a fix (see "Found on a real drive") - never for a missing sky (until 1.8.0: after any 30 min without fix, which erased the data of cars parked indoors) |
 | Start of a drive (1.8.1) | Leaving the parked state polls GNSS at once; `loc` is sent at once on ignition on and on the first fix. Driving without a fix: tower / network estimate every 60 s (standing: 300 s), which replaces the last fix as soon as that lies outside its circle. Since 1.8.5: a parked car whose bus talks again after 60 s of silence is asked every 5 s for 2 min (20 s before) and counts as not parked meanwhile, so GNSS and modem are ready (`WakePace`, listening only wakes nobody); the ignition is reported before the car's details are read (VIN etc., seconds); GNSS every second for the first minute; positions every second for `rpt_start_s` from the first movement (`services/start_logic.h`) |
 | Location | GNSS → AGNSS assist → cell-tower LBS → last known (flash) + cell IDs in every message |
 | Time | GNSS → network NITZ/CCLK → uptime (`up`) |
@@ -504,6 +504,22 @@ Three faults seen on 2027-01-01, each with host tests:
   without way for 3 min it stands again (`gnss::MoveCheck`). Until then `loc` has `spd` 0 and
   `mv` false. The immobilizer and the restart after an update use the receiver's own speed
   (`LocInfo::rawKmh`): when in doubt the vehicle moves.
+
+## Second real drive (since 1.8.9)
+
+2027-01-01 evening, fw 1.8.8: a whole drive without a position although 7-19 satellites were heard.
+The cold start came after the drive and brought the fix in 3 min. And the engine was noticed up to
+5 min late: a silent parked car is asked every 15 min only.
+- **Stuck receiver while the engine is on** (`gnss::Aid`): at least 5 satellites at C/N0 22 for 2 min,
+  the engine on for 2 min and no fix for 10 min = cold start, moving or not, at most once an hour.
+- **A restart does not start the waiting again**: the receiver runs on in the modem. Time without a
+  fix, driving time and the last cold start stay in RTC memory (`Aid::kept` / `restore`), used only
+  when the receiver is found switched on.
+- **Leaving the garage** (`obd::LeaveHint`): with no fix, clearly more satellites than usual at this
+  place or a mobile cell never used here = the car is asked at once and once more after 30 s.
+  Asking every few minutes instead was rejected: a question can wake the control units, and a
+  car parked for weeks would lose its battery. Hints that follow each other wait 1 ... 15 min.
+- **The reason for a missing position** is in health `gnss.why`.
 
 ## When only our server is away (since 1.8.7)
 

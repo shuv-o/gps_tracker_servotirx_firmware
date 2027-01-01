@@ -17,6 +17,12 @@
 //    weaker (fixes are normal at C/N0 25-28): on 2027-01-01 a stuck receiver was restarted after
 //    28 min only. And a vehicle that drives for DRIVE_STUCK_MS without a fix, hours after the last
 //    one, gets a cold start whatever the signal: a whole drive passed without a position;
+//  - since 1.8.9 (drive of 2027-01-01 without a position although up to 19 satellites were heard; a
+//    cold start brought the fix in 3 min, but after the drive): with the engine on, satellites heard
+//    for HEARD_MS and no fix for HEARD_NOFIX_S is enough, moving or not. Fixes are normal at C/N0
+//    22-26 on that antenna, so a healthy receiver has one by then. Parked, 5 min of good signals
+//    are enough instead of 10. And a restart of the tracker no longer starts the waiting again
+//    (the receiver runs on in the modem): kept() / restore();
 //  - a failed download is tried again after 5, 10, 20 ... 120 min instead of 2 h.
 #include <stdint.h>
 
@@ -30,14 +36,17 @@ class Aid {
   static constexpr uint32_t PARKED_MS = 60 * 60000UL;    // the same with the ignition off (1.8.5)
   static constexpr uint32_t DRIVE_MS = 75 * 60000UL;     // setting off without a fix (only if parked did not work)
   static constexpr uint32_t RETRY_MS = 5 * 60000UL;      // after a failure, doubled up to EVERY_MS
-  static constexpr uint32_t STUCK_MS = 10 * 60000UL;     // good signals and no fix
+  static constexpr uint32_t STUCK_MS = 5 * 60000UL;      // good signals and no fix
   static constexpr uint32_t COLD_EVERY_MS = 6 * 3600000UL;
   static constexpr uint32_t SKY_GAP_MS = 120000;         // samples further apart are not "on end"
   static constexpr uint8_t GOOD_SATS = 5, GOOD_CN0 = 28;
   static constexpr uint8_t KEEP_SATS = 4, KEEP_CN0 = 25;       // enough to go on once it began
   static constexpr uint32_t DRIVE_STUCK_MS = 5 * 60000UL;      // moving time without a fix
   static constexpr uint32_t DRIVE_NOFIX_S = 15 * 60;           // and no fix for this long (no tunnel)
-  static constexpr uint32_t DRIVE_COLD_MS = 2 * 3600000UL;     // between two cold starts while driving
+  static constexpr uint8_t HEARD_SATS = 5, HEARD_CN0 = 22;
+  static constexpr uint32_t HEARD_MS = 2 * 60000UL;            // heard this long with the engine on
+  static constexpr uint32_t HEARD_NOFIX_S = 10 * 60;           // and no fix for this long
+  static constexpr uint32_t DRIVE_COLD_MS = 3600000UL;         // between two cold starts with the engine on
 
   // Every poll. True: download now (the caller reports back with downloaded()).
   bool wantAgps(uint32_t now, bool fix, uint32_t noFixS, uint32_t afterS, bool online, bool ignition) {
@@ -68,51 +77,80 @@ class Aid {
 
   // A sky sample while there is no fix.
   void sky(uint32_t now, const sky::Summary& s) {
-    const bool good = s.valid && s.withSignal >= (good_ ? KEEP_SATS : GOOD_SATS) &&
-                      s.cn0Top4 >= (good_ ? KEEP_CN0 : GOOD_CN0);
-    if (!good) {  // one bad sample is forgiven, two are not
-      if (good_ && ++bad_ >= 2) good_ = false;
-      return;
-    }
-    bad_ = 0;
-    if (!good_ || now - goodLast_ > SKY_GAP_MS) goodSince_ = now;
-    good_ = true;
-    goodLast_ = now;
+    good_.feed(now, s.valid && s.withSignal >= (good_.on ? KEEP_SATS : GOOD_SATS) &&
+                        s.cn0Top4 >= (good_.on ? KEEP_CN0 : GOOD_CN0));
+    heard_.feed(now, s.valid && s.withSignal >= HEARD_SATS && s.cn0Top4 >= HEARD_CN0);
   }
-  // Every poll without a fix: how long the vehicle has been moving (stops do not count).
-  void drive(uint32_t now, bool driving, uint32_t noFixS) {
+  // Every poll without a fix: how long the vehicle has been moving (stops do not count), and
+  // since when its engine is on.
+  void drive(uint32_t now, bool driving, uint32_t noFixS, bool ignition) {
+    if (ignition && !engine_) engineAt_ = now;
+    engine_ = ignition;
     if (driving && drove_ && now - droveAt_ <= SKY_GAP_MS) droveMs_ += now - droveAt_;
     drove_ = driving;
     droveAt_ = now;
     noFixS_ = noFixS;
   }
-  void gotFix() { good_ = drove_ = false; droveMs_ = noFixS_ = 0; }
+  void gotFix() { good_.on = heard_.on = drove_ = engine_ = false; droveMs_ = noFixS_ = 0; }
   bool wantCold(uint32_t now) const {
-    if (droveMs_ >= DRIVE_STUCK_MS && noFixS_ >= DRIVE_NOFIX_S && (!colds_ || now - coldAt_ >= DRIVE_COLD_MS))
-      return true;
-    return good_ && now - goodLast_ <= SKY_GAP_MS && goodLast_ - goodSince_ >= STUCK_MS &&
-           (!colds_ || now - coldAt_ >= COLD_EVERY_MS);
+    if (!colds_ || now - coldAt_ >= DRIVE_COLD_MS) {
+      if (droveMs_ >= DRIVE_STUCK_MS && noFixS_ >= DRIVE_NOFIX_S) return true;
+      if (engine_ && now - engineAt_ >= HEARD_MS && heard_.ms(now) >= HEARD_MS && noFixS_ >= HEARD_NOFIX_S) return true;
+    }
+    return good_.ms(now) >= STUCK_MS && (!colds_ || now - coldAt_ >= COLD_EVERY_MS);
+  }
+
+  // What a restart of the tracker must not forget while the receiver runs on (RTC memory).
+  struct Kept {
+    uint32_t noFixS, droveMs, coldAgoS;  // coldAgoS: 0 = none yet
+  };
+  Kept kept(uint32_t now, uint32_t noFixS) const {
+    return {noFixS, droveMs_, colds_ ? (now - coldAt_) / 1000 + 1 : 0};
+  }
+  void restore(uint32_t now, const Kept& k) {
+    droveMs_ = k.droveMs < DRIVE_STUCK_MS ? k.droveMs : DRIVE_STUCK_MS;
+    if (k.coldAgoS && k.coldAgoS < COLD_EVERY_MS / 1000) {
+      coldAt_ = now - k.coldAgoS * 1000;
+      colds_ = true;
+    }
   }
   // Cold started (also by a command): what was downloaded is gone.
   void coldStarted(uint32_t now) {
     coldAt_ = now;
     colds_ = true;
-    good_ = false;
+    good_.on = heard_.on = false;
     droveMs_ = 0;
     have_ = false;
     fails_ = 0;
   }
 
  private:
+  // How long samples have been good on end. One bad sample is forgiven, two are not.
+  struct Streak {
+    uint32_t since = 0, last = 0;
+    uint8_t bad = 0;
+    bool on = false;
+    void feed(uint32_t now, bool ok) {
+      if (!ok) {
+        if (on && ++bad >= 2) on = false;
+        return;
+      }
+      bad = 0;
+      if (!on || now - last > SKY_GAP_MS) since = now;
+      on = true;
+      last = now;
+    }
+    uint32_t ms(uint32_t now) const { return on && now - last <= SKY_GAP_MS ? last - since : 0; }
+  };
   uint32_t retryMs() const {
     const uint32_t ms = RETRY_MS << (fails_ < 6 ? fails_ - 1 : 5);
     return ms < EVERY_MS ? ms : EVERY_MS;
   }
-  uint32_t at_ = 0, coldAt_ = 0, goodSince_ = 0, goodLast_ = 0;
+  Streak good_, heard_;
+  uint32_t at_ = 0, coldAt_ = 0, engineAt_ = 0;
   uint32_t droveAt_ = 0, droveMs_ = 0, noFixS_ = 0;
-  uint8_t bad_ = 0;
   uint8_t fails_ = 0;
-  bool have_ = false, colds_ = false, good_ = false, ign_ = false, drive_ = false, drove_ = false;
+  bool have_ = false, colds_ = false, engine_ = false, ign_ = false, drive_ = false, drove_ = false;
 };
 
 }  // namespace gnss

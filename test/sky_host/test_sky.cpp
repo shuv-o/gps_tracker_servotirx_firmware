@@ -55,15 +55,15 @@ static void aid() {
   {  // stuck engine: good signals, no fix
     Aid a; a.downloaded(0, true);
     uint32_t t = 0;
-    for (; t < 10 * MIN; t += 30000) { a.sky(t, good); check(!a.wantCold(t), "not before 10 min"); }
-    a.sky(t, good); check(a.wantCold(t), "good sky for 10 min without a fix: cold start");
+    for (; t < 5 * MIN; t += 30000) { a.sky(t, good); check(!a.wantCold(t), "not before 5 min"); }
+    a.sky(t, good); check(a.wantCold(t), "good sky for 5 min without a fix: cold start");
     a.coldStarted(t);
     check(a.wantAgps(t + 1000, false, 700, 15, true, false), "then assistance at once");
     a.downloaded(t + 1000, true);
     for (uint32_t k = 0; k < 60 * MIN; k += 30000) { a.sky(t + k, good); check(!a.wantCold(t + k), "once in 6 h"); }
   }
   {  // left the garage a moment ago, or signals come and go: not stuck
-    Aid a; a.sky(0, good); a.sky(9 * MIN, good); a.sky(11 * MIN, good);
+    Aid a; a.sky(0, good); a.sky(4 * MIN, good); a.sky(7 * MIN, good); a.sky(9 * MIN, good); a.sky(11 * MIN, good);
     check(!a.wantCold(11 * MIN), "gap between samples");
     a.sky(12 * MIN, none); check(!a.wantCold(12 * MIN), "lost");
     for (uint32_t t = 13 * MIN; t <= 23 * MIN; t += MIN) a.sky(t, good);
@@ -212,9 +212,9 @@ static void testStuck() {
   {
     Aid a;
     for (uint32_t i = 0; i <= 20; i++) a.sky(i * 30000, i % 5 == 4 ? bad : i % 3 ? less : good);
-    check(a.wantCold(10 * MIN), "a weaker or one bad sample does not start the 10 min again");
+    check(a.wantCold(10 * MIN), "a weaker or one bad sample does not start the time again");
     Aid b;
-    for (uint32_t i = 0; i <= 20; i++) b.sky(i * 30000, i == 10 || i == 11 ? bad : good);
+    for (uint32_t i = 0; i <= 20; i++) b.sky(i * 30000, i == 9 || i == 10 || i == 15 || i == 16 ? bad : good);
     check(!b.wantCold(10 * MIN), "two bad ones do");
     Aid c;
     for (uint32_t i = 0; i <= 40; i++) c.sky(i * 30000, less);
@@ -223,17 +223,54 @@ static void testStuck() {
   {  // 2027-01-01: days in a garage, then a drive with weak signals and no position
     Aid a;
     uint32_t t = 0;
-    for (; t < 20 * MIN; t += 30000) { a.drive(t, false, 5000); check(!a.wantCold(t), "parked: no"); }
+    for (; t < 20 * MIN; t += 30000) { a.drive(t, false, 5000, false); check(!a.wantCold(t), "parked: no"); }
     const uint32_t t0 = t;
-    while (!a.wantCold(t) && t < t0 + 60 * MIN) { t += 10000; a.drive(t, (t / 10000) % 4 != 0, 5000); }
+    while (!a.wantCold(t) && t < t0 + 60 * MIN) { t += 10000; a.drive(t, (t / 10000) % 4 != 0, 5000, true); }
     check(t - t0 >= 5 * MIN && t - t0 <= 11 * MIN, "moving for 5 min without a fix: cold start");
     a.coldStarted(t);
     const uint32_t t1 = t;
-    while (!a.wantCold(t) && t < t1 + 200 * MIN) { t += 10000; a.drive(t, true, 5000); }
-    check(t - t1 >= 120 * MIN && t - t1 < 121 * MIN, "again after 2 h at the earliest");
+    while (!a.wantCold(t) && t < t1 + 200 * MIN) { t += 10000; a.drive(t, true, 5000, true); }
+    check(t - t1 >= 60 * MIN && t - t1 < 61 * MIN, "again after 1 h at the earliest");
     a.gotFix();
-    for (uint32_t k = 0; k < 10 * MIN; k += 10000) a.drive(t + k, true, k / 1000);
+    for (uint32_t k = 0; k < 10 * MIN; k += 10000) a.drive(t + k, true, k / 1000, true);
     check(!a.wantCold(t + 10 * MIN), "a long tunnel is no reason");
+  }
+  sky::Summary road = good; road.withSignal = 7; road.cn0Top4 = 24;  // as heard on that evening
+  {  // 2027-01-01 17:47: engine on, 7 satellites, 31 min without a fix, standing in traffic
+    Aid a;
+    uint32_t t = 0;
+    for (; t < 30 * MIN; t += 30000) { a.sky(t, bad); a.drive(t, false, t / 1000, false); }
+    const uint32_t on = t;
+    for (; !a.wantCold(t) && t < on + 30 * MIN; t += 5000) {
+      if ((t - on) % 60000 == 0) a.sky(t, road);
+      a.drive(t, false, t / 1000, true);
+    }
+    check(t - on >= 2 * MIN && t - on <= 3 * MIN + 10000, "engine on and satellites heard: cold start within 3 min");
+    a.coldStarted(t);
+    check(!a.wantCold(t + 1000), "once");
+  }
+  {  // heard for hours while parked: the engine gets its two minutes first; a new wait too
+    Aid a;
+    for (uint32_t t = 0; t <= 20 * MIN; t += 30000) { a.sky(t, road); a.drive(t, false, t / 1000, t == 20 * MIN); }
+    check(!a.wantCold(20 * MIN), "engine just started");
+    Aid b;
+    for (uint32_t t = 0; t <= 8 * MIN; t += 30000) { b.sky(t, road); b.drive(t, true, t / 1000, true); }
+    check(!b.wantCold(4 * MIN) && !b.wantCold(8 * MIN), "8 min without a fix: still searching");
+  }
+  for (uint32_t t0 : {1000u, 0xFFFFFFFFu - 30000u}) {  // the tracker restarts twice on the way
+    Aid a;
+    a.drive(5000, false, 1856, true);
+    const Aid::Kept k = a.kept(5000, 1856);
+    check(k.noFixS == 1856 && k.coldAgoS == 0, "kept");
+    Aid b;
+    b.restore(t0, k);
+    for (uint32_t t = 0; t <= 3 * MIN; t += 30000) { b.sky(t0 + t, road); b.drive(t0 + t, false, k.noFixS + t / 1000, true); }
+    check(b.wantCold(t0 + 3 * MIN), "the wait goes on after a restart");
+    b.coldStarted(t0 + 3 * MIN);
+    Aid c;
+    c.restore(t0, b.kept(t0 + 13 * MIN, 600));
+    for (uint32_t t = 0; t <= 10 * MIN; t += 30000) { c.sky(t0 + t, good); c.drive(t0 + t, true, 2000, true); }
+    check(!c.wantCold(t0 + 10 * MIN), "and so does the pause after a cold start");
   }
 }
 

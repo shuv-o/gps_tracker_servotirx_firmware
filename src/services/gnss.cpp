@@ -44,6 +44,23 @@ static bool s_havePrev = false;
 static double s_odoSaved = 0;
 static uint32_t s_lastPersistMs = 0;
 
+// Time without a fix and the last cold start, kept over a restart of the tracker: the receiver in
+// the modem runs on, and a stuck one must not get its waiting time again (1.8.9, gnss_aid.h).
+struct KeptAid { uint32_t magic; Aid::Kept k; uint32_t check; };
+RTC_NOINIT_ATTR static KeptAid s_kept;
+static const uint32_t KEPT_MAGIC = 0x6A1D0189;
+static uint32_t keptCheck(const Aid::Kept& k) { return KEPT_MAGIC ^ k.noFixS ^ (k.droveMs * 31) ^ (k.coldAgoS * 131); }
+static uint32_t s_carryS = 0;         // seconds without a fix before this start
+
+// Why there is no position (health "why", 1.8.9): the receiver has none, it is too inaccurate
+// (HDOP), or its time stands still.
+static const char* volatile s_why = nullptr;
+static volatile float s_whyHdop = 0;
+
+static uint32_t noFixS(uint32_t now) {
+  return s_lastFixMs ? (now - s_lastFixMs) / 1000 : (now - s_engineStartMs) / 1000 + s_carryS;
+}
+
 struct Lock {
   Lock() { xSemaphoreTake(s_mtx, portMAX_DELAY); }
   ~Lock() { xSemaphoreGive(s_mtx); }
@@ -221,10 +238,17 @@ bool sampleSky(AtChannel& at) {
 
 static bool ensureEngine(AtChannel& at) {
   if (s_engineOn) return true;
+  static bool booted = false;
+  const bool first = !booted;
+  booted = true;
   AtResp r;
   char v[16];
   if (at.cmd(3000, &r, "AT+CGNSSPWR?") == At::OK && r.get("+CGNSSPWR:", v, sizeof v) && atoi(v) == 1) {
     s_engineOn = true;
+    if (first && s_kept.magic == KEPT_MAGIC && s_kept.check == keptCheck(s_kept.k)) {
+      s_aid.restore(millis(), s_kept.k);
+      s_carryS = s_kept.k.noFixS;  // it ran on while the tracker restarted
+    }
   } else {
     char urc[48];
     At res = at.cmdUrc(20000, "+CGNSSPWR: READY", urc, sizeof urc, nullptr, "AT+CGNSSPWR=1");
@@ -259,6 +283,7 @@ bool restart(AtChannel& at, const char* how) {
     ok = ensureEngine(at);
   }
   s_engineStartMs = millis();
+  s_carryS = 0;
   s_hold.reset();
   LOGI(TAG, "%s start -> %s", how, ok ? "ok" : at.lastError());
   return ok;
@@ -411,12 +436,15 @@ void step(AtChannel& at, bool netOnline) {
 
   LocInfo f{};
   const bool hadFix = s_hold.held();
-  bool parsed = parseInfo(v, f) && f.hdop * 10 <= cfg().gnss_max_hdop10;
+  const bool placed = parseInfo(v, f);
+  const bool parsed = placed && f.hdop * 10 <= cfg().gnss_max_hdop10;
   uint32_t now = millis();
   // A record counts as a fix only if its UTC advances with real time (gnss_fresh.h): a
   // frozen engine repeats its last fix - old position, old time - and must not be shown
   // as live nor set the clock.
   bool fix = parsed && s_fixTime.observe(f.fixEpoch, now);
+  s_whyHdop = placed ? f.hdop : 0;
+  s_why = fix ? nullptr : !placed ? "none" : !parsed ? "hdop" : "stale";
   if (parsed && !fix && s_fixTime.frozenMs(now) > 120000 &&
       (!s_lastStaleRestartMs || now - s_lastStaleRestartMs > 600000UL)) {
     s_lastStaleRestartMs = now | 1;
@@ -441,8 +469,10 @@ void step(AtChannel& at, bool netOnline) {
   }
 
   // sky view: why there is no fix (no satellites / weak signal / good signal, wait). Not
-  // in live mode - the 2 s window would delay the 1 s positions someone is watching.
-  if (!power::fastGnss() && (!s_skyMs || now - s_skyMs >= (fix ? SKY_FIX_MS : driving() ? SKY_DRIVE_MS : SKY_NOFIX_MS))) {
+  // in live mode - the 2 s window would delay the 1 s positions someone is watching. Without a fix
+  // for a minute there are none to delay, and a stuck receiver is recognised by this (1.8.9: the
+  // first minutes of every drive are "fast", and so is a drive someone watches).
+  if ((!power::fastGnss() || (!fix && noFixS(now) >= 60)) && (!s_skyMs || now - s_skyMs >= (fix ? SKY_FIX_MS : driving() ? SKY_DRIVE_MS : SKY_NOFIX_MS))) {
     const bool sampled = sampleSky(at);
     if (sampled && !fix) s_aid.sky(millis(), s_sky);  // s_sky: written by this task only
     if (sampled) s_antenna.sample(millis(), true, s_sky.withSignal, driving());
@@ -521,9 +551,12 @@ void step(AtChannel& at, bool netOnline) {
   persist(false);
 
   // ---- fallbacks while there is no fix
-  const uint32_t noFix = fix ? 0 : (now - (s_lastFixMs ? s_lastFixMs : s_engineStartMs)) / 1000;
+  const uint32_t noFix = fix ? 0 : noFixS(now);
   const Config& c = cfg();
-  if (!fix) s_aid.drive(now, driving(), noFix);
+  if (!fix) s_aid.drive(now, driving(), noFix, obd::ignitionOn());
+  s_kept.k = s_aid.kept(now, noFix);
+  s_kept.check = keptCheck(s_kept.k);
+  s_kept.magic = KEPT_MAGIC;
   if (s_aid.wantAgps(now, fix, noFix, (uint32_t)c.agnss_after_s, netOnline, obd::ignitionOn())) requestAgnss(at);
   if (!fix) {
     // position from cell + Wi-Fi, asked by the tracker itself (needs the Wi-Fi scan: after it)
@@ -559,9 +592,15 @@ void snapshot(LocInfo& out) {
   out = s_loc;
   uint32_t now = millis();
   out.ageMs = now - s_locMs;
-  out.noFixSec = s_hold.held() ? 0 : (now - (s_lastFixMs ? s_lastFixMs : s_engineStartMs)) / 1000;
+  out.noFixSec = s_hold.held() ? 0 : noFixS(now);
   out.engineOn = s_engineOn;
   out.lastFromNet = s_loc.src == LocSrc::Last && s_lastFromNet;
+}
+
+uint8_t skySignal(uint32_t* atMs) {
+  Lock l;
+  *atMs = s_skyMs;
+  return s_sky.valid ? s_sky.withSignal : 0;
 }
 
 void toJson(JsonObject o) {
@@ -576,6 +615,10 @@ void toJson(JsonObject o) {
   if (live) o["fix_age_s"] = l.ageMs / 1000;
   o["hdop"] = serialized(String(l.hdop, 1));
   o["nofix_s"] = l.noFixSec;
+  if (const char* why = s_why; why && !live && l.engineOn) {
+    o["why"] = why;
+    if (!strcmp(why, "hdop")) o["why_hdop"] = serialized(String(s_whyHdop, 1));
+  }
   o["ttff_s"] = l.ttffMs / 1000;
   o["agnss"] = l.assisted;
   o["lbs"] = !s_lbsUnsupported;
@@ -624,6 +667,8 @@ void print(Print& out) {
   out.printf("  no-fix %lu s  TTFF %lu s  odometer %.2f km  AGNSS %s  LBS %s\n", (unsigned long)l.noFixSec,
              (unsigned long)(l.ttffMs / 1000), red ? 0.0 : l.odometerKm, l.assisted ? "used" : "no",
              s_lbsUnsupported ? "unsupported" : "available");
+  if (const char* why = s_why; why && l.src != LocSrc::Gnss)
+    out.printf("  no position because: %s (receiver HDOP %.1f, limit %.1f)\n", why, s_whyHdop, cfg().gnss_max_hdop10 / 10.0f);
   out.printf("  antenna %s (VAUX %s)%s\n", cfg().gnss_ant_active ? "active" : "passive", s_antBias ? "on" : "off",
              s_antFault ? "  PROBLEM: no satellite received while driving" : "");
   {

@@ -111,6 +111,44 @@ static void testWake() {
   }
 }
 
+static void leaving() {
+  using obd::LeaveHint;
+  const uint32_t S = 1000, MIN = 60 * S;
+  for (uint32_t t0 : {0u, 0xFFFFFFFFu - 20 * MIN}) {
+    {  // 2027-01-01: days in a garage, 0-2 satellites, then 2, 5, 7 when it drives out
+      LeaveHint h;
+      h.parked(t0);
+      h.cell(t0, 11, false);
+      int asked = 0;
+      for (uint32_t t = 0; t < 30 * MIN; t += 30 * S) { h.sky(t0 + t, t / S % 4 ? 2 : 0); asked += h.ask(t0 + t); }
+      check(asked == 0, "garage: never asked because of nothing");
+      const uint32_t out = t0 + 30 * MIN;
+      h.sky(out, 4); check(!h.ask(out), "4 satellites prove nothing");
+      h.sky(out + 30 * S, 5); check(h.ask(out + 30 * S), "satellites appear slowly: asked");
+      check(!h.ask(out + 31 * S) && h.ask(out + 60 * S) && !h.ask(out + 95 * S), "once more after 30 s, then quiet");
+    }
+    {  // a new mobile cell
+      LeaveHint h;
+      h.parked(t0);
+      for (uint32_t c = 1; c <= 3; c++) h.cell(t0 + c * S, c, false);
+      check(!h.ask(t0 + 4 * S), "cells of the first minutes are learned");
+      for (uint32_t t = 6 * MIN; t < 60 * MIN; t += 5 * S) h.cell(t0 + t, 1 + t / S % 3, false);
+      check(!h.ask(t0 + 60 * MIN), "changing between known cells is normal while parked");
+      h.cell(t0 + 60 * MIN, 0, false); check(!h.ask(t0 + 60 * MIN), "cell not known");
+      h.cell(t0 + 60 * MIN, 9, true); check(!h.ask(t0 + 60 * MIN), "with a fix GNSS decides");
+      h.cell(t0 + 61 * MIN, 10, false); check(h.ask(t0 + 61 * MIN), "never heard here: asked");
+      h.parked(t0 + 62 * MIN); check(!h.ask(t0 + 62 * MIN), "parked again: starts over");
+    }
+    {  // surroundings that change all the time must not keep the car awake
+      LeaveHint h;
+      h.parked(t0);
+      int asked = 0;
+      for (uint32_t t = 0; t < 24 * 60 * MIN; t += 5 * S) { h.cell(t0 + t, 100 + t / S, false); asked += h.ask(t0 + t); }
+      check(asked > 20 && asked <= 2 * (4 + 96 + 2), "a day of new cells: limited");
+    }
+  }
+}
+
 static void listening() {
   using obd::listenErrors;
   check(!listenErrors(4, 4, 7), "old errors on a silent bus: the car may be asked (2027-01-01)");
@@ -122,6 +160,7 @@ static void listening() {
 
 int main() {
   listening();
+  leaving();
   testWake();
   busMemory();
   probeWait();

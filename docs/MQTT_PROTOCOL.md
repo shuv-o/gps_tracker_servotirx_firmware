@@ -279,6 +279,10 @@ starts with 1.1.12). Active vs parked time is E2EE-class: sealed `info` only.
 `sv` in view (almanac), `sv_sig` received, `cn0_max` / `cn0_avg` (best 4) C/N0 in dB-Hz.
 Reading: `sv_sig` 0 = no sky view or antenna fault; `cn0_avg` < 25 indoors / covered,
 25-32 weak, >= 32 good. Counts and signal levels only - no satellite ids or directions.
+`why` (since 1.8.9, only without a position) = the reason: `none` the receiver has none, `hdop` it has
+one but too inaccurate (its value in `why_hdop`, limit setting `gnss_max_hdop10`), `stale` its time
+stands still. `nofix_s` counts on over a restart of the tracker since 1.8.9. The sky view is also
+taken in live mode once there has been no fix for a minute.
 `ant_fault`:true (since 1.8.2, `services/gnss_filter.h`) = the vehicle drove for 8 min and not
 one satellite was received: antenna plug, cable or supply. Stays until a satellite is received,
 absent otherwise; never raised while parked (garage). It tells the server no more than `rt` and
