@@ -246,10 +246,19 @@ void reboot(const char* why, bool abnormal) {
   esp_restart();
 }
 
+// Set by the task that runs the command, read by tick(): the decision itself stays in one task.
+static volatile bool s_rebootAsked = false;
+void rebootSoon() { s_rebootAsked = true; }
+
 static void sendReports();
 
 void tick() {
   beat(s_mainId);  // the supervisor loop itself is alive (hardware watchdog)
+  if (s_rebootAsked) {
+    static watch::Restart s_restart;
+    s_restart.ask(millis());
+    if (s_restart.ready(millis(), bus::pending())) reboot("command");
+  }
   if (s_momentsFn) {
     moments::Moments m = {};
     m.boot = s_bootCount;

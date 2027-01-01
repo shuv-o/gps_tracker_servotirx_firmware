@@ -520,6 +520,8 @@ The cold start came after the drive and brought the fix in 3 min. And the engine
   Asking every few minutes instead was rejected: a question can wake the control units, and a
   car parked for weeks would lose its battery. Hints that follow each other wait 1 ... 15 min.
 - **The reason for a missing position** is in health `gnss.why`.
+- **`reboot` answers first** (`watch::Restart`, done by `sup::tick`): the restart waits until the
+  answer has left the send queue, 3 s at least and 10 s at most.
 
 ## When only our server is away (since 1.8.7)
 

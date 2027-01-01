@@ -1,5 +1,6 @@
 #pragma once
 // Watchdog decisions - pure logic, no Arduino (host test: test/watch_host).
+#include <stddef.h>
 #include <stdint.h>
 
 namespace watch {
@@ -65,5 +66,29 @@ inline uint32_t offlineLimitMin(uint32_t minutes, uint32_t reboots, bool interne
   const uint32_t wait = reboots == 1 ? 120 : 360;
   return minutes > wait ? minutes : wait;
 }
+
+// A restart asked for by command waits until its answer has left (since 1.8.9: before, the
+// tracker went down inside the command, its answer never arrived and the app reported a
+// failure). Ready = at least MIN_MS and the send queue empty for QUIET_MS; offline or with a
+// queue that never empties the restart comes after MAX_MS all the same.
+class Restart {
+ public:
+  static constexpr uint32_t MIN_MS = 3000, QUIET_MS = 2000, MAX_MS = 10000;
+  void ask(uint32_t now) {
+    if (_asked) return;  // asked twice: the first time counts
+    _start = _busy = now;
+    _asked = true;
+  }
+  bool ready(uint32_t now, size_t queued) {
+    if (!_asked) return false;
+    if (queued) _busy = now;
+    const uint32_t since = now - _start;
+    return since >= MAX_MS || (since >= MIN_MS && (uint32_t)(now - _busy) >= QUIET_MS);
+  }
+
+ private:
+  uint32_t _start = 0, _busy = 0;
+  bool _asked = false;
+};
 
 }  // namespace watch

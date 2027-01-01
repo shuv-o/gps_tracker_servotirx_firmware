@@ -288,10 +288,10 @@ static void cConfig(int argc, char** argv, Print& out) {
 }
 
 static void cReboot(int, char**, Print& out) {
-  out.println("rebooting in 2 s");
+  // not here: this answer leaves only after the handler has returned
+  out.println("rebooting in a few seconds");
   bus::event("reboot", "{\"why\":\"command\"}");
-  delay(2000);
-  sup::reboot("command");
+  sup::rebootSoon();
 }
 
 static void cSafe(int argc, char** argv, Print& out) {

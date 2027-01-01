@@ -749,7 +749,7 @@ The command set is the same as the USB console – send `help`. The most useful 
 | `dtc read` / `dtc clear confirm` | fault codes |
 | `can sniff on` / `can rescan` | CAN bus debugging |
 | `ota <url> version=x.y.z size=<n> sha256=<hex> sig=<b64u>` | signed firmware update (USB console also: unsigned / `force`) |
-| `safemode on\|off`, `reboot` | |
+| `safemode on\|off`, `reboot` | `reboot`: since 1.8.9 the answer (`ok`, "rebooting in a few seconds") is sent first and the restart follows 3 to 10 s later. Before, the tracker restarted inside the command and **never answered**. Either way the proof of a restart is a higher `boot` in `info` |
 | `release <org-id>` | since 1.3.0, staff release (web portal E2EE_PROTOCOL.md §4 step 4b): forget the owner (pin, DEKs, alert rules/fences, SMS control) if `<org-id>` is the pinned organization; keeps DK/DS and the pairing code (same label) and the immobilizer state. Answer `released` or `error: unpaired\|org\|args`; event `e2ee_released`. 1.2.0 answers `unknown command` |
 | `release grp <group-id>` | since 1.4.2: the same, naming the pinned key group (`info.e2ee.grp`) instead of the organization, so a tracker whose owner account was deleted can be released too. `error: grp` when it is not the pinned group. Older firmware prints the usage and changes nothing |
 | `mqtt newpass <password>` / `mqtt reconnect` | remote password change with fallback (see *Provisioning*) |

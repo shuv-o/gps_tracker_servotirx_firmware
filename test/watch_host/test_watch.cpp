@@ -86,6 +86,25 @@ int main() {
     invalidate(slots);
     check(newest(slots) == nullptr, "invalidated after reporting");
   }
+  // restart by command: after its answer, never lost, never too late
+  {
+    watch::Restart r;
+    check(!r.ready(5000, 0), "nobody asked: no restart");
+    r.ask(1000);
+    check(!r.ready(1000, 1) && !r.ready(3900, 0), "not before 3 s");
+    check(r.ready(4000, 0), "answer sent: after 3 s");
+    watch::Restart slow;
+    slow.ask(1000);
+    check(!slow.ready(5000, 2), "answer still queued: waits");
+    slow.ask(5000);  // pressed again: does not start over
+    check(!slow.ready(6500, 0) && slow.ready(7000, 0), "2 s after the queue is empty");
+    watch::Restart off;
+    off.ask(1000);
+    check(!off.ready(10900, 9) && off.ready(11000, 9), "offline: after 10 s all the same");
+    watch::Restart wrap;
+    wrap.ask(0xFFFFFF00u);
+    check(!wrap.ready(0xFFFFFFF0u, 0) && wrap.ready(3000, 0), "clock wraps");
+  }
   std::printf("%d passed, %d failed\n", n - fails, fails);
   return fails ? 1 : 0;
 }
