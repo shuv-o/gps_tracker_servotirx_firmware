@@ -29,5 +29,6 @@ void begin();   // setup(): after e2ee::begin(); starts BLE (ble_en) and the tas
 void transportUp(Transport t);
 void transportDown(Transport t);
 void rx(Transport t, const uint8_t* p, size_t n);
+bool inUse();            // a phone is connected, or the access point for one is on (any task)
 void print(Print& out);  // console "local"
 }  // namespace local

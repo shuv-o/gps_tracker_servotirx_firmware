@@ -53,6 +53,7 @@ void holdFastGnss(uint32_t ms) {
 bool fastGnss() { return live() || (s_fastOn && (int32_t)(s_fastUntil - millis()) > 0); }
 
 bool parked() { return (s_parked || s_battery) && !live(); }
+uint32_t parkedForS() { return s_parked && !live() ? (millis() - s_offSince) / 1000 : 0; }
 bool onBattery() { return s_battery; }
 const char* modeName() { return s_battery ? "battery" : s_parked ? "parked" : "active"; }
 

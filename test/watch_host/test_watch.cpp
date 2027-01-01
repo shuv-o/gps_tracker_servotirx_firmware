@@ -1,5 +1,6 @@
 // Host test of core/watch_logic.h (heartbeat stall decision).
 #include <cstdio>
+#include "core/night_logic.h"
 #include "core/watch_logic.h"
 #include "core/last_moments.h"
 #include <cstring>
@@ -85,6 +86,40 @@ int main() {
     check(toJson(m, j, 20) == 0, "json: too small buffer -> 0");
     invalidate(slots);
     check(newest(slots) == nullptr, "invalidated after reporting");
+  }
+  // planned restart once a night
+  {
+    using namespace night;
+    const uint32_t midnight = 1798740000u - 1798740000u % 86400u;  // UTC
+    auto at = [&](int h, int m) { return midnight + 86400u + (uint32_t)(h * 3600 + m * 60) - 360 * 60; };  // Dhaka
+    State q;
+    q.epoch = at(3, 50); q.upS = 23 * 3600; q.parkedS = 4 * 3600; q.online = true;
+    check(due(3, 360, 44, q), "3:50, parked, all sent: restart");
+    check(!due(-1, 360, 0, q), "switched off");
+    State s = q; s.epoch = 0; check(!due(3, 360, 0, s), "clock unknown");
+    s = q; s.epoch = at(2, 59); check(!due(3, 360, 0, s), "before the hour");
+    s = q; s.epoch = at(4, 0); check(!due(3, 360, 0, s), "after the hour: next night");
+    s = q; s.epoch = at(3, 20); check(!due(3, 360, 21, s) && due(3, 360, 20, s), "its own minute");
+    s = q; s.epoch = at(16, 30); check(!due(3, 360, 0, s) && due(16, 360, 0, s), "another hour");
+    s = q; s.epoch = midnight + 86400u + 1800; check(due(23, -60, 0, s), "west of Greenwich: the day before");
+    s = q; s.upS = MIN_UP_S - 1; check(!due(3, 360, 0, s), "restarted this evening: not again");
+    s = q; s.upS = 60; check(!due(3, 360, 0, s), "just restarted: no second time");
+    s = q; s.parkedS = PARKED_S - 1; check(!due(3, 360, 0, s), "parked for less than 30 min");
+    s = q; s.parkedS = 0; check(!due(3, 360, 0, s), "driving or watched");
+    s = q; s.online = false; check(!due(3, 360, 0, s), "offline");
+    s = q; s.queued = 1; check(!due(3, 360, 0, s), "a message is waiting");
+    s = q; s.busy = true; check(!due(3, 360, 0, s), "busy");
+    bool spread[SLOTS] = {};
+    int used = 0;
+    for (int i = 0; i < 1000; i++) {
+      char id[20];
+      std::snprintf(id, sizeof id, "8607100%08d", 56000000 + i * 7);
+      const uint32_t m = slotMin(id);
+      check(m < SLOTS, "slot in range");
+      if (m < SLOTS && !spread[m]) { spread[m] = true; used++; }
+    }
+    check(used == (int)SLOTS, "trackers spread over all minutes");
+    check(slotMin(nullptr) < SLOTS && slotMin("") < SLOTS, "no id yet");
   }
   // restart by command: after its answer, never lost, never too late
   {

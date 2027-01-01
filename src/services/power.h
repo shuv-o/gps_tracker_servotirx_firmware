@@ -27,6 +27,8 @@ bool eco();
 // Vehicle parked (ignition off >= 2 min, no GNSS movement) - read by cellular (modem
 // sleep, slower signal checks) and gnss (slower polling). Thread safe.
 bool parked();
+// How long it has been parked, 0 = it is not (or someone watches the live map).
+uint32_t parkedForS();
 // Running on the backup battery: vehicle supply absent (parked() is then true too, unless
 // live). Thread safe.
 bool onBattery();

@@ -531,6 +531,8 @@ static void task(void*) {
   }
 }
 
+bool inUse() { return s_slots[0].s || s_slots[1].s || radio::apActive(); }
+
 void begin() {
   s_evtQ = xQueueCreate(EVT_DEPTH, sizeof(Event));
   s_tapQ = xQueueCreate(TAP_DEPTH, sizeof(TapItem));

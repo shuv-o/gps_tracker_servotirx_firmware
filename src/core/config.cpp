@@ -88,6 +88,8 @@ static const CfgItem ITEMS[] = {
   // replaces offline_reboot_h (hours, up to 1.5.2): that name was too long for NVS (max 15
   // characters), so a changed value was never stored
   I (offline_rb_min, 30, 0, 10080,  "no server connection for N min -> modem off + tracker reboot (0 = off, min 15)"),
+  I (night_rb_h,     3, -1, 23,      "parked: restart tracker + modem once a night in this local hour (-1 off)"),
+  I (tz_min,         360, -720, 840, "local time minus UTC in minutes (Bangladesh 360), for night_rb_h"),
 };
 // clang-format on
 

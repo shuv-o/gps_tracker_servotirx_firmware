@@ -523,6 +523,23 @@ The cold start came after the drive and brought the fix in 3 min. And the engine
 - **`reboot` answers first** (`watch::Restart`, done by `sup::tick`): the restart waits until the
   answer has left the send queue, 3 s at least and 10 s at most.
 
+## Night restart (since 1.8.10)
+
+Once every night between 3:00 and 4:00 local time (`night_rb_h`, `tz_min`) the modem (AT+CRESET, GPS
+receiver included) and then the tracker restart, so both start fresh (`core/night_logic.h`, done by
+the cellular task). The user asked for it on 2027-01-02. Every tracker has its own minute, from its
+IMEI, so they do not all reconnect together. It happens only when **all** of this is true, else it
+waits until the end of the hour and then for the next night:
+- parked for 30 min, on vehicle power, no movement;
+- connected to the server and both queues empty;
+- at least 6 h since the last start;
+- no update running, waiting or unconfirmed, no safe mode, no phone connected directly, no live map;
+- immobilizer off: its relay is released for a moment while the processor starts.
+
+The tracker is away for a minute or two. The parked guard keeps its place and state (flash). It is
+reported as `boot` with `why` = `planned restart` and is no recovery. The modem is not switched off:
+PWRKEY could leave it off, and the board cannot cut its supply.
+
 ## When only our server is away (since 1.8.7)
 
 On 2026-12-29 all trackers lost the server for 85 min. The internet worked, yet they reset their

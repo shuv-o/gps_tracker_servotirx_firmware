@@ -85,6 +85,8 @@ struct Config {
   int32_t wifi_ap_ttl_s;     // local Wi-Fi access point: off after N s without a session
   int32_t safe_resets;       // abnormal resets in 10 min that trigger safe mode
   int32_t offline_rb_min;    // no server connection for N min -> modem off + reboot (0 = off)
+  int32_t night_rb_h;        // planned restart every night in this local hour, -1 = off (night_logic.h)
+  int32_t tz_min;            // local time minus UTC in minutes (only for night_rb_h)
 };
 
 enum class CfgType : uint8_t { Str, Int };

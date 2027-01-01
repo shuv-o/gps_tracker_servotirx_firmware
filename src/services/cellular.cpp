@@ -10,12 +10,15 @@
 #include "core/log.h"
 #include "core/privacy.h"
 #include "core/msgbus.h"
+#include "core/night_logic.h"
 #include "core/supervisor.h"
 #include "core/watch_logic.h"
 #include "drivers/modem_hw.h"
 #include "services/commands.h"
 #include "services/e2ee/e2ee.h"
 #include "services/gnss.h"
+#include "services/immob/immob.h"
+#include "services/local/local_link.h"
 #include "services/mqtt_client.h"
 #include "services/net_logic.h"
 #include "services/obd/obd.h"
@@ -896,6 +899,31 @@ static void sleepTick() {
   }
 }
 
+// Planned restart once a night (core/night_logic.h). Engaged or pending immobilizer: never, the
+// relay is released for a moment while the processor starts.
+static void nightStep() {
+  static uint32_t next = 0;
+  if (!due(next)) return;
+  next = after(5000);
+  night::State s;
+  s.epoch = clockx::now();
+  s.upS = (uint32_t)(esp_timer_get_time() / 1000000);
+  s.parkedS = power::parkedForS();
+  s.online = mqtt::connected();
+  s.queued = bus::pending() + offline::count();
+  s.busy = power::onBattery() || ota::inProgress() || ota::phoneBusy() || ota::vehicleMoving() || sup::otaPendingVerify() ||
+           sup::safeMode() || immob::level() != 0 || local::inUse() || report::liveRemainingS() > 0;
+  if (!night::due(cfg().night_rb_h, cfg().tz_min, night::slotMin(deviceId()), s)) return;
+  LOGW(TAG, "parked and nothing to do -> planned night restart");
+  mqtt::disconnect(s_at);  // properly: no last will, and nothing is published into a dead modem
+  // The modem restarts itself (GPS receiver included) and is never switched off: PWRKEY could
+  // leave it off or latched, and the board cannot cut its supply.
+  s_at.cmd(5000, nullptr, "AT+CRESET");
+  delay(8000);
+  deliver();  // whatever happened meanwhile, e.g. somebody started the car: RAM queue -> flash
+  sup::reboot("planned restart", false);
+}
+
 // ------------------------------------------------------------------ task
 static void task(void*) {
   s_hb = sup::registerTask("cell", 90000);
@@ -935,6 +963,7 @@ static void task(void*) {
       sup::noteOfflineReboot();
       sup::reboot("offline too long", false);
     }
+    nightStep();
 
     JobBox* jb;
     while (xQueueReceive(s_jobQ, &jb, 0) == pdTRUE) {
