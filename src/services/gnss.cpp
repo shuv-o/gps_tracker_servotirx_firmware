@@ -34,6 +34,7 @@ static uint32_t s_nextPollMs = 0;
 static uint32_t s_lastLbsMs = 0;
 static Aid s_aid;                     // when to download assistance data / cold start (gnss_aid.h)
 static MoveCheck s_move;              // speed of a standing vehicle is jitter (gnss_filter.h)
+static PlaceHold s_place;            // one place while it stands (gnss_filter.h)
 static FixFilter s_filter;            // jumps and weak fixes wait (gnss_filter.h)
 static AntennaWatch s_antenna;        // a long drive without one satellite
 static volatile bool s_antFault = false;
@@ -411,6 +412,8 @@ void step(AtChannel& at, bool netOnline) {
     const bool parked = power::parked();
     if (wasParked && !parked) s_nextPollMs = millis();
     wasParked = parked;
+    bool ok;
+    if (obd::speedKmh(&ok) > 0 && ok) s_place.release();  // also without a position (garage)
   }
   if (!due(s_nextPollMs)) return;
   {
@@ -488,7 +491,7 @@ void step(AtChannel& at, bool netOnline) {
     s_antFault = false;
     const bool weak = FixFilter::weak(f.fixMode, f.hdop);
     const bool wasJumping = s_filter.jumping();
-    if (!s_filter.feed(now, f.lat, f.lon, obdOk ? kmh : f.speedKmh, weak)) {
+    if (!s_filter.feed(now, f.lat, f.lon, obdOk ? kmh : f.speedKmh, weak, FixFilter::jitterFor(f.hdop))) {
       // the position before stays for a few seconds; look again soon, nothing else reacts
       if (s_filter.jumping() && !wasJumping) CNT_INC(gnss_jumps);
       clockx::set(f.fixEpoch, clockx::GNSS);
@@ -506,7 +509,7 @@ void step(AtChannel& at, bool netOnline) {
       LOGI(TAG, "fix acquired, TTFF %lu s, %u sats, HDOP %.1f", (unsigned long)(s_loc.ttffMs / 1000), f.sats, f.hdop);
     }
     const float rawKmh = f.speedKmh;
-    const bool moving = s_move.feed(now, f.lat, f.lon, rawKmh, f.hdop, cfg().move_kmh, obd::ignitionOn());
+    bool moving = s_move.feed(now, f.lat, f.lon, rawKmh, f.hdop, cfg().move_kmh, obd::ignitionOn());
     if (!moving && rawKmh >= cfg().move_kmh) f.speedKmh = 0;  // jitter of a standing vehicle
     if (s_move.hurry() && !power::fastGnss()) s_nextPollMs = after(2000);
     // odometer: integrate only while moving, reject jumps (> 250 km/h implied)
@@ -518,6 +521,18 @@ void step(AtChannel& at, bool netOnline) {
     s_prevLat = f.lat;
     s_prevLon = f.lon;
     s_havePrev = true;
+    // stands: one place instead of the wandering fix. Distance, filters and safety decisions
+    // (rawKmh) keep working with what the receiver says.
+    const bool wasAway = s_place.away();
+    const auto wheels = !obdOk ? PlaceHold::Wheels::Unknown : kmh > 0 ? PlaceHold::Wheels::Turning : PlaceHold::Wheels::Still;
+    s_loc.held = s_place.feed(now, f.lat, f.lon, f.hdop, rawKmh, cfg().move_kmh, wheels, obd::ignitionReadable() && !obd::ignitionOn());
+    if (s_loc.held) {
+      moving = false;
+      f.speedKmh = 0;
+    }
+    if (s_place.away() && !wasAway) CNT_INC(gnss_held);
+    if (const uint32_t ms = s_place.lookAgainMs(now); ms && !power::fastGnss() && (int32_t)(s_nextPollMs - after(ms)) > 0)
+      s_nextPollMs = after(ms);
     s_loc.valid = true;
     s_loc.src = LocSrc::Gnss;
     s_lastFromNet = false;
@@ -544,6 +559,7 @@ void step(AtChannel& at, bool netOnline) {
     }
     if (s_loc.src == LocSrc::Gnss && now - s_lastFixMs > 30000) {
       s_loc.src = LocSrc::Last;  // keep coordinates, mark stale
+      s_loc.held = false;
       s_loc.moving = false;
       s_loc.speedKmh = s_loc.rawKmh = 0;
     }

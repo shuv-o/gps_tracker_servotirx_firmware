@@ -30,6 +30,7 @@ struct LocInfo {
   uint32_t noFixSec;          // seconds without a live GNSS fix
   uint32_t ttffMs;            // time to first fix since engine start
   bool     moving;             // speedKmh and moving: confirmed (MoveCheck), 0 / false while it only jitters
+  bool     held;               // stands: lat / lon are its averaged place (PlaceHold), not the newest fix
   float    rawKmh;             // what the receiver says: for safety decisions (immobilizer, restart)
   double   odometerKm;        // GNSS-integrated distance
   bool     engineOn;

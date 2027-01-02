@@ -84,6 +84,7 @@ static void locDoc(JsonDocument& d, bool forCloud) {
       d["crs"] = (int)l.course;
       d["hdop"] = serialized(String(l.hdop, 1));
       d["sat"] = l.sats;
+      if (l.held) d["hold"] = true;  // averaged place of a standing vehicle (gnss_filter.h PlaceHold)
     }
     if (l.accuracyM > 0) d["acc"] = (int)l.accuracyM;
     // a stale network position, not a GNSS point: must never teach the browser's Wi-Fi map

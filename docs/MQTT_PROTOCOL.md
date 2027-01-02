@@ -145,6 +145,13 @@ speed ≥ `move_kmh` or OBD speed). `spd` = GNSS speed, reported as 0 while not 
 Firmware ≤ 1.1.4 sent the raw per-fix flag and speed.
 Since 1.8.8, while the engine is not known to run, a GNSS speed counts only after the vehicle has
 left its place (60 m, more with poor accuracy): until then `spd` is 0 and `mv` false.
+`hold`:true (since 1.8.14, only with `src` `gnss`, else absent) = the vehicle stands, and `lat` / `lon` are its
+averaged place instead of the newest, wandering fix (`services/gnss_filter.h` `PlaceHold`); `spd` is then 0. It
+starts when the car's own speed is 0, the engine is off, or (a car that does not answer) after 15 s below
+`move_kmh`. It ends at once when the wheels turn; otherwise when GNSS shows a speed and a growing distance (3
+fixes), or when the fixes stay elsewhere: 60 s at one other place (120 s while the wheels are said to stand, 10 s
+beyond 300 m) make that the new place, 120 s (240 s) without one end it. So a towed vehicle is followed. Place
+alerts and the parked guard use the same place; the immobilizer and firmware updates use the raw speed.
 `ign` is absent since 1.8.3 when this car never answers (`obd.reply` in `info`: `none`,
 `refused`, `no_can`): its ignition can not be read. Older firmware sends `false` there, also
 while driving, so clients find trips by movement when no position of the time range says `true`.
@@ -293,7 +300,8 @@ one satellite was received: antenna plug, cable or supply. Stays until a satelli
 absent otherwise; never raised while parked (garage). It tells the server no more than `rt` and
 the health interval already do about driving. `cnt.gnss_jumps` (since 1.8.2) = positions the
 vehicle could not have reached, held back until three records over 5 s confirmed them (20 s at
-most); a weak fix (2D or HDOP > 4) right after a good one waits up to 8 s for a better one.
+most); since 1.8.14 with 30 m instead of 50 m of tolerance under a good sky. `cnt.gnss_held` (since 1.8.14) =
+times a standing vehicle was kept at its place although a fix said otherwise. A weak fix (2D or HDOP > 4) right after a good one waits up to 8 s for a better one.
 The window enables NMEA on the AT port (`AT+CGNSSPORTSWITCH=0,1`, `AT+CGNSSTST=1` for
 ~2 s); the AT driver treats `$` lines as URCs and only GSV is parsed - positions in
 GGA/RMC are never parsed, logged or sent.

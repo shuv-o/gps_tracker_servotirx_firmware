@@ -141,6 +141,127 @@ static void testFilter() {
   check(F::weak(2, 1.0f) && F::weak(3, 4.5f) && !F::weak(3, 2.0f), "what is weak");
 }
 
+static void testPlaceHold() {
+  using P = gnss::PlaceHold;
+  using W = P::Wheels;
+  const double home = north(0);
+  auto off = [&](double la, double metres) { return gnss::metresBetween(la, 90.4, north(metres), 90.4); };
+  // gives the reported latitude; held tells whether it stands
+  bool held = false;
+  auto feed = [&](P& p, uint32_t s, double metres, float kmh, W w, bool engineOff, float hdop = 1.0f) {
+    double la = north(metres), lo = 90.4;
+    held = p.feed(s * 1000, la, lo, hdop, kmh, 5, w, engineOff);
+    return la;
+  };
+  auto settle = [&](P& p, W w, bool off_) {
+    for (uint32_t s = 100; s < 160; s += 2) feed(p, s, int(s / 2 * 7 % 11) - 5, 0, w, off_);
+  };
+  {  // red light: wanders by 30 m for 5 min, jumps of 60-100 m lasting up to 40 s
+    P p;
+    settle(p, W::Still, false);
+    double most = 0;
+    for (uint32_t s = 160; s < 460; s++) {
+      const bool jump = (s >= 200 && s < 240) || s % 50 == 0;
+      const double la = feed(p, s, jump ? 60 + int(s % 40) : int(s * 7 % 41) - 20, jump ? 12 : 0, W::Still, false);
+      if (!held) most = 1e9;
+      if (off(la, 0) > most) most = off(la, 0);
+    }
+    check(most < 8, "a standing car stays within 8 m");
+    const double la = feed(p, 461, 3, 4, W::Turning, false);
+    check(!held && off(la, 3) < 0.1, "turning wheels: the live position at once");
+  }
+  {  // parked, looked at every 30 s: each single jump passed FixFilter before
+    P p;
+    settle(p, W::Unknown, true);
+    check(held, "engine off holds at once");
+    double most = 0;
+    for (uint32_t s = 160; s < 160 + 8 * 3600; s += 30) {
+      const double la = feed(p, s, s / 30 % 9 == 0 ? 100 : int(s / 30 * 7 % 31) - 15, s / 30 % 4 ? 0 : 9, W::Unknown, true);
+      if (!held) most = 1e9;
+      if (off(la, 0) > most) most = off(la, 0);
+    }
+    check(most < 8, "parked for 8 hours within 8 m");
+  }
+  for (const bool engineOff : {true, false}) {  // towed, or a car that says nothing sets off
+    P p;
+    settle(p, W::Unknown, engineOff);
+    uint32_t s = 160;
+    double x = 0;
+    for (held = true; held && s < 300; s++) feed(p, s, x += 5.5, 20, W::Unknown, engineOff);
+    check(s - 160 <= 9, "a real start is noticed within 9 s at 20 km/h");
+  }
+  {  // pushed away at walking speed, the receiver shows no speed
+    P p;
+    settle(p, W::Unknown, true);
+    uint32_t s = 160;
+    double x = 0, la = home;
+    for (; s < 160 + 300; s += 2) la = feed(p, s, x += 1.6, 3, W::Unknown, true);
+    check(off(la, x) < 130, "slow movement is followed");
+    for (; s < 160 + 420; s += 2) la = feed(p, s, x, 0, W::Unknown, true);
+    check(held && off(la, x) < 15, "and the new place is held");
+  }
+  {  // on a truck with the ignition on: the wheels stand, GPS does not
+    P p;
+    settle(p, W::Still, false);
+    uint32_t s = 160;
+    double x = 0;
+    for (held = true; held && s < 300; s++) feed(p, s, x += 11, 40, W::Still, false);
+    check(s - 160 <= 12, "carried away");
+  }
+  {  // carried 800 m while nothing was received
+    P p;
+    settle(p, W::Unknown, true);
+    double la = 0;
+    for (uint32_t s = 700; s <= 715; s += 3) la = feed(p, s, 800, 0, W::Unknown, true);
+    check(off(la, 800) < 1, "far away is believed within 15 s");
+    la = feed(p, 715 + P::GAP_MS / 1000 + 1, 200, 0, W::Unknown, true);
+    check(off(la, 200) < 1, "after a long silence nothing is held");
+    p.release();  // drove out of the garage without satellites
+    la = feed(p, 2000, 5000, 0, W::Still, false);
+    check(off(la, 5000) < 1, "wheels turned meanwhile: the new place at once");
+  }
+  {  // the first fix was wrong
+    P p;
+    double la = feed(p, 100, 90, 0, W::Still, false);
+    for (uint32_t s = 101; s <= 108; s++) la = feed(p, s, 0, 0, W::Still, false);
+    check(held && off(la, 0) < 1, "a wrong first fix is corrected in seconds");
+  }
+  {  // no OBD-II: a red light counts after 15 s, traffic does not
+    P p;
+    feed(p, 100, 0, 30, W::Unknown, false);
+    feed(p, 110, 50, 2, W::Unknown, false);
+    feed(p, 120, 52, 2, W::Unknown, false);
+    check(!held, "not at once");
+    feed(p, 125, 52, 1, W::Unknown, false);
+    check(held, "after 15 s");
+  }
+  {  // looking again is bounded, and the clock wraps
+    P p;
+    int looks = 0;
+    for (uint32_t i = 0; i < 300; i++) {
+      double la = north(i < 10 || i % 3 == 0 ? 0 : 60), lo = 90.4;
+      const uint32_t now = 0xFFFF0000u + i * 5000;
+      p.feed(now, la, lo, 1, 0, 5, W::Unknown, true);
+      check(off(la, 0) < 1, "wrap");
+      looks += p.lookAgainMs(now) > 0;
+    }
+    check(looks > 5 && looks <= 80, "bounded");
+    P q;
+    double la = 0, lo = 179.99999;
+    q.feed(1000, la, lo, 1, 0, 5, W::Still, false);
+    lo = -179.99999;
+    check(q.feed(2000, la, lo, 1, 0, 5, W::Still, false) && (lo > 179.9 || lo < -179.9), "date line");
+  }
+  {  // tighter jump check of a slow vehicle
+    gnss::FixFilter f;
+    const float j = gnss::FixFilter::jitterFor(1);
+    f.feed(1000, north(0), 90.4, 0, false, j);
+    check(!f.feed(3000, north(60), 90.4, 0, false, j), "60 m in 2 s waits");
+    check(f.feed(5000, north(20), 90.4, 0, false, j), "20 m is jitter");
+    check(gnss::FixFilter::jitterFor(4) == 50.0f, "poor sky: as before");
+  }
+}
+
 static void testAntenna() {
   using A = gnss::AntennaWatch;
   A a;
@@ -318,6 +439,7 @@ int main() {
   testMove();
   testStuck();
   testFilter();
+  testPlaceHold();
   testAntenna();
   sky::Collector c;
   check(!c.summary().valid, "nothing seen");
