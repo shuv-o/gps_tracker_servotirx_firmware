@@ -662,7 +662,7 @@ static void reportFail(int http) {
 static void phaseOnline() {
   uint32_t now = millis();
   if (f_modemRebooted) { f_modemRebooted = false; LOGW(TAG, "modem rebooted by itself"); sup::report("modem", "self_reboot"); mqtt::networkLost(); gnss::modemReset(); setPhase(NetPhase::Sync); return; }
-  if (f_simLost) { f_simLost = false; mqtt::networkLost(); setPhase(NetPhase::Sim); return; }
+  if (f_simLost) { f_simLost = false; { Lock l; s_info.blockedHttp = 0; } mqtt::networkLost(); setPhase(NetPhase::Sim); return; }
   if (f_pdpLost) { f_pdpLost = false; LOGW(TAG, "PDP context lost"); mqtt::networkLost(); setPhase(NetPhase::Attach); return; }
   if (s_forceLevel) { recover("forced by command"); return; }
 

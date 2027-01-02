@@ -179,81 +179,103 @@ class Aid {
 // of metres with every estimate. Now the way driven since that position is added up from the
 // car's own speed: an estimate is used only if it is more exact than "last place plus that way". Without
 // any way driven, only estimates that contradict the place again and again end it (towed without
-// satellites). A car that does not tell its speed and was moving keeps the rule of before.
+// satellites). Since 1.8.16 each source is counted by itself: a coarse answer that happens to fit says
+// nothing against an exact one that does not. A car that never answers may have driven off unnoticed:
+// its place is given up sooner, and "has not moved" is never said.
 class KeepPlace {
  public:
+  enum class Knows : uint8_t {
+    Way,    // the car tells its speed, or that its ignition is off
+    Stood,  // it says nothing, but it stood at the last satellite position
+    No,     // it says nothing and was moving: the rule of before 1.8.15
+  };
+  enum Source : uint8_t { Net, Tower };
   static constexpr float STAND_M = 20;         // way that is no driving (speed blips)
   static constexpr uint32_t FAR_MS = 120000;   // contradicted for this long ...
-  static constexpr uint8_t FAR_N = 3;          // ... by this many estimates in a row
+  static constexpr uint8_t FAR_N = 3;          // ... by this many estimates of one source in a row
   static constexpr uint32_t SAME_MS = 300000;  // a repeated answer counts again only after this
   static constexpr uint32_t MUTE_MS = 120000;  // engine on without a speed: it may have driven
+  static constexpr float EXACT_M = 300;        // an estimate this good that fits clears all doubt
 
-  // Every satellite position in use. known: the car tells whether it moves, or it stood here.
-  void fix(float accM, bool known) {
+  // Every satellite position in use.
+  void fix(float accM, Knows knows) {
     have_ = true;
-    loose_ = !known;
+    knows_ = knows;
     acc_ = accM;
     way_ = 0;
-    far_ = 0;
     mute_ = 0;
+    far_[0] = far_[1] = Far();
   }
   // Every step. speedOk: kmh is the car's own, fresh speed.
   void drive(uint32_t now, bool speedOk, float kmh, bool ignition) {
-    const uint32_t ms = now - at_ < 60000 ? now - at_ : 0;
+    // the modem can keep this task busy for minutes (2G): that way counts too
+    uint32_t ms = started_ ? now - at_ : 0;
+    if (ms > 600000) ms = 600000;
+    const float before = kmh_;
+    started_ = true;
     at_ = now;
+    kmh_ = speedOk ? kmh : 0;
     if (!have_) return;
     if (speedOk) {
-      way_ += kmh / 3.6f * ms / 1000.0f;
+      way_ += (kmh > before ? kmh : before) / 3.6f * ms / 1000.0f;
       mute_ = 0;
     } else if (ignition && (mute_ += ms) > MUTE_MS) {
-      loose_ = true;
+      knows_ = Knows::No;
     }
   }
-  // It has not moved since the last satellite position.
-  bool stands() const { return have_ && !loose_ && way_ < STAND_M; }
-  bool doubt() const { return have_ && far_; }
+  // It has not moved since the last satellite position, and we know that.
+  bool stands() const { return have_ && knows_ == Knows::Way && way_ < STAND_M; }
+  // Ask for estimates more often. Ends by itself when none come any more.
+  bool doubt(uint32_t now) const {
+    for (const Far& f : far_)
+      if (have_ && f.n && now - f.last < 600000) return true;
+    return false;
+  }
 
   // An estimate, distM away from the last satellite position. True: that position stays.
-  bool keep(uint32_t now, double distM, double accM, uint32_t fixAgeS) {
+  bool keep(uint32_t now, Source src, double distM, double accM, uint32_t fixAgeS) {
     if (!have_) return false;
     if (accM <= 0) accM = 3000;
-    if (distM <= accM) {
-      far_ = 0;
-      return true;  // no contradiction, and far more exact
-    }
-    if (loose_) return (fixAgeS < Aid::KEEP_S && way_ < STAND_M) || drop();
-    if (way_ >= STAND_M && acc_ + way_ > accM) return drop();
-    if (distM <= 3 * accM + 1000) {
-      far_ = 0;
+    Far& f = far_[src];
+    if (distM <= accM) {  // no contradiction, and the place is far more exact
+      f = Far();
+      if (accM <= EXACT_M) far_[0] = far_[1] = Far();
       return true;
     }
-    const bool same = far_ && fabs(distM - farM_) < 1 && now - farLast_ < SAME_MS;
-    if (!far_) farAt_ = now;
-    if (!same) {
-      if (far_ < 250) far_++;
-      farM_ = distM;
-      farLast_ = now;
+    if (knows_ == Knows::No) return (fixAgeS < Aid::KEEP_S && way_ < STAND_M) || drop();
+    if (way_ >= STAND_M && acc_ + way_ > accM) return drop();
+    if (distM <= (knows_ == Knows::Way ? 3 * accM + 1000 : 1.5 * accM + 300)) {
+      f = Far();
+      return true;
     }
-    return far_ < FAR_N || now - farAt_ < FAR_MS || drop();
+    const bool same = f.n && fabs(distM - f.m) < 1 && now - f.last < SAME_MS;
+    if (!f.n) f.since = now;
+    if (!same) {
+      if (f.n < 250) f.n++;
+      f.m = distM;
+      f.last = now;
+    }
+    return f.n < FAR_N || now - f.since < FAR_MS || drop();
   }
 
   // Over a restart of the tracker (RTC memory; a power loss ends it).
-  struct Kept { float acc, way; bool have, loose; };
-  Kept kept() const { return {acc_, way_, have_, loose_}; }
+  struct Kept { float acc, way; bool have; uint8_t knows; };
+  Kept kept() const { return {acc_, way_, have_, (uint8_t)knows_}; }
   void restore(const Kept& k) {
     acc_ = k.acc;
     way_ = k.way;
     have_ = k.have;
-    loose_ = k.loose;
+    knows_ = k.knows > 1 ? Knows::No : (Knows)k.knows;
   }
 
  private:
+  struct Far { double m = 0; uint32_t since = 0, last = 0; uint8_t n = 0; };
   bool drop() { return have_ = false; }
-  float acc_ = 0, way_ = 0;
-  double farM_ = 0;
-  uint32_t at_ = 0, mute_ = 0, farAt_ = 0, farLast_ = 0;
-  uint8_t far_ = 0;
-  bool have_ = false, loose_ = false;
+  Far far_[2];
+  float acc_ = 0, way_ = 0, kmh_ = 0;
+  uint32_t at_ = 0, mute_ = 0;
+  Knows knows_ = Knows::No;
+  bool have_ = false, started_ = false;
 };
 
 class UnderWay {

@@ -411,9 +411,9 @@ static void echoOf(Ua act, const char* text, char* code, char* in) {
 }
 
 static void ussdStep(AtChannel& at) {
-  uint32_t now = millis();
   Ussd u;
   { Lock l(s_mtx); u = s_ussd; }
+  const uint32_t now = millis();  // after the copy: a request queued in between must not look old
   char code[65], in[65];
   if (u.st == Us::Queued) {
     echoOf(u.act, u.text, code, in);
@@ -611,7 +611,9 @@ static bool ussdCommand(const std::string& id, const char* verb, const char* arg
   if (send && s_ussd.st == Us::Menu) { out = "a USSD menu is open - reply or cancel it first"; return false; }
   if (send && s_ussd.st != Us::Idle) { out = "ussd busy - another request is running"; return false; }
   if (!send && s_ussd.st != Us::Menu) { out = "no USSD menu open"; return false; }
-  if (const char* why = phonectl::ussdRefusal(net.phase == NetPhase::Attach || net.phase == NetPhase::Online, net.lastFailure)) {
+  if (const char* why = phonectl::ussdRefusal(net.phase == NetPhase::Attach || net.phase == NetPhase::Online,
+                                              // registering: the card was read, an old SIM failure is over
+                                              net.phase == NetPhase::Register && strstr(net.lastFailure, "SIM") ? "" : net.lastFailure)) {
     out = why;
     return false;
   }
@@ -628,8 +630,16 @@ static bool ussdCommand(const std::string& id, const char* verb, const char* arg
 
 bool ussdBusy() {
   Lock l(s_mtx);
-  return s_ussd.st == Us::Waiting || s_ussd.st == Us::Menu ||
-         (s_ussd.st == Us::Queued && millis() - s_ussd.queuedMs <= USSD_QUEUED_MS);
+  const uint32_t now = millis();
+  // The times are checked here too: step() does not get to them while the modem is being set up, and
+  // a conversation that is over must not keep the internet away.
+  const auto open = [now](uint32_t until) { return (int32_t)(now - until) < 10000; };
+  switch (s_ussd.st) {
+    case Us::Waiting: return open(s_ussd.deadline);
+    case Us::Menu: return open(s_ussd.menuUntil);
+    case Us::Queued: return now - s_ussd.queuedMs <= USSD_QUEUED_MS;
+    default: return false;
+  }
 }
 
 bool command(const std::string& id, const std::string& line, const std::string& args, std::string& out) {

@@ -165,7 +165,7 @@ class PlaceHold {
   static constexpr uint32_t SETTLE_MS = 15000;  // slow for this long = stands (car says nothing)
   static constexpr uint32_t AWAY_MS = 60000, AWAY_MAX_MS = 120000;  // elsewhere this long: believed
   static constexpr float FAR_M = 300;  // no reflection reaches that far for long
-  static constexpr uint8_t YOUNG = 5;
+  static constexpr uint8_t YOUNG = 5, UNSURE = 20;  // fixes the place is made of
   static double leaveM(float hdop) { return clamp(20.0 * hdop, 25, 100); }
   static double farM(float hdop) { return clamp(30.0 * hdop, 40, 150); }
 
@@ -181,10 +181,11 @@ class PlaceHold {
     if (now - last_ > GAP_MS) release();
     last_ = now;
     if (wheels == Wheels::Turning) {
+      liar_ = false;
       release();
       return false;
     }
-    const bool still = wheels == Wheels::Still, slow = kmh < moveKmh;
+    const bool still = wheels == Wheels::Still && !liar_, slow = kmh < moveKmh;
     if (!held_) {
       if (!slow && !still) return slow_ = false;
       if (!slow_) slowAt_ = now;
@@ -202,6 +203,7 @@ class PlaceHold {
       if (!run_) runM_ = d;
       if (run_ < 250) run_++;
       if (run_ >= (still ? 5 : 3) && d - runM_ > 5) {
+        if (still) liar_ = true;  // on a truck, or a sensor that always says 0: not held again at the next fix
         release();
         return false;
       }
@@ -216,15 +218,18 @@ class PlaceHold {
       if (!away_ || metresBetween(cLat_, cLon_, lat, lon) > farM(hdop)) {
         cLat_ = lat;
         cLon_ = lon;
-        cN_ = 1;
+        cN_ = cAll_ = 1;
         cAt_ = now;
       } else {
+        if (cAll_ < 250) cAll_++;
         mean(cLat_, cLon_, cN_, lat, lon, 8);  // it may still be rolling to its place
       }
       away_ = 1;
       const uint32_t slowly = still ? 2 : 1, same = now - cAt_;
       const uint32_t need = n_ < YOUNG ? 5000 : d > FAR_M ? 10000 : AWAY_MS * slowly;
-      if (cN_ >= 3 && same >= need) {  // it stands there now (or the first fixes were wrong)
+      // stopped during a reflection: the place is made of a few wrong fixes, and now more say otherwise
+      const bool outvoted = n_ < UNSURE && cAll_ > n_ && same >= 8000;
+      if (outvoted || (cN_ >= 3 && same >= need)) {  // it stands there now (or the first fixes were wrong)
         set(cLat_, cLon_, 3);
         away_ = run_ = 0;
       } else if (now - awayAt_ >= (d > FAR_M ? 20000 : AWAY_MAX_MS * slowly)) {  // nowhere for long: it moves
@@ -237,6 +242,7 @@ class PlaceHold {
     return true;
   }
   bool held() const { return held_; }
+  bool wheelsLie() const { return liar_; }  // said 0 km/h while it was clearly carried along
   bool away() const { return away_; }  // the newest fix contradicts the place
 
   // In how many ms to look again while something contradicts the place, 0 = no hurry. Bounded:
@@ -267,8 +273,8 @@ class PlaceHold {
   double lat_ = 0, lon_ = 0, cLat_ = 0, cLon_ = 0, runM_ = 0;
   uint32_t last_ = 0, slowAt_ = 0, awayAt_ = 0, cAt_ = 0, looksAt_ = 0;
   uint16_t n_ = 0, cN_ = 0;
-  uint8_t run_ = 0, away_ = 0, looks_ = 0;
-  bool held_ = false, slow_ = false;
+  uint8_t run_ = 0, away_ = 0, looks_ = 0, cAll_ = 0;
+  bool held_ = false, slow_ = false, liar_ = false;
 };
 
 class AntennaWatch {

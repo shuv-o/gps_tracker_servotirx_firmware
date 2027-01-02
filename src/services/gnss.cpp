@@ -56,7 +56,7 @@ static uint32_t keptCheck(const Aid::Kept& k) { return KEPT_MAGIC ^ k.noFixS ^ (
 // in a garage must not lose its place. Gone without power.
 struct KeptPlace { uint32_t magic; double lat, lon; uint32_t epoch; KeepPlace::Kept k; uint32_t check; };
 RTC_NOINIT_ATTR static KeptPlace s_keptPlace;
-static const uint32_t KEPT_PLACE_MAGIC = 0x6A1D0190;
+static const uint32_t KEPT_PLACE_MAGIC = 0x6A1D0191;
 static uint32_t placeCheck(const KeptPlace& p) {
   uint32_t h = KEPT_PLACE_MAGIC;
   const auto add = [&h](const void* d, size_t n) {
@@ -67,7 +67,7 @@ static uint32_t placeCheck(const KeptPlace& p) {
   add(&p.epoch, sizeof p.epoch);
   add(&p.k.acc, sizeof p.k.acc);
   add(&p.k.way, sizeof p.k.way);
-  const uint8_t flags = (p.k.have ? 1 : 0) | (p.k.loose ? 2 : 0);
+  const uint8_t flags = (p.k.have ? 1 : 0) | (uint8_t)(p.k.knows << 1);
   add(&flags, 1);
   return h;
 }
@@ -353,7 +353,7 @@ static bool driving() {
 
 // Does the last position stay although there is an estimate? Caller holds the lock, src = Last.
 static bool keepLast(uint32_t gnssAgeS, double distM, double accM) {
-  return !s_lastFromNet && s_keep.kept().have ? s_keep.keep(millis(), distM, accM, gnssAgeS)
+  return !s_lastFromNet && s_keep.kept().have ? s_keep.keep(millis(), KeepPlace::Tower, distM, accM, gnssAgeS)
                                               : Aid::keepLast(gnssAgeS, driving(), distM, accM);
 }
 
@@ -409,8 +409,7 @@ static void applyNet(const netloc::Result& r) {
   if (s_loc.valid && s_loc.src == LocSrc::Net && s_loc.lat == r.lat && s_loc.lon == r.lon) return;  // unchanged
   if (s_loc.valid && s_loc.src == LocSrc::Last && !s_lastFromNet) {
     const double d = haversineKm(s_loc.lat, s_loc.lon, r.lat, r.lon) * 1000.0;
-    if (d <= r.acc) return;
-    if (s_keep.kept().have && s_keep.keep(millis(), d, r.acc, noFixS(millis()))) return;  // KeepPlace (1.8.15)
+    if (s_keep.kept().have ? s_keep.keep(millis(), KeepPlace::Net, d, r.acc, noFixS(millis())) : d <= r.acc) return;
   }
   s_loc.valid = true;
   s_loc.src = LocSrc::Net;
@@ -585,7 +584,8 @@ void step(AtChannel& at, bool netOnline) {
       f.speedKmh = 0;
     }
     if (s_place.away() && !wasAway) CNT_INC(gnss_held);
-    s_keep.fix(f.hdop * 5.0f, s_loc.held || obdOk || (obd::ignitionReadable() && !obd::ignitionOn()));
+    const bool tells = !s_place.wheelsLie() && (obdOk || (obd::ignitionReadable() && (s_loc.held || !obd::ignitionOn())));
+    s_keep.fix(f.hdop * 5.0f, tells ? KeepPlace::Knows::Way : s_loc.held ? KeepPlace::Knows::Stood : KeepPlace::Knows::No);
     if (const uint32_t ms = s_place.lookAgainMs(now); ms && !power::fastGnss() && (int32_t)(s_nextPollMs - after(ms)) > 0)
       s_nextPollMs = after(ms);
     s_loc.valid = true;
@@ -639,7 +639,7 @@ void step(AtChannel& at, bool netOnline) {
     if (netloc::step(at, netOnline, noFix, way, nr)) applyNet(nr);
     else dropNet();
     if (netOnline && c.lbs_after_s && noFix >= (uint32_t)c.lbs_after_s &&
-        (!s_lastLbsMs || now - s_lastLbsMs > Aid::estimateEveryS(way || s_keep.doubt()) * 1000UL))
+        (!s_lastLbsMs || now - s_lastLbsMs > Aid::estimateEveryS(way || s_keep.doubt(now)) * 1000UL))
       tryLbs(at);
     // Wi-Fi access points as a location hint (basements: ~20-100 m, the browser resolves them)
     wifiloc::step(false, noFix, 0, 0, 0, obd::state() == obd::State::IgnOff, way);

@@ -143,6 +143,8 @@ static void testFilter() {
 
 static void testKeepPlace() {
   using K = gnss::KeepPlace;
+  const auto Way = K::Knows::Way, Stood = K::Knows::Stood, No = K::Knows::No;
+  const auto LBS = K::Tower, NET = K::Net;
   // minutes of driving, one look every 2 s
   auto drive = [](K& k, uint32_t& t, uint32_t s, bool ok, float kmh, bool ign) {
     for (uint32_t i = 0; i < s; i += 2) k.drive(t += 2000, ok, kmh, ign);
@@ -150,81 +152,125 @@ static void testKeepPlace() {
   {  // three days in a garage, a tower estimate every 5 min, up to 2 km off
     K k;
     uint32_t t = 1000;
-    k.fix(5, true);
+    k.fix(5, Way);
     bool ok = true;
     for (int i = 0; i < 3 * 288; i++) {
       for (int j = 0; j < 10; j++) k.drive(t += 30000, false, 0, false);
-      ok &= k.keep(t, 400 + i % 9 * 200, 550, i * 300);
+      ok &= k.keep(t, LBS, 400 + i % 9 * 200, 550, i * 300);
     }
     check(ok && k.stands(), "parked: the last satellite position stays");
     ok = true;
-    for (int i = 0; i < 200; i++) ok &= k.keep(t += 60000, i % 3 ? 9000 + i * 40 : 300, 550, 90000);
+    for (int i = 0; i < 200; i++) ok &= k.keep(t += 60000, LBS, i % 3 ? 9000 + i * 40 : 300, 550, 90000);
     check(ok, "far towers now and then do not end it");
     const K::Kept saved = k.kept();
     K r;
     r.restore(saved);
-    check(r.stands() && r.keep(1000, 1500, 550, 90000), "over a restart");
+    check(r.stands() && r.keep(1000, LBS, 1500, 550, 90000), "over a restart");
   }
   {  // towed away while nothing is received
     K k;
     uint32_t t = 1000;
-    k.fix(5, true);
-    check(k.keep(t, 6000, 800, 900) && k.doubt(), "one estimate is not believed");
-    check(k.keep(t += 60000, 7500, 800, 960), "two");
-    check(!k.keep(t += 60000, 9000, 800, 1020) && !k.stands(), "three over 2 min are");
+    k.fix(5, Way);
+    check(k.keep(t, LBS, 6000, 800, 900) && k.doubt(t), "one estimate is not believed");
+    check(k.keep(t += 60000, LBS, 7500, 800, 960), "two");
+    check(!k.keep(t += 60000, LBS, 9000, 800, 1020) && !k.stands(), "three over 2 min are");
   }
   {  // a service that gives one wrong answer again and again
     K k;
     uint32_t t = 1000;
-    k.fix(5, true);
+    k.fix(5, Way);
     bool ok = true;
-    for (int i = 0; i < 250; i++) ok &= k.keep(t += 2000, 50000, 100, 900);
+    for (int i = 0; i < 250; i++) ok &= k.keep(t += 2000, LBS, 50000, 100, 900);
     check(ok, "the same answer counts once in 5 min");
   }
   {  // drives into a garage: 200 m after the last position
     K k;
     uint32_t t = 1000;
-    k.fix(5, true);
+    k.fix(5, Way);
     k.drive(t, true, 12, true);
     drive(k, t, 60, true, 12, true);
     check(!k.stands(), "it drove");
-    check(k.keep(t, 900, 550, 4000), "better than a tower for hours");
-    check(!k.keep(t, 150, 40, 4000), "but not than Wi-Fi");
+    check(k.keep(t, LBS, 900, 550, 4000), "better than a tower for hours");
+    check(!k.keep(t, LBS, 150, 40, 4000), "but not than Wi-Fi");
   }
   {  // drives on without satellites
     K k;
     uint32_t t = 1000;
-    k.fix(5, true);
+    k.fix(5, Way);
     k.drive(t, true, 50, true);
     drive(k, t, 120, true, 50, true);
-    check(!k.keep(t, 1600, 550, 120), "1.7 km later the tower knows better");
+    check(!k.keep(t, LBS, 1600, 550, 120), "1.7 km later the tower knows better");
     K s;
-    s.fix(5, true);
+    s.fix(5, Way);
     s.drive(t, true, 50, true);
     drive(s, t, 120, true, 50, true);
-    check(s.keep(t, 400, 550, 120), "unless it contains the place");
+    check(s.keep(t, LBS, 400, 550, 120), "unless it contains the place");
   }
   {  // a car that does not tell its speed
     K k;
-    k.fix(5, false);
-    check(k.keep(1000, 900, 550, 300) && !k.stands(), "10 min as before");
-    check(!k.keep(1000, 900, 550, 700), "then the estimate");
+    k.fix(5, No);
+    check(k.keep(1000, LBS, 900, 550, 300) && !k.stands(), "10 min as before");
+    check(!k.keep(1000, LBS, 900, 550, 700), "then the estimate");
     K m;
     uint32_t t = 1000;
-    m.fix(5, true);
+    m.fix(5, Way);
     drive(m, t, 100, false, 0, true);
     check(m.stands(), "a short gap in its answers");
     drive(m, t, 60, false, 0, true);
-    check(!m.stands() && !m.keep(t, 900, 550, 700), "engine on without a speed: not sure");
+    check(!m.stands() && !m.keep(t, LBS, 900, 550, 700), "engine on without a speed: not sure");
   }
   {
     K k;
-    check(!k.keep(1000, 1, 1, 0) && !k.stands(), "nothing known yet");
-    k.fix(5, true);
-    check(k.keep(1000, 2900, 0, 700), "estimate without an accuracy");
+    check(!k.keep(1000, LBS, 1, 1, 0) && !k.stands(), "nothing known yet");
+    k.fix(5, Way);
+    check(k.keep(1000, LBS, 2900, 0, 700), "estimate without an accuracy");
     k.drive(0xFFFFFF00u, true, 100, true);
     k.drive(0x00000100u, true, 100, true);
     check(k.stands(), "clock wrap");
+  }
+  {  // towed 6 km; the second service knows the area only roughly and repeats its answer
+    K k;
+    uint32_t t = 1000;
+    k.fix(5, Way);
+    bool ok = true;
+    for (int i = 0; i < 200 && ok; i++) {
+      ok = k.keep(t += 2000, NET, 6000, 2000, 900);
+      if (ok && i % 30 == 0) ok = k.keep(t, LBS, 6000 + i, 500, 900);
+    }
+    check(!ok && t < 200000, "a rough answer does not hide the move");
+  }
+  {  // Wi-Fi knows the garage, a tower is wrong again and again
+    K k;
+    uint32_t t = 1000;
+    k.fix(5, Way);
+    bool ok = true;
+    for (int i = 0; i < 500; i++) {
+      ok &= k.keep(t += 30000, NET, 40, 60, 900);
+      if (i % 4 == 0) ok &= k.keep(t, LBS, 3000 + i % 8 * 50, 500, 900);
+    }
+    check(ok && k.stands(), "an exact answer that fits clears the doubt");
+    check(!k.doubt(t + 700000), "doubt ends by itself");
+  }
+  {  // a car that never answers: parked, then driven off without satellites
+    K k;
+    uint32_t t = 1000;
+    k.fix(5, Stood);
+    check(!k.stands(), "never says that it has not moved");
+    check(k.keep(t, LBS, 900, 550, 90000), "parked: an estimate nearby changes nothing");
+    check(k.keep(t += 60000, LBS, 1500, 550, 90000) && k.keep(t += 60000, LBS, 1600, 550, 90000), "not at once");
+    check(!k.keep(t += 60000, LBS, 1700, 550, 90000), "1.5 km away for 2 min is believed");
+    const K::Kept saved = k.kept();
+    K r;
+    r.restore(saved);
+    check(!r.stands(), "nor after a restart");
+  }
+  {  // the modem keeps the task busy for more than a minute at a time
+    K k;
+    uint32_t t = 1000;
+    k.fix(5, Way);
+    k.drive(t, true, 60, true);
+    for (int i = 0; i < 4; i++) k.drive(t += 65000, true, 60, true);
+    check(!k.stands() && !k.keep(t, LBS, 4300, 1500, 300), "that way counts");
   }
 }
 
@@ -294,6 +340,25 @@ static void testPlaceHold() {
     double x = 0;
     for (held = true; held && s < 300; s++) feed(p, s, x += 11, 40, W::Still, false);
     check(s - 160 <= 12, "carried away");
+  }
+  {  // the same, for minutes, with a sensor that always says 0
+    P p;
+    settle(p, W::Still, false);
+    int heldN = 0;
+    double x = 0;
+    for (uint32_t s = 160; s < 460; s++) {
+      feed(p, s, x += 22, 80, W::Still, false);
+      heldN += held;
+    }
+    check(heldN < 15 && p.wheelsLie(), "not held again and again");
+    feed(p, 461, x, 30, W::Turning, false);
+    check(!p.wheelsLie(), "believed again once it says something else");
+  }
+  {  // stopped during a reflection of 10 s
+    P p;
+    double la = 0;
+    for (uint32_t s = 100; s < 130; s++) la = feed(p, s, s < 110 ? 90 : 0, 0, W::Still, false);
+    check(held && off(la, 0) < 1, "the wrong place is corrected within 20 s");
   }
   {  // carried 800 m while nothing was received
     P p;
