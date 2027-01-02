@@ -818,7 +818,11 @@ static void netStep() {
     case NetPhase::Sync:     phaseSync(); break;
     case NetPhase::Sim:      phaseSim(); break;
     case NetPhase::Register: phaseRegister(); break;
-    case NetPhase::Attach:   phaseAttach(); break;
+    case NetPhase::Attach:
+      // the SIM is registered, only the internet is missing: a balance code goes first (1.8.13).
+      // Attaching blocks the modem for minutes and its recovery restarts it.
+      if (!phone::ussdBusy()) phaseAttach();
+      break;
     case NetPhase::Online:   phaseOnline(); break;
     case NetPhase::Recover:  setPhase(NetPhase::Sync); break;
   }
@@ -1041,6 +1045,7 @@ bool exec(Job job, uint32_t timeoutMs) {
 
 void dataFailure(const char* why, uint32_t fails) {
   if (!s_rat.probing() && !netlogic::checkNet(fails, s_level > 0)) return;
+  if (phone::ussdBusy()) return;  // not in the middle of a code; the next failure tells again
   strlcpy(s_dataFailWhy, why, sizeof s_dataFailWhy);
   f_dataFailure = true;
 }

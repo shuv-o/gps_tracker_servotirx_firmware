@@ -509,6 +509,14 @@ bool validUssdCode(const char* s) {
   return true;
 }
 
+const char* ussdRefusal(bool registered, const char* lastFailure) {
+  if (registered) return nullptr;
+  if (!lastFailure) lastFailure = "";
+  if (strstr(lastFailure, "SIM")) return "SIM card not ready";
+  if (strstr(lastFailure, "denied")) return "SIM refused by the operator";
+  return "no mobile network";
+}
+
 bool validUssdReply(const char* s) {
   size_t n = s ? strlen(s) : 0;
   if (n < 1 || n > 64) return false;

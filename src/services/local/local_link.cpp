@@ -93,8 +93,11 @@ static void transportDrop(Transport t) {
 }
 
 // ------------------------------------------------------------------ bus tap
+// sms, call, ussd since 1.8.13 (ready.caps.msgs): without them an app beside a tracker without
+// internet could dial a code but never see the answer. Same readers as in the cloud: the group.
 static bool forwarded(const char* type) {
-  static const char* const T[] = {"loc", "obd", "dtc", "event", "info", "alert", "diag", "units", "status", "health"};
+  static const char* const T[] = {"loc",  "obd",   "dtc",    "event",  "info", "alert", "diag",
+                                  "units", "status", "health", "sms",    "call", "ussd"};
   for (const char* x : T)
     if (!strcmp(type, x)) return true;
   return false;
@@ -241,6 +244,7 @@ static void onReady(Slot& s) {
   caps["wifi"] = true;
   caps["hist"] = true;  // since 1.6.0: "hist" below
   caps["fw"] = true;    // since 1.8.2: "fw" below
+  caps["msgs"] = true;  // since 1.8.13: sms, call and ussd are forwarded too
   obd::State st = obd::state();
   caps["obd"] = st != obd::State::Disabled && st != obd::State::NoChip;
   JsonObject live = d["live"].to<JsonObject>();

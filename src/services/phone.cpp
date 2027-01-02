@@ -65,7 +65,7 @@ struct Ussd {
   Ua act = Ua::Send;
   char req[65] = "";   // command id of the request being served (echoed as "req")
   char text[65] = "";  // code / reply to dial
-  uint32_t deadline = 0, menuUntil = 0;
+  uint32_t deadline = 0, menuUntil = 0, queuedMs = 0;
 };
 static Ussd s_ussd;
 static bool s_ucs2 = false;  // AT+CSCS="UCS2" in effect (cellular task only)
@@ -76,6 +76,9 @@ static bool s_dialUcs2 = false;
 static bool s_cusdHave = false;
 static int s_cusdM = 0, s_cusdDcs = -1;
 static std::string s_cusdStr;
+// A request that could not be dialled for so long (modem busy or restarting) is given up: a
+// code dialled much later, when nobody waits for it any more, could still spend credit.
+static constexpr uint32_t USSD_QUEUED_MS = 75000;
 static constexpr uint32_t USSD_MENU_MS = 170000;  // networks end an idle menu after ~3 min
 static uint32_t s_ussdTx = 0;
 
@@ -422,6 +425,12 @@ static void ussdStep(AtChannel& at) {
       publishUssd(u.req, "cancel", "cancelled", nullptr, nullptr, nullptr, nullptr);
       return;
     }
+    if (now - u.queuedMs > USSD_QUEUED_MS) {
+      { Lock l(s_mtx); s_ussd.st = Us::Idle; }
+      publishUssd(u.req, ussdAct(u.act), "error", code[0] ? code : nullptr, in[0] ? in : nullptr, nullptr,
+                  "not sent, no mobile network in time");
+      return;
+    }
     AtResp r;
     char err[64] = "", err2[64];
     At res = ussdDial(at, u.text, s_dialUcs2, r, err, sizeof err);
@@ -579,11 +588,16 @@ void eraseAll() {
 }
 
 static bool ussdCommand(const std::string& id, const char* verb, const char* arg, std::string& out) {
+  NetInfo net;
+  cell::snapshot(net);
   Lock l(s_mtx);
+  // a request nobody took (no SIM) must not block the next one; step() does not run then
+  if (s_ussd.st == Us::Queued && millis() - s_ussd.queuedMs > USSD_QUEUED_MS) s_ussd.st = Us::Idle;
   if (!strcmp(verb, "cancel")) {
     if (s_ussd.st == Us::Idle) { out = "no USSD session"; return false; }
     s_ussd.act = Ua::Cancel;
     s_ussd.st = Us::Queued;
+    s_ussd.queuedMs = millis();
     strncpy(s_ussd.req, id.c_str(), sizeof s_ussd.req - 1);
     out = "ussd cancel queued";
     return true;
@@ -597,14 +611,25 @@ static bool ussdCommand(const std::string& id, const char* verb, const char* arg
   if (send && s_ussd.st == Us::Menu) { out = "a USSD menu is open - reply or cancel it first"; return false; }
   if (send && s_ussd.st != Us::Idle) { out = "ussd busy - another request is running"; return false; }
   if (!send && s_ussd.st != Us::Menu) { out = "no USSD menu open"; return false; }
+  if (const char* why = phonectl::ussdRefusal(net.phase == NetPhase::Attach || net.phase == NetPhase::Online, net.lastFailure)) {
+    out = why;
+    return false;
+  }
   s_ussd.act = send ? Ua::Send : Ua::Reply;
   strncpy(s_ussd.text, arg, sizeof s_ussd.text - 1);
   s_ussd.text[sizeof s_ussd.text - 1] = 0;
   strncpy(s_ussd.req, id.c_str(), sizeof s_ussd.req - 1);
   s_ussd.req[sizeof s_ussd.req - 1] = 0;
   s_ussd.st = Us::Queued;
+  s_ussd.queuedMs = millis();
   out = "ussd queued";
   return true;
+}
+
+bool ussdBusy() {
+  Lock l(s_mtx);
+  return s_ussd.st == Us::Waiting || s_ussd.st == Us::Menu ||
+         (s_ussd.st == Us::Queued && millis() - s_ussd.queuedMs <= USSD_QUEUED_MS);
 }
 
 bool command(const std::string& id, const std::string& line, const std::string& args, std::string& out) {

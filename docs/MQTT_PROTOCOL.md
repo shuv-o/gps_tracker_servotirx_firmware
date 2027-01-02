@@ -581,6 +581,13 @@ the network's answer follows as a sealed
 | `text` | the network's text, UTF-8 (`\n` between menu lines) |
 | `err` | reason for `error` / `timeout` |
 
+**Without internet (since 1.8.13).** USSD needs a registered SIM, not a data package. Over the direct
+link (webportal E2EE_PROTOCOL §14) the command works without the server, and the answer is forwarded
+to the app there, like `e2e/sms` and `e2e/call` (`ready.caps.msgs`). Without registration the command
+is refused at once: `SIM card not ready`, `SIM refused by the operator` or `no mobile network`. While
+a code runs or a menu is open, the tracker does not attach again or restart the modem for the missing
+internet. A request that could not be dialled within 75 s is given up (`error`), never dialled later.
+
 One session at a time (the modem cannot run two). Since 1.5.1 a code is dialled as plain text
 (`AT+CSCS="IRA"`; the lines of a menu are joined until the closing quote). If the modem or
 the network refuses it (`+CME ERROR`), the same code is tried once more as UCS2 hex, and the

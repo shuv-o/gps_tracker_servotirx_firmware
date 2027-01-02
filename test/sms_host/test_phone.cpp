@@ -381,6 +381,12 @@ static void testCusd() {
   CHECK(validUssdCode("*123#") && validUssdCode("*247#") && validUssdCode("*121*3*1#"));
   CHECK(!validUssdCode("*123") && !validUssdCode("#") && !validUssdCode("*12\"3#") && !validUssdCode(""));
   CHECK(!validUssdCode("*1234567890123456789012345678901#"));  // 33 chars
+  // no internet is no reason (1.8.13); no network is
+  CHECK(ussdRefusal(true, "no IP address (APN / data plan?)") == nullptr && ussdRefusal(true, "SIM not inserted") == nullptr);
+  CHECK(!strcmp(ussdRefusal(false, "+CME ERROR: SIM not inserted"), "SIM card not ready"));
+  CHECK(!strcmp(ussdRefusal(false, "registration denied"), "SIM refused by the operator"));
+  CHECK(!strcmp(ussdRefusal(false, "registration timeout"), "no mobile network"));
+  CHECK(!strcmp(ussdRefusal(false, nullptr), "no mobile network"));
   CHECK(validUssdReply("1") && validUssdReply("Yes please") && validUssdReply("12345"));
   CHECK(!validUssdReply("") && !validUssdReply("a\"b") && !validUssdReply("a\nb"));
   CHECK(!validUssdReply(std::string(65, '1').c_str()));

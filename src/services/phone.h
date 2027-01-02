@@ -46,6 +46,9 @@ void begin();
 // E2EE commands "phone set|get|clear" and "ussd send <code>|reply <text>|cancel" (class
 // already checked by the caller). Never blocks: USSD is queued, its answer is e2e/ussd.
 bool command(const std::string& id, const std::string& line, const std::string& args, std::string& out);
+// A code is being dialled or a menu is open (4 min at most): without internet the network task
+// must not restart the modem in the middle of it.
+bool ussdBusy();
 // Alert record raised on the device (alerts.cpp emit): SMS it if the owner chose this kind.
 void notifyAlert(const char* alertJson);
 // E2EE factory reset: settings belong to the previous owner.

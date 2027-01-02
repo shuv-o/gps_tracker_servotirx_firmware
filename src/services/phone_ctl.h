@@ -170,5 +170,8 @@ void cusdText(const std::string& raw, int dcs, bool hexMode, std::string& out);
 bool validUssdCode(const char* s);
 // Menu replies: 1..64 printable ASCII without quotes.
 bool validUssdReply(const char* s);
+// Why a code cannot be dialled now, null = it can. USSD needs the network but no internet, so
+// a registered SIM without data (`registered`) is fine. `lastFailure` = NetInfo::lastFailure.
+const char* ussdRefusal(bool registered, const char* lastFailure);
 
 }  // namespace phonectl
