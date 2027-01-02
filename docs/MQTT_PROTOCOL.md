@@ -148,6 +148,10 @@ left its place (60 m, more with poor accuracy): until then `spd` is 0 and `mv` f
 `ign` is absent since 1.8.3 when this car never answers (`obd.reply` in `info`: `none`,
 `refused`, `no_can`): its ignition can not be read. Older firmware sends `false` there, also
 while driving, so clients find trips by movement when no position of the time range says `true`.
+`fix_ts` = when the vehicle was at this place, `ts` = when the message was made. The two differ while
+the tracker keeps its last place for some seconds (a doubtful fix is checked first: `gnss` with an
+older `fix_ts`), and for `net` / `lbs`, where `fix_ts` is the time of the estimate. Clients work out
+speed, jumps and age from `fix_ts`, never from `ts`.
 `src` = location source, best first:
 
 | src | meaning |
@@ -202,7 +206,7 @@ asks itself, over the modem's HTTPS, and seals only the result:
 | when | after `geo_after_s` (60, 0 = off) without a fix – the Wi-Fi scan (30 s) has run by then |
 | request | `POST geo_url` (default `https://api.beacondb.net/v1/geolocate`, MLS/Ichnaea geolocate API; `""` = off): `considerIp:false`, `fallbacks:{ipf:false,lacf:true}`, the serving cell (`cellTowers`) and the no-fix Wi-Fi scan if ≥ 2 APs (`wifiAccessPoints`). `User-Agent: Servotrix-Tracker/<fw>`, no IMEI or other identifier. **Changing `geo_url` (since 1.4.1)** is an admin command accepted only as an E2EE command (org signer) or on the USB console - never from plaintext MQTT, paired or not: it decides where location-equivalent data goes |
 | answer | `200 {"location":{"lat","lng"},"accuracy"}` → `src:"net"`, `lat`/`lon`/`acc` (≥ 10 m; > 50 km rejected). `404` = not found |
-| one request per place | same serving cell and ≥ half of the APs in common = same place: the answer stands, no new request (a parked car costs one). Returning to an answered place reuses its answer. A new place is asked at most every `geo_every_s` (300 s); not found: same place again after 1 h; failures (no data, TLS, 5xx, garbage) back off `geo_every_s`·2ⁿ up to 1 h |
+| one request per place | same serving cell and ≥ half of the APs in common = same place: the answer stands, no new request (a parked car costs one). Returning to an answered place reuses its answer. A new place is asked at most every `geo_every_s` (300 s); not found: same place again after 1 h; failures (no data, TLS, 5xx, garbage) back off `geo_every_s`·2ⁿ up to 1 h. Under way (the car's own speed in the last 3 min; since 1.8.1 only at the moment of the question) a new place is asked every 60 s, and since 1.8.12 the Wi-Fi is scanned every 45 s and failures wait 5 min at most |
 | best position | the answer does not replace the last GNSS point when its accuracy circle contains that point (the car has most likely not moved: the point is more precise – stays `last`); LBS never replaces a `net` position |
 | place changed, no answer | the `net` position becomes `last` with `"last_src":"net"` (coordinates kept, `age` grows) – the browser then resolves the hints itself, and never learns Wi-Fi from such a point |
 

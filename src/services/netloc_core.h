@@ -22,6 +22,7 @@ namespace netloc {
 constexpr size_t BODY_MAX = 1024;       // request: 1 cell + 8 APs ~ 650 bytes
 constexpr size_t RESP_MAX = 512;        // response is ~80 bytes; anything larger is not ours
 constexpr uint32_t BACKOFF_MAX_S = 3600;
+constexpr uint32_t DRIVE_BACKOFF_MAX_S = 300;  // under way without satellites (1.8.12): a dead spot is soon behind
 constexpr float ACC_MIN_M = 10;         // answers claiming better than this are clamped
 constexpr float ACC_MAX_M = 50000;      // coarser than this is useless for a vehicle -> rejected
 
@@ -79,8 +80,8 @@ struct Schedule {
   uint32_t lastS;    // uptime s of the last query
   uint8_t fails;     // consecutive Failed outcomes
 };
-bool due(const Schedule& s, const Env& now, uint32_t nowS, uint32_t everyS);
-uint32_t backoffS(uint8_t fails, uint32_t everyS);
+bool due(const Schedule& s, const Env& now, uint32_t nowS, uint32_t everyS, uint32_t maxBackoffS = BACKOFF_MAX_S);
+uint32_t backoffS(uint8_t fails, uint32_t everyS, uint32_t maxS = BACKOFF_MAX_S);
 void record(Schedule& s, const Env& env, uint32_t nowS, Outcome o);
 
 }  // namespace netloc

@@ -30,7 +30,7 @@ namespace netloc {
 // Cellular task, no GNSS fix for noFixSec. Queries when due (blocking HTTPS, ~2-10 s on
 // LTE, up to ~2 min on 2G). Returns true and fills out when a position for the current
 // place is known (fresh answer, or the cached answer for the same place).
-bool step(AtChannel& at, bool netOnline, uint32_t noFixSec, Result& out);
+bool step(AtChannel& at, bool netOnline, uint32_t noFixSec, bool underWay, Result& out);
 // Console `gps net`: query now regardless of the schedule. Returns the outcome; on
 // Answered, out holds the position.
 Outcome queryNow(AtChannel& at, Result& out);

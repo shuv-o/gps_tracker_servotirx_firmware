@@ -107,14 +107,14 @@ Parse parseResponse(int status, const char* body, size_t len, Result& out) {
   return Parse::Ok;
 }
 
-uint32_t backoffS(uint8_t fails, uint32_t everyS) {
+uint32_t backoffS(uint8_t fails, uint32_t everyS, uint32_t maxS) {
   if (!fails) return everyS;
   uint64_t v = everyS;
-  for (uint8_t i = 1; i < fails && v < BACKOFF_MAX_S; i++) v *= 2;
-  return v > BACKOFF_MAX_S ? BACKOFF_MAX_S : (uint32_t)v;
+  for (uint8_t i = 1; i < fails && v < maxS; i++) v *= 2;
+  return v > maxS ? maxS : (uint32_t)v;
 }
 
-bool due(const Schedule& s, const Env& now, uint32_t nowS, uint32_t everyS) {
+bool due(const Schedule& s, const Env& now, uint32_t nowS, uint32_t everyS, uint32_t maxBackoffS) {
   if (!everyS || !hasHints(now)) return false;
   if (!s.asked) return true;
   uint32_t since = nowS - s.lastS;
@@ -122,7 +122,7 @@ bool due(const Schedule& s, const Env& now, uint32_t nowS, uint32_t everyS) {
   switch (s.last) {
     case Outcome::Answered: return !same && since >= everyS;
     case Outcome::NotFound: return since >= (same ? BACKOFF_MAX_S : everyS);
-    case Outcome::Failed:   return since >= backoffS(s.fails, everyS);
+    case Outcome::Failed:   return since >= backoffS(s.fails, everyS, maxBackoffS);
   }
   return false;
 }

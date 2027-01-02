@@ -126,6 +126,11 @@ int main() {
   CHECK(s.fails == 2 && !due(s, there, 1500, 300) && due(s, there, 1600, 300));  // backoff for any place
   record(s, here, 1600, Outcome::Answered);
   CHECK(s.fails == 0);
+  // under way: a failure never waits longer than 5 min
+  CHECK(backoffS(9, 60, DRIVE_BACKOFF_MAX_S) == DRIVE_BACKOFF_MAX_S && backoffS(2, 60, DRIVE_BACKOFF_MAX_S) == 120);
+  Schedule f{};
+  for (int i = 0; i < 6; i++) record(f, here, 1000, Outcome::Failed);
+  CHECK(!due(f, here, 1300, 60) && due(f, here, 1300, 60, DRIVE_BACKOFF_MAX_S));
   // uptime wrap does not stall the schedule
   Schedule w{};
   record(w, here, 0xFFFFFF00u, Outcome::Failed);

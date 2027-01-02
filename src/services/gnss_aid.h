@@ -23,6 +23,11 @@
 //    22-26 on that antenna, so a healthy receiver has one by then. Parked, 5 min of good signals
 //    are enough instead of 10. And a restart of the tracker no longer starts the waiting again
 //    (the receiver runs on in the modem): kept() / restore();
+//  - since 1.8.12 (drive of 2027-01-02: 12 min without a position after a night in a garage, with 3-4
+//    satellites at C/N0 18-24, so no rule above applied): when the engine goes on and there was no
+//    fix for START_NOFIX_S, the receiver is cold started at once, if the tracker is online to download
+//    fresh assistance data right after it. What it knew is too old to help, so little is lost. And
+//    while the engine is on, fewer and weaker satellites count as heard;
 //  - a failed download is tried again after 5, 10, 20 ... 120 min instead of 2 h.
 #include <stdint.h>
 
@@ -43,10 +48,12 @@ class Aid {
   static constexpr uint8_t KEEP_SATS = 4, KEEP_CN0 = 25;       // enough to go on once it began
   static constexpr uint32_t DRIVE_STUCK_MS = 5 * 60000UL;      // moving time without a fix
   static constexpr uint32_t DRIVE_NOFIX_S = 15 * 60;           // and no fix for this long (no tunnel)
-  static constexpr uint8_t HEARD_SATS = 5, HEARD_CN0 = 22;
+  static constexpr uint8_t HEARD_SATS = 4, HEARD_CN0 = 18;  // until 1.8.11: 5, 22
   static constexpr uint32_t HEARD_MS = 2 * 60000UL;            // heard this long with the engine on
   static constexpr uint32_t HEARD_NOFIX_S = 10 * 60;           // and no fix for this long
   static constexpr uint32_t DRIVE_COLD_MS = 3600000UL;         // between two cold starts with the engine on
+  static constexpr uint32_t START_NOFIX_S = 2 * 3600;          // engine on after this long without a fix
+  static constexpr uint32_t START_AGAIN_MS = 15 * 60000UL;     // that one did not help (still inside)
 
   // Every poll. True: download now (the caller reports back with downloaded()).
   bool wantAgps(uint32_t now, bool fix, uint32_t noFixS, uint32_t afterS, bool online, bool ignition) {
@@ -84,16 +91,19 @@ class Aid {
   // Every poll without a fix: how long the vehicle has been moving (stops do not count), and
   // since when its engine is on.
   void drive(uint32_t now, bool driving, uint32_t noFixS, bool ignition) {
-    if (ignition && !engine_) engineAt_ = now;
+    if (ignition && !engine_) { engineAt_ = now; start_ = true; }
+    if (!ignition) start_ = false;
     engine_ = ignition;
     if (driving && drove_ && now - droveAt_ <= SKY_GAP_MS) droveMs_ += now - droveAt_;
     drove_ = driving;
     droveAt_ = now;
     noFixS_ = noFixS;
   }
-  void gotFix() { good_.on = heard_.on = drove_ = engine_ = false; droveMs_ = noFixS_ = 0; }
-  bool wantCold(uint32_t now) const {
-    if (!colds_ || now - coldAt_ >= DRIVE_COLD_MS) {
+  void gotFix() { good_.on = heard_.on = drove_ = engine_ = start_ = false; droveMs_ = noFixS_ = 0; }
+  // online: assistance data can be downloaded right after it.
+  bool wantCold(uint32_t now, bool online) const {
+    if (wantStart(now, online)) return true;
+    if (!colds_ || now - coldAt_ >= (startCold_ ? START_AGAIN_MS : DRIVE_COLD_MS)) {
       if (droveMs_ >= DRIVE_STUCK_MS && noFixS_ >= DRIVE_NOFIX_S) return true;
       if (engine_ && now - engineAt_ >= HEARD_MS && heard_.ms(now) >= HEARD_MS && noFixS_ >= HEARD_NOFIX_S) return true;
     }
@@ -116,6 +126,8 @@ class Aid {
   }
   // Cold started (also by a command): what was downloaded is gone.
   void coldStarted(uint32_t now) {
+    startCold_ = wantStart(now, true);
+    start_ = false;
     coldAt_ = now;
     colds_ = true;
     good_.on = heard_.on = false;
@@ -125,6 +137,10 @@ class Aid {
   }
 
  private:
+  // The first cold start of a drive. Not after one in the last hour (engine on and off again).
+  bool wantStart(uint32_t now, bool online) const {
+    return start_ && online && noFixS_ >= START_NOFIX_S && (!colds_ || now - coldAt_ >= DRIVE_COLD_MS);
+  }
   // How long samples have been good on end. One bad sample is forgiven, two are not.
   struct Streak {
     uint32_t since = 0, last = 0;
@@ -151,6 +167,25 @@ class Aid {
   uint32_t droveAt_ = 0, droveMs_ = 0, noFixS_ = 0;
   uint8_t fails_ = 0;
   bool have_ = false, colds_ = false, engine_ = false, ign_ = false, drive_ = false, drove_ = false;
+  bool start_ = false;      // the engine went on and no fix since
+  bool startCold_ = false;  // the last cold start was the one at the start of a drive
+};
+
+// Under way: the wheels turned in the last KEEP_MS. A red light does not end it, so estimates of the
+// place are renewed every minute in stop-and-go traffic too (1.8.12; until then a car that stood at
+// the moment of the question waited 5 min).
+class UnderWay {
+ public:
+  static constexpr uint32_t KEEP_MS = 180000;
+  bool feed(uint32_t now, bool driving) {
+    if (driving) { on_ = true; at_ = now; }
+    else if (on_ && now - at_ > KEEP_MS) on_ = false;
+    return on_;
+  }
+
+ private:
+  uint32_t at_ = 0;
+  bool on_ = false;
 };
 
 }  // namespace gnss

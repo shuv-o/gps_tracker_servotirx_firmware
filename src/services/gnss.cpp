@@ -553,7 +553,11 @@ void step(AtChannel& at, bool netOnline) {
   // ---- fallbacks while there is no fix
   const uint32_t noFix = fix ? 0 : noFixS(now);
   const Config& c = cfg();
+  static UnderWay s_way;
+  const bool way = s_way.feed(now, driving());
   if (!fix) s_aid.drive(now, driving(), noFix, obd::ignitionOn());
+  // before the download below: a cold start erases what it brought
+  if (!fix && s_aid.wantCold(now, netOnline)) restart(at, "cold");  // engine stuck (gnss_aid.h)
   s_kept.k = s_aid.kept(now, noFix);
   s_kept.check = keptCheck(s_kept.k);
   s_kept.magic = KEPT_MAGIC;
@@ -561,14 +565,13 @@ void step(AtChannel& at, bool netOnline) {
   if (!fix) {
     // position from cell + Wi-Fi, asked by the tracker itself (needs the Wi-Fi scan: after it)
     netloc::Result nr{};
-    if (netloc::step(at, netOnline, noFix, nr)) applyNet(nr);
+    if (netloc::step(at, netOnline, noFix, way, nr)) applyNet(nr);
     else dropNet();
     if (netOnline && c.lbs_after_s && noFix >= (uint32_t)c.lbs_after_s &&
-        (!s_lastLbsMs || now - s_lastLbsMs > Aid::estimateEveryS(driving()) * 1000UL))
+        (!s_lastLbsMs || now - s_lastLbsMs > Aid::estimateEveryS(way) * 1000UL))
       tryLbs(at);
-    if (s_aid.wantCold(millis())) restart(at, "cold");  // engine stuck (gnss_aid.h)
     // Wi-Fi access points as a location hint (basements: ~20-100 m, the browser resolves them)
-    wifiloc::step(false, noFix, 0, 0, 0, obd::state() == obd::State::IgnOff);
+    wifiloc::step(false, noFix, 0, 0, 0, obd::state() == obd::State::IgnOff, way);
   } else {
     // with a fix: occasional learning scan (teaches the browser's private Wi-Fi map)
     wifiloc::step(true, 0, f.lat, f.lon, f.speedKmh);

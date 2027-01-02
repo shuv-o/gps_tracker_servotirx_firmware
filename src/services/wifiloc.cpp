@@ -103,7 +103,7 @@ static void collect(int16_t n) {
 static const uint32_t PARKED_MAX_S = 1800;  // parked rescans at most this far apart
 static uint32_t s_parkedEveryS = 0;         // current parked interval (0 = not parked)
 
-void step(bool fix, uint32_t noFixSec, double lat, double lon, float speedKmh, bool parked) {
+void step(bool fix, uint32_t noFixSec, double lat, double lon, float speedKmh, bool parked, bool underWay) {
   if (s_startedMs) {  // a scan is running: collect or abort
     int16_t r = WiFi.scanComplete();
     if (r >= 0 || r == WIFI_SCAN_FAILED) {
@@ -131,6 +131,8 @@ void step(bool fix, uint32_t noFixSec, double lat, double lon, float speedKmh, b
   if (!parked) s_parkedEveryS = 0;
   uint32_t every = (uint32_t)c.wifi_scan_s;
   if (parked && s_parkedEveryS) every = s_parkedEveryS;
+  // under way without satellites every minute is another place (1.8.12)
+  if (underWay && every > DRIVE_SCAN_S) every = DRIVE_SCAN_S;
   // a learning scan does not count: the car may have driven into the basement since
   if (s_scanMs && !s_withFix && now - s_scanMs < every * 1000UL) return;
   if (start() && parked) {

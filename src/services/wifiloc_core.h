@@ -9,6 +9,7 @@ namespace wifiloc {
 constexpr uint8_t MAX_APS = 8;       // strongest N kept (enough for a good position, small payload)
 constexpr uint8_t MIN_APS = 2;       // geolocation databases answer only for >= 2 APs
 constexpr uint32_t MAX_AGE_S = 600;  // older scans are not reported (the car may have moved)
+constexpr uint32_t DRIVE_SCAN_S = 45;   // rescan under way without a fix; before the next question to the service
 constexpr uint32_t FRESH_S = 60;     // a learning scan may answer a no-fix query only this fresh
 constexpr double LEARN_MAX_M = 50;   // learning scan reported only while within 50 m of where it ran
 constexpr float LEARN_MAX_KMH = 20;  // learning scans only below this speed (scan takes ~2 s)

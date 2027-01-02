@@ -523,6 +523,19 @@ The cold start came after the drive and brought the fix in 3 min. And the engine
 - **`reboot` answers first** (`watch::Restart`, done by `sup::tick`): the restart waits until the
   answer has left the send queue, 3 s at least and 10 s at most.
 
+## A drive after a night in a garage (since 1.8.12)
+
+2027-01-02, fw 1.8.11: 12 min of city traffic without a position; the receiver heard 3-4 satellites at
+C/N0 18-24, below every limit above. A cold start after the drive brought the fix in 75 s.
+- **Cold start when the engine goes on** (`gnss::Aid`), if there was no fix for 2 h and the tracker is
+  online, so that fresh assistance data is downloaded right after it. Once per drive, not within an
+  hour of another cold start. If it did not help (still inside), the rules for a stuck receiver may
+  do it once more after 15 min, then once an hour.
+- **Heard** now means 4 satellites at C/N0 18 (before: 5 at 22), only with the engine on.
+- **Under way** (`gnss::UnderWay`: the wheels turned in the last 3 min) instead of "moving at this
+  moment": without a fix the Wi-Fi is scanned every 45 s and the place asked every minute, failures
+  are repeated after 5 min at the latest. Before, a red light at the wrong moment meant 5 min.
+
 ## Which control unit is asked (since 1.8.11)
 
 Until 1.8.10 live values came from one unit, the lowest address that answered. With 29-bit ids this
