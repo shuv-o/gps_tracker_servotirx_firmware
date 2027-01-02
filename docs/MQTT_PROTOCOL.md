@@ -169,6 +169,15 @@ speed, jumps and age from `fix_ts`, never from `ts`.
 | `last` | last known position (stale – check `fix_ts` / `age`): the last GNSS point, or a `net` position whose place has changed since |
 | `none` | nothing yet – use `cell` / `wifi` with a geolocation database (see below) |
 
+**Which wins without satellites (since 1.8.15, `services/gnss_aid.h` `KeepPlace`).** The tracker adds up the way
+driven since the last GNSS point from the car's own speed. `net` / `lbs` replace that point only when they are more
+exact than "its accuracy + that way", or when it stood still and 3 estimates in a row, over at least 2 min, are
+farther away than 3 x `acc` + 1 km (towed without satellites; then asked every minute; the same answer
+counts once in 5 min). `kept`:true (only with `src` `last`, else absent) = the vehicle has not moved since
+`fix_ts`: clients show that place however old it is and do not resolve the hints. It holds over the nightly restart, not
+over a power loss. A car that does not tell its speed and was moving: as before, 10 min. Before 1.8.15 an
+estimate replaced the point after 10 min also in a parked car, which then seemed to jump by hundreds of metres.
+
 `cell` (serving cell) is always included. Wi-Fi access points seen by the ESP32-S3's own
 radio are added in two cases:
 

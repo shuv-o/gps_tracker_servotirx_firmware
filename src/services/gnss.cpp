@@ -34,6 +34,7 @@ static uint32_t s_nextPollMs = 0;
 static uint32_t s_lastLbsMs = 0;
 static Aid s_aid;                     // when to download assistance data / cold start (gnss_aid.h)
 static MoveCheck s_move;              // speed of a standing vehicle is jitter (gnss_filter.h)
+static KeepPlace s_keep;              // the last satellite position against estimates (gnss_aid.h)
 static PlaceHold s_place;            // one place while it stands (gnss_filter.h)
 static FixFilter s_filter;            // jumps and weak fixes wait (gnss_filter.h)
 static AntennaWatch s_antenna;        // a long drive without one satellite
@@ -51,6 +52,25 @@ struct KeptAid { uint32_t magic; Aid::Kept k; uint32_t check; };
 RTC_NOINIT_ATTR static KeptAid s_kept;
 static const uint32_t KEPT_MAGIC = 0x6A1D0189;
 static uint32_t keptCheck(const Aid::Kept& k) { return KEPT_MAGIC ^ k.noFixS ^ (k.droveMs * 31) ^ (k.coldAgoS * 131); }
+// The last satellite position and the way since then, over a restart (the nightly one): a parked car
+// in a garage must not lose its place. Gone without power.
+struct KeptPlace { uint32_t magic; double lat, lon; uint32_t epoch; KeepPlace::Kept k; uint32_t check; };
+RTC_NOINIT_ATTR static KeptPlace s_keptPlace;
+static const uint32_t KEPT_PLACE_MAGIC = 0x6A1D0190;
+static uint32_t placeCheck(const KeptPlace& p) {
+  uint32_t h = KEPT_PLACE_MAGIC;
+  const auto add = [&h](const void* d, size_t n) {
+    for (const uint8_t* b = (const uint8_t*)d; n--; b++) h = (h ^ *b) * 16777619u;
+  };
+  add(&p.lat, sizeof p.lat);
+  add(&p.lon, sizeof p.lon);
+  add(&p.epoch, sizeof p.epoch);
+  add(&p.k.acc, sizeof p.k.acc);
+  add(&p.k.way, sizeof p.k.way);
+  const uint8_t flags = (p.k.have ? 1 : 0) | (p.k.loose ? 2 : 0);
+  add(&flags, 1);
+  return h;
+}
 static uint32_t s_carryS = 0;         // seconds without a fix before this start
 
 // Why there is no position (health "why", 1.8.9): the receiver has none, it is too inaccurate
@@ -113,6 +133,14 @@ void begin() {
     s_loc.src = LocSrc::Last;
   }
   s_loc.odometerKm = s_odoSaved = nv.getDouble("odo", 0);
+  // first the flags: after a power loss this memory holds anything
+  if (s_loc.valid && s_keptPlace.magic == KEPT_PLACE_MAGIC && s_keptPlace.check == placeCheck(s_keptPlace) && s_keptPlace.k.have) {
+    s_loc.lat = s_keptPlace.lat;  // newer than the flash, which is written every 5 min
+    s_loc.lon = s_keptPlace.lon;
+    s_loc.fixEpoch = s_keptPlace.epoch;
+    s_keep.restore(s_keptPlace.k);
+  }
+  s_keptPlace.magic = 0;
   nv.end();
   s_locMs = millis();
   if (s_loc.valid && privacy::active()) LOGI(TAG, "last known position restored %s", privacy::REDACTED);
@@ -323,6 +351,12 @@ static bool driving() {
   return ok && kmh >= cfg().move_kmh;
 }
 
+// Does the last position stay although there is an estimate? Caller holds the lock, src = Last.
+static bool keepLast(uint32_t gnssAgeS, double distM, double accM) {
+  return !s_lastFromNet && s_keep.kept().have ? s_keep.keep(millis(), distM, accM, gnssAgeS)
+                                              : Aid::keepLast(gnssAgeS, driving(), distM, accM);
+}
+
 int requestLbs(AtChannel& at) {
   s_lastLbsMs = millis();
   if (s_lbsUnsupported) return -1;
@@ -337,8 +371,7 @@ int requestLbs(AtChannel& at) {
     Lock l;
     uint32_t gnssAgeS = s_lastFixMs ? (millis() - s_lastFixMs) / 1000 : UINT32_MAX;
     bool keepGnss = s_loc.valid && (s_loc.src == LocSrc::Gnss || s_loc.src == LocSrc::Net ||
-                                    (s_loc.src == LocSrc::Last && Aid::keepLast(gnssAgeS, driving(),
-                                        haversineKm(s_loc.lat, s_loc.lon, lat, lon) * 1000.0, acc)));
+                                    (s_loc.src == LocSrc::Last && keepLast(gnssAgeS, haversineKm(s_loc.lat, s_loc.lon, lat, lon) * 1000.0, acc)));
     if (!keepGnss) {
       s_loc.valid = true;
       s_loc.src = LocSrc::Lbs;
@@ -374,9 +407,11 @@ static void applyNet(const netloc::Result& r) {
   Lock l;
   if (s_loc.valid && s_loc.src == LocSrc::Gnss) return;
   if (s_loc.valid && s_loc.src == LocSrc::Net && s_loc.lat == r.lat && s_loc.lon == r.lon) return;  // unchanged
-  bool lastInside = s_loc.valid && s_loc.src == LocSrc::Last && !s_lastFromNet &&
-                    haversineKm(s_loc.lat, s_loc.lon, r.lat, r.lon) * 1000.0 <= r.acc;
-  if (lastInside) return;
+  if (s_loc.valid && s_loc.src == LocSrc::Last && !s_lastFromNet) {
+    const double d = haversineKm(s_loc.lat, s_loc.lon, r.lat, r.lon) * 1000.0;
+    if (d <= r.acc) return;
+    if (s_keep.kept().have && s_keep.keep(millis(), d, r.acc, noFixS(millis()))) return;  // KeepPlace (1.8.15)
+  }
   s_loc.valid = true;
   s_loc.src = LocSrc::Net;
   s_loc.lat = r.lat;
@@ -405,6 +440,22 @@ int requestNet(AtChannel& at) {
   return o == netloc::Outcome::NotFound ? 1 : -1;
 }
 
+// Only while the last satellite position is the one in use.
+static void keepOverRestart() {
+  const KeepPlace::Kept k = s_keep.kept();
+  if (!k.have || !s_loc.valid || (s_loc.src != LocSrc::Gnss && s_loc.src != LocSrc::Last) || s_lastFromNet) {
+    s_keptPlace.magic = 0;
+    return;
+  }
+  s_keptPlace.magic = 0;  // a restart in between leaves nothing half written
+  s_keptPlace.lat = s_loc.lat;
+  s_keptPlace.lon = s_loc.lon;
+  s_keptPlace.epoch = s_loc.fixEpoch;
+  s_keptPlace.k = k;
+  s_keptPlace.check = placeCheck(s_keptPlace);
+  s_keptPlace.magic = KEPT_PLACE_MAGIC;
+}
+
 void step(AtChannel& at, bool netOnline) {
   {
     // the car starts: do not wait for the end of a slow parked interval
@@ -413,7 +464,10 @@ void step(AtChannel& at, bool netOnline) {
     if (wasParked && !parked) s_nextPollMs = millis();
     wasParked = parked;
     bool ok;
-    if (obd::speedKmh(&ok) > 0 && ok) s_place.release();  // also without a position (garage)
+    const float kmh = obd::speedKmh(&ok);
+    if (kmh > 0 && ok) s_place.release();  // also without a position (garage)
+    s_keep.drive(millis(), ok, kmh, obd::ignitionOn());
+    keepOverRestart();
   }
   if (!due(s_nextPollMs)) return;
   {
@@ -531,6 +585,7 @@ void step(AtChannel& at, bool netOnline) {
       f.speedKmh = 0;
     }
     if (s_place.away() && !wasAway) CNT_INC(gnss_held);
+    s_keep.fix(f.hdop * 5.0f, s_loc.held || obdOk || (obd::ignitionReadable() && !obd::ignitionOn()));
     if (const uint32_t ms = s_place.lookAgainMs(now); ms && !power::fastGnss() && (int32_t)(s_nextPollMs - after(ms)) > 0)
       s_nextPollMs = after(ms);
     s_loc.valid = true;
@@ -584,7 +639,7 @@ void step(AtChannel& at, bool netOnline) {
     if (netloc::step(at, netOnline, noFix, way, nr)) applyNet(nr);
     else dropNet();
     if (netOnline && c.lbs_after_s && noFix >= (uint32_t)c.lbs_after_s &&
-        (!s_lastLbsMs || now - s_lastLbsMs > Aid::estimateEveryS(way) * 1000UL))
+        (!s_lastLbsMs || now - s_lastLbsMs > Aid::estimateEveryS(way || s_keep.doubt()) * 1000UL))
       tryLbs(at);
     // Wi-Fi access points as a location hint (basements: ~20-100 m, the browser resolves them)
     wifiloc::step(false, noFix, 0, 0, 0, obd::state() == obd::State::IgnOff, way);
@@ -614,6 +669,7 @@ void snapshot(LocInfo& out) {
   out.noFixSec = s_hold.held() ? 0 : noFixS(now);
   out.engineOn = s_engineOn;
   out.lastFromNet = s_loc.src == LocSrc::Last && s_lastFromNet;
+  out.stands = s_loc.src == LocSrc::Last && !s_lastFromNet && s_keep.stands();
 }
 
 uint8_t skySignal(uint32_t* atMs) {

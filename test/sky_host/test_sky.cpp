@@ -141,6 +141,93 @@ static void testFilter() {
   check(F::weak(2, 1.0f) && F::weak(3, 4.5f) && !F::weak(3, 2.0f), "what is weak");
 }
 
+static void testKeepPlace() {
+  using K = gnss::KeepPlace;
+  // minutes of driving, one look every 2 s
+  auto drive = [](K& k, uint32_t& t, uint32_t s, bool ok, float kmh, bool ign) {
+    for (uint32_t i = 0; i < s; i += 2) k.drive(t += 2000, ok, kmh, ign);
+  };
+  {  // three days in a garage, a tower estimate every 5 min, up to 2 km off
+    K k;
+    uint32_t t = 1000;
+    k.fix(5, true);
+    bool ok = true;
+    for (int i = 0; i < 3 * 288; i++) {
+      for (int j = 0; j < 10; j++) k.drive(t += 30000, false, 0, false);
+      ok &= k.keep(t, 400 + i % 9 * 200, 550, i * 300);
+    }
+    check(ok && k.stands(), "parked: the last satellite position stays");
+    ok = true;
+    for (int i = 0; i < 200; i++) ok &= k.keep(t += 60000, i % 3 ? 9000 + i * 40 : 300, 550, 90000);
+    check(ok, "far towers now and then do not end it");
+    const K::Kept saved = k.kept();
+    K r;
+    r.restore(saved);
+    check(r.stands() && r.keep(1000, 1500, 550, 90000), "over a restart");
+  }
+  {  // towed away while nothing is received
+    K k;
+    uint32_t t = 1000;
+    k.fix(5, true);
+    check(k.keep(t, 6000, 800, 900) && k.doubt(), "one estimate is not believed");
+    check(k.keep(t += 60000, 7500, 800, 960), "two");
+    check(!k.keep(t += 60000, 9000, 800, 1020) && !k.stands(), "three over 2 min are");
+  }
+  {  // a service that gives one wrong answer again and again
+    K k;
+    uint32_t t = 1000;
+    k.fix(5, true);
+    bool ok = true;
+    for (int i = 0; i < 250; i++) ok &= k.keep(t += 2000, 50000, 100, 900);
+    check(ok, "the same answer counts once in 5 min");
+  }
+  {  // drives into a garage: 200 m after the last position
+    K k;
+    uint32_t t = 1000;
+    k.fix(5, true);
+    k.drive(t, true, 12, true);
+    drive(k, t, 60, true, 12, true);
+    check(!k.stands(), "it drove");
+    check(k.keep(t, 900, 550, 4000), "better than a tower for hours");
+    check(!k.keep(t, 150, 40, 4000), "but not than Wi-Fi");
+  }
+  {  // drives on without satellites
+    K k;
+    uint32_t t = 1000;
+    k.fix(5, true);
+    k.drive(t, true, 50, true);
+    drive(k, t, 120, true, 50, true);
+    check(!k.keep(t, 1600, 550, 120), "1.7 km later the tower knows better");
+    K s;
+    s.fix(5, true);
+    s.drive(t, true, 50, true);
+    drive(s, t, 120, true, 50, true);
+    check(s.keep(t, 400, 550, 120), "unless it contains the place");
+  }
+  {  // a car that does not tell its speed
+    K k;
+    k.fix(5, false);
+    check(k.keep(1000, 900, 550, 300) && !k.stands(), "10 min as before");
+    check(!k.keep(1000, 900, 550, 700), "then the estimate");
+    K m;
+    uint32_t t = 1000;
+    m.fix(5, true);
+    drive(m, t, 100, false, 0, true);
+    check(m.stands(), "a short gap in its answers");
+    drive(m, t, 60, false, 0, true);
+    check(!m.stands() && !m.keep(t, 900, 550, 700), "engine on without a speed: not sure");
+  }
+  {
+    K k;
+    check(!k.keep(1000, 1, 1, 0) && !k.stands(), "nothing known yet");
+    k.fix(5, true);
+    check(k.keep(1000, 2900, 0, 700), "estimate without an accuracy");
+    k.drive(0xFFFFFF00u, true, 100, true);
+    k.drive(0x00000100u, true, 100, true);
+    check(k.stands(), "clock wrap");
+  }
+}
+
 static void testPlaceHold() {
   using P = gnss::PlaceHold;
   using W = P::Wheels;
@@ -439,6 +526,7 @@ int main() {
   testMove();
   testStuck();
   testFilter();
+  testKeepPlace();
   testPlaceHold();
   testAntenna();
   sky::Collector c;

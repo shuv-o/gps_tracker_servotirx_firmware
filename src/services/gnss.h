@@ -35,6 +35,7 @@ struct LocInfo {
   double   odometerKm;        // GNSS-integrated distance
   bool     engineOn;
   bool     assisted;          // AGNSS data was injected
+  bool     stands;            // src Last: it has not moved since that satellite position (KeepPlace)
   bool     lastFromNet;       // src Last holds a network position whose place changed (not GNSS)
 };
 
